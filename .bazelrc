@@ -9,6 +9,9 @@ common --@aspect_rules_ts//ts:skipLibCheck=honor_tsconfig
 # Match the source repository: use the released protoc instead of building it
 # with the image cross-compiler (LLD cannot link the bundled upb bootstrap).
 common --@protobuf//bazel/toolchains:prefer_prebuilt_protoc
+# Use the GNU tar on PATH instead of the hermetic ape tar, which crashes on
+# aarch64 kernels with 64 KiB pages. See //tools/tar.
+common:system_tar --//tools/tar:use_system_tar
 
 common:ci --color=yes
 common:ci --lockfile_mode=error

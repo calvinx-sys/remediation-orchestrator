@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+"""The tar used by build actions such as data_binaries_tar.
+
+The default is the hermetic Cosmopolitan tar from the `ape` module. Its arm64
+loader crashes (SIGSEGV) on aarch64 kernels that use 64 KiB pages, such as
+many Grace (GB200/GB300) hosts. On those hosts, build with
+`--//tools/tar:use_system_tar` (or `--config=system_tar`) to run the GNU tar
+found on PATH instead. Every other platform keeps the hermetic default.
+"""
+
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+
+package(default_visibility = ["//visibility:public"])
+
+bool_flag(
+    name = "use_system_tar",
+    build_setting_default = False,
+    # The tar runs in the exec configuration, so the flag must reach it.
+    scope = "universal",
+)
+
+config_setting(
+    name = "system_tar_enabled",
+    flag_values = {":use_system_tar": "True"},
+)
+
+# Non-hermetic: needs GNU tar (for --owner, --group, --mode and -h) on PATH.
+sh_binary(
+    name = "system_tar",
+    srcs = ["system_tar.sh"],
+)
+
+# Unselected branches are never fetched, so with the flag set the ape
+# repositories are not downloaded or run.
+alias(
+    name = "tar",
+    actual = select({
+        ":system_tar_enabled": ":system_tar",
+        "//conditions:default": "@ape//ape:tar",
+    }),
+)

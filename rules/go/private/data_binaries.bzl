@@ -156,7 +156,9 @@ data_binaries_tar = rule(
             doc = "Directory in the tar to place regular binaries.",
         ),
         "_tar": attr.label(
-            default = "@ape//ape:tar",
+            # Hermetic ape tar by default; see //tools/tar for the
+            # --//tools/tar:use_system_tar opt-out on 64 KiB-page aarch64 hosts.
+            default = "//tools/tar",
             executable = True,
             cfg = "exec",
         ),
