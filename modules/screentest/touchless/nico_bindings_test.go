@@ -65,6 +65,9 @@ func TestParseNicoBindingsRefusals(t *testing.T) {
 		{"data_hall key", func(b map[string]any) { b["nico"] = map[string]any{"data_hall": "dh1"} }, "unknown key \"data_hall\""},
 		{"unknown key", func(b map[string]any) { b["nico"] = map[string]any{"reservation": "r"} }, "unknown key \"reservation\""},
 		{"slurm block", func(b map[string]any) { b["slurm"] = map[string]any{} }, "unknown key \"slurm\""},
+		{"maintenance request intake", func(b map[string]any) {
+			b["role_intake_policy"].(map[string]any)["healthy"] = string(IntakeMaintenanceRequest)
+		}, `role "healthy" has a maintenance_request role_intake_policy, which the nico platform cannot deliver`},
 		{"second bound role", func(b map[string]any) {
 			b["role_bindings"].(map[string]any)["healthy"] = "other"
 			delete(b, "release_roles")

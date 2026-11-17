@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -21,12 +22,15 @@ type kubePlacement struct {
 	bindings      pipelineBindings
 	roleByValue   map[string]string
 	fenceKey      string
+	clock         ClockCapability
 }
 
 var _ PlacementCapability = (*kubePlacement)(nil)
 
-func newKubePlacement(population *kubePopulation, eligibleNodes EligibleNodesCapability, bindings pipelineBindings, kubeBound kubernetesBindings) *kubePlacement {
-	return &kubePlacement{population: population, eligibleNodes: eligibleNodes, bindings: bindings, roleByValue: kubeBound.roleByValue, fenceKey: kubeBound.fenceTaintKey}
+func newKubePlacement(population *kubePopulation, eligibleNodes EligibleNodesCapability, bindings pipelineBindings, kubeBound kubernetesBindings,
+	clock ClockCapability,
+) *kubePlacement {
+	return &kubePlacement{population: population, eligibleNodes: eligibleNodes, bindings: bindings, roleByValue: kubeBound.roleByValue, fenceKey: kubeBound.fenceTaintKey, clock: clock}
 }
 
 // NodesInRoles leaves a node whose value binds none of our roles out of both
@@ -103,6 +107,9 @@ type kubeGroupMove struct {
 	// value is empty for a release
 	value   string
 	release bool
+	// handOff comes from a maintenance_request intake: a release alone tells
+	// breakfix nothing, so the request is what hands the node over
+	handOff bool
 }
 
 // MoveGroups puts labels on after the fence and takes them off before it, so
@@ -119,7 +126,8 @@ func (p *kubePlacement) MoveGroups(ctx workflow.Context, requests []moveRequest)
 		}
 		nodes := slices.Compact(slices.Sorted(slices.Values(request.Hostnames)))
 		if len(nodes) > 0 {
-			resolved = append(resolved, kubeGroupMove{index: i, nodes: nodes, value: value, release: release})
+			handOff := release && p.bindings.roleIntakePolicy[request.ToRole] == IntakeMaintenanceRequest
+			resolved = append(resolved, kubeGroupMove{index: i, nodes: nodes, value: value, release: release, handOff: handOff})
 		}
 	}
 	if len(resolved) == 0 {
@@ -132,7 +140,7 @@ func (p *kubePlacement) MoveGroups(ctx workflow.Context, requests []moveRequest)
 		return results
 	}
 	var moves []kubeGroupMove
-	var unfenced, released []string
+	var unfenced, released, handedOff []string
 	entering := map[string][]string{}
 	for _, move := range resolved {
 		if outcome := p.missing(move.nodes); len(outcome.Missing) > 0 {
@@ -142,6 +150,9 @@ func (p *kubePlacement) MoveGroups(ctx workflow.Context, requests []moveRequest)
 		moves = append(moves, move)
 		if move.release {
 			released = append(released, move.nodes...)
+			if move.handOff {
+				handedOff = append(handedOff, move.nodes...)
+			}
 			continue
 		}
 		entering[move.value] = append(entering[move.value], move.nodes...)
@@ -183,6 +194,9 @@ func (p *kubePlacement) MoveGroups(ctx workflow.Context, requests []moveRequest)
 			recordKubeFailures(failed, unlabelled, answer, err, "remove fence taint")
 		}
 	}
+	if handedOff = withoutKubeFailures(slices.Compact(slices.Sorted(slices.Values(handedOff))), failed); len(handedOff) > 0 {
+		p.requestMaintenance(ctx, handedOff, failed)
+	}
 	// even a failed call may have written some nodes
 	p.population.forget()
 	for _, move := range moves {
@@ -198,6 +212,38 @@ func (p *kubePlacement) MoveGroups(ctx workflow.Context, requests []moveRequest)
 		results[move.index].Outcome = outcome
 	}
 	return results
+}
+
+// requestMaintenance goes after the release so the pipeline's writes never
+// race NVSentinel's isolation of the node. A failed request leaves its node
+// released and fails its move; nothing retries it
+func (p *kubePlacement) requestMaintenance(ctx workflow.Context, nodes []string, failed map[string]string) {
+	// node names differ within a call and ticks are at least a minute apart,
+	// so the second makes each name unique
+	requestedAt := p.clock.Now(ctx).Unix()
+	startTime := time.Unix(requestedAt, 0).UTC().Format(time.RFC3339)
+	requests := make([]kubernetes.MaintenanceRequest, len(nodes))
+	for i, name := range nodes {
+		requests[i] = kubernetes.MaintenanceRequest{
+			Name: fmt.Sprintf("screentest-%s-%d", name, requestedAt),
+			// TODO: take the event's shape from the NVSentinel owners
+			HealthEvent: map[string]any{"nodeName": name},
+			StartTime:   startTime,
+		}
+	}
+	failures, err := kubeFailures(p.population.api.CreateMaintenanceRequests(ctx, requests))
+	for i, name := range nodes {
+		var cause string
+		switch requestCause, requestFailed := failures[requests[i].Name]; {
+		case err != nil:
+			cause = err.Error()
+		case requestFailed:
+			cause = requestCause
+		default:
+			continue
+		}
+		failed[name] = fmt.Sprintf("MaintenanceRequest failed after release of %s: %s", name, cause)
+	}
 }
 
 // recordKubeFailures fails every node of a call that errored, since it can

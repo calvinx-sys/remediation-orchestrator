@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	enumspb "go.temporal.io/api/enums/v1"
+	"go.temporal.io/sdk/client"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/slurm/slurmutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/htmlutil"
@@ -585,23 +587,37 @@ func (mod *Module) getAgentDetailHandler(w http.ResponseWriter, r *http.Request)
 		lastUpdate = *run.LastActivityAt
 	}
 
+	var pending *ApprovalRequest
+	var approvalUnavailable bool
+	if status == "running" {
+		state, closed, queryErr := queryAgentApproval(r.Context(), run.WorkflowID, run.RunID)
+		if queryErr != nil {
+			mod.logger.WarnContext(r.Context(), "failed to query agent approval", "error", queryErr, "workflow_id", run.WorkflowID, "run_id", run.RunID)
+			approvalUnavailable = true
+		} else if !closed {
+			pending = state.Pending
+		}
+	}
+
 	data := htmlutil.MapPage{
-		"Title":              fmt.Sprintf("Agent: %s", workflowID),
-		"ContentLayoutType":  "None",
-		"WorkflowID":         workflowID,
-		"RunID":              run.RunID,
-		"AgentLabel":         run.AgentLabel,
-		"Status":             status,
-		"ParentWorkflowID":   valueOrEmpty(run.ParentWorkflowID),
-		"ParentRunID":        valueOrEmpty(run.ParentRunID),
-		"StartTime":          run.StartedAt,
-		"LastUpdate":         lastUpdate,
-		"Info":               info,
-		"Messages":           messagesForUI,
-		"Tools":              tools,
-		"TemporalUIBasePath": mod.temporalUIBaseURL,
-		"ReflectionGaps":     reflectionGaps,
-		"ReflectionHandoff":  reflectionHandoff,
+		"Title":               fmt.Sprintf("Agent: %s", workflowID),
+		"ContentLayoutType":   "None",
+		"WorkflowID":          workflowID,
+		"RunID":               run.RunID,
+		"AgentLabel":          run.AgentLabel,
+		"Status":              status,
+		"ParentWorkflowID":    valueOrEmpty(run.ParentWorkflowID),
+		"ParentRunID":         valueOrEmpty(run.ParentRunID),
+		"StartTime":           run.StartedAt,
+		"LastUpdate":          lastUpdate,
+		"Info":                info,
+		"PendingApproval":     pending,
+		"ApprovalUnavailable": approvalUnavailable,
+		"Messages":            messagesForUI,
+		"Tools":               tools,
+		"TemporalUIBasePath":  mod.temporalUIBaseURL,
+		"ReflectionGaps":      reflectionGaps,
+		"ReflectionHandoff":   reflectionHandoff,
 	}
 
 	// Check if this is an htmx partial request
@@ -638,6 +654,50 @@ func parseReflection[T any](raw json.RawMessage) *T {
 	return &v
 }
 
+// Reject closed executions because their query handlers can retain a pending proposal.
+func queryAgentApproval(ctx context.Context, workflowID, runID string) (ApprovalState, bool, error) {
+	temporalClient := temporalutil.ClientFromContext(ctx)
+	if temporalClient == nil {
+		return ApprovalState{}, false, errors.New("Temporal client is unavailable")
+	}
+	// Bound the total wait; the client may use shorter deadlines for individual RPCs.
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	response, err := temporalClient.QueryWorkflowWithOptions(ctx, &client.QueryWorkflowWithOptionsRequest{
+		WorkflowID:           workflowID,
+		RunID:                runID,
+		QueryType:            approvalStateQueryName,
+		QueryRejectCondition: enumspb.QUERY_REJECT_CONDITION_NOT_OPEN,
+	})
+	if err != nil {
+		return ApprovalState{}, false, fmt.Errorf("query approval state: %w", err)
+	}
+	if response == nil {
+		return ApprovalState{}, false, errors.New("empty approval query response")
+	}
+	if response.QueryRejected != nil {
+		return ApprovalState{}, true, nil
+	}
+	if response.QueryResult == nil {
+		return ApprovalState{}, false, errors.New("missing approval query result")
+	}
+	// Require an explicit protocol version before allowing legacy signals.
+	var result struct {
+		ProtocolVersion *int             `json:"protocol_version"`
+		Pending         *ApprovalRequest `json:"pending"`
+	}
+	if err := response.QueryResult.Get(&result); err != nil {
+		return ApprovalState{}, false, fmt.Errorf("decode approval state: %w", err)
+	}
+	if result.ProtocolVersion == nil || (*result.ProtocolVersion != 0 && *result.ProtocolVersion != 1) {
+		return ApprovalState{}, false, errors.New("unsupported approval protocol")
+	}
+	if *result.ProtocolVersion == 1 && result.Pending != nil && result.Pending.CallID == "" {
+		return ApprovalState{}, false, errors.New("pending approval is missing call ID")
+	}
+	return ApprovalState{ProtocolVersion: *result.ProtocolVersion, Pending: result.Pending}, false, nil
+}
+
 // sendApprovalHandler handles approval/denial signals for agent workflows
 func (mod *Module) sendApprovalHandler(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseForm(); err != nil {
@@ -669,14 +729,40 @@ func (mod *Module) sendApprovalHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to load agent: %v", err), http.StatusInternalServerError)
+		mod.logger.ErrorContext(r.Context(), "failed to load agent run for approval", "error", err, "workflow_id", workflowID, "run_id", runID)
+		http.Error(w, "Failed to load agent", http.StatusServiceUnavailable)
 		return
 	}
 
-	// Send signal to workflow
-	err = temporalutil.ClientFromContext(r.Context()).SignalWorkflow(r.Context(), run.WorkflowID, run.RunID, approveOrDenySignalName, decision)
+	state, closed, err := queryAgentApproval(r.Context(), run.WorkflowID, run.RunID)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to send signal: %v", err), http.StatusInternalServerError)
+		mod.logger.ErrorContext(r.Context(), "failed to query agent approval", "error", err, "workflow_id", run.WorkflowID, "run_id", run.RunID)
+		http.Error(w, "Approval is temporarily unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if closed || state.Pending == nil {
+		http.Error(w, "Agent is not waiting for approval", http.StatusConflict)
+		return
+	}
+	signalName := approveOrDenySignalName
+	var payload any = decision
+	if state.ProtocolVersion == 1 {
+		callID := r.FormValue("call_id")
+		if callID == "" {
+			http.Error(w, "Call ID is required", http.StatusBadRequest)
+			return
+		}
+		if callID != state.Pending.CallID {
+			http.Error(w, "Approval proposal has changed", http.StatusConflict)
+			return
+		}
+		signalName = approveCallSignalName
+		payload = ApprovalDecision{CallID: callID, Decision: decision}
+	}
+	err = temporalutil.ClientFromContext(r.Context()).SignalWorkflow(r.Context(), run.WorkflowID, run.RunID, signalName, payload)
+	if err != nil {
+		mod.logger.ErrorContext(r.Context(), "failed to send agent approval signal", "error", err, "workflow_id", run.WorkflowID, "run_id", run.RunID)
+		http.Error(w, "Failed to send approval signal", http.StatusServiceUnavailable)
 		return
 	}
 

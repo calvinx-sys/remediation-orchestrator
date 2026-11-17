@@ -241,6 +241,19 @@ func TestParseSlurmBindingsRefusals(t *testing.T) {
 	}
 }
 
+// slurm has no verb that files a maintenance request, so the intake is
+// refused at load
+func TestParseSlurmBindingsRefusesMaintenanceRequestIntake(t *testing.T) {
+	t.Parallel()
+	raw := handoffSpec()
+	raw["hold_policy"] = coveredPolicy()
+	raw["bindings"].(map[string]any)["role_intake_policy"].(map[string]any)["breakfix"] = string(IntakeMaintenanceRequest)
+	_, err := parseTestSpec(raw)
+	if err == nil || !strings.Contains(err.Error(), `role "breakfix" has a maintenance_request role_intake_policy, which the slurm platform cannot deliver`) {
+		t.Errorf("error = %v, want the intake refused by the slurm wrapper", err)
+	}
+}
+
 // the slurm block's own parse path: both keys read, and the parsed values
 // reach the wrapper's own struct, not just "no error"
 func TestParseSlurmBindingsBlockParses(t *testing.T) {
@@ -469,9 +482,12 @@ func TestParseBindingsRefusesBadReleaseRoles(t *testing.T) {
 			want:   `role "healthy" has no entry in bindings.role_bindings or bindings.release_roles`,
 		},
 		{
-			name:   "a testing role",
-			mutate: func(bindings map[string]any) { bindings["release_roles"] = []any{"healthy", "screening"} },
-			want:   `testing role "screening"`,
+			name: "a testing role",
+			mutate: func(bindings map[string]any) {
+				delete(bindings["role_bindings"].(map[string]any), "screening")
+				bindings["release_roles"] = []any{"healthy", "screening"}
+			},
+			want: `testing role "screening"`,
 		},
 		{
 			name:   "an undeclared role",
@@ -490,33 +506,14 @@ func TestParseBindingsRefusesBadReleaseRoles(t *testing.T) {
 	}
 }
 
-// a release role may also bind a reservation, which is then only read; a
-// testing role still shares its placement with no other role
-func TestParseBindingsAcceptsAReleaseRoleThatAlsoBindsAReservation(t *testing.T) {
+// a release takes the node out of the pipeline, so a release role binds no
+// placement on any platform
+func TestParseBindingsRefusesABoundReleaseRole(t *testing.T) {
+	t.Parallel()
 	raw := releaseSpec()
-	bindings := raw["bindings"].(map[string]any)
-	bindings["role_bindings"].(map[string]any)["healthy"] = "q"
-	spec, err := parseTestSpec(raw)
-	if err != nil {
-		t.Fatalf("parsePipelineSpec: %v", err)
-	}
-	if !spec.bindings.releaseRoles["healthy"] || spec.bindings.roleBindings["healthy"] != "q" {
-		t.Errorf("bindings = %+v, want healthy released and bound", spec.bindings)
-	}
-	bindings["role_bindings"].(map[string]any)["healthy"] = bindings["role_bindings"].(map[string]any)["screening"]
-	if _, err := parseTestSpec(raw); err == nil || !strings.Contains(err.Error(), "cannot share its placement") {
-		t.Errorf("error = %v, want the testing placement shared with a bound release role refused", err)
-	}
-}
-
-// a release role bound to the placement of a role that is not one would strip
-// that role's nodes through its removable set
-func TestValidateRoleContractRefusesAReleaseRoleSharingAPlacementWithANonReleaseRole(t *testing.T) {
-	raw := releaseSpec()
-	roleBindings := raw["bindings"].(map[string]any)["role_bindings"].(map[string]any)
-	roleBindings["healthy"] = roleBindings["breakfix"]
-	if _, err := parseTestSpec(raw); err == nil || !strings.Contains(err.Error(), "only reads placement") {
-		t.Fatalf("error = %v, want the shared placement refused", err)
+	raw["bindings"].(map[string]any)["role_bindings"].(map[string]any)["healthy"] = "q"
+	if _, err := parseTestSpec(raw); err == nil || !strings.Contains(err.Error(), `release role "healthy" is also in bindings.role_bindings`) {
+		t.Fatalf("error = %v, want the bound release role refused", err)
 	}
 }
 
@@ -530,29 +527,48 @@ func TestValidateRoleContractRefusesAQuiescedIntakeOnAReleaseRole(t *testing.T) 
 	}
 }
 
-// a cutover target a release role only reads would be stripped from nodes its
-// owner holds there
-func TestParseBindingsRefusesAReadOnlyReleaseReservationAsACutoverTarget(t *testing.T) {
-	raw := releaseSpec()
-	bindings := raw["bindings"].(map[string]any)
-	bindings["role_bindings"].(map[string]any)["healthy"] = "q"
-	bindings["slurm"] = map[string]any{"additional_safe_reservations_to_remove": []any{"q"}}
-	if _, err := parseTestSpec(raw); err == nil || !strings.Contains(err.Error(), `release role "healthy" only reads`) {
-		t.Fatalf("error = %v, want the cutover target refused", err)
-	}
-}
-
 // a release strips the node into what is usually the production pool, so a
-// failure destination must be a reservation someone owns
-func TestValidateRoleContractRefusesAReleaseRoleAsAFailureDestination(t *testing.T) {
-	for _, role := range []string{"breakfix", "quarantine"} {
-		raw := releaseSpec()
-		bindings := raw["bindings"].(map[string]any)
-		delete(bindings["role_bindings"].(map[string]any), role)
-		bindings["release_roles"] = []any{"healthy", role}
-		bindings["role_intake_policy"].(map[string]any)[role] = string(IntakeNone)
-		if _, err := parseTestSpec(raw); err == nil || !strings.Contains(err.Error(), fmt.Sprintf(`release role %q is a failure destination`, role)) {
-			t.Errorf("%s: error = %v, want the release failure destination refused", role, err)
+// failure destination is a release only when its intake hands the node off:
+// none is refused, quiesced falls to the quiesced-release check, and
+// maintenance_request loads on a platform that can deliver it
+func TestValidateRoleContractReleaseFailureDestinationNeedsAHandOff(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		intake   IntakeState
+		platform string
+		want     string
+	}{
+		{IntakeNone, PlatformSlurm, "is a failure destination with a none role_intake_policy; a release failure destination needs an intake that hands the node off"},
+		{IntakeQuiesced, PlatformSlurm, "has a quiesced role_intake_policy; a quiesced release would need a step after the strip"},
+		{IntakeMaintenanceRequest, PlatformKubernetes, ""},
+	}
+	for _, tc := range tests {
+		tc := tc
+		for _, role := range []string{"breakfix", "quarantine"} {
+			role := role
+			t.Run(string(tc.intake)+"/"+role, func(t *testing.T) {
+				t.Parallel()
+				raw := releaseSpec()
+				if tc.platform == PlatformKubernetes {
+					raw = kubeSpecDict()
+				}
+				bindings := raw["bindings"].(map[string]any)
+				delete(bindings["role_bindings"].(map[string]any), role)
+				if releases := bindings["release_roles"].([]any); !slices.Contains(releases, any(role)) {
+					bindings["release_roles"] = append(releases, role)
+				}
+				bindings["role_intake_policy"].(map[string]any)[role] = string(tc.intake)
+				_, err := parsePipelineSpec(raw, tc.platform)
+				if tc.want == "" {
+					if err != nil {
+						t.Errorf("error = %v, want the release failure destination accepted", err)
+					}
+					return
+				}
+				if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("release role %q ", role)) || !strings.Contains(err.Error(), tc.want) {
+					t.Errorf("error = %v, want %q", err, tc.want)
+				}
+			})
 		}
 	}
 }

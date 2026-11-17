@@ -56,6 +56,9 @@ type KubernetesAPI interface {
 	BulkRemoveNodeLabels(ctx workflow.Context, nodes, keys []string) (*kubernetes.BulkNodeMutationResult, error)
 	// BulkRemoveTaint removes every taint under key from each node
 	BulkRemoveTaint(ctx workflow.Context, nodes []string, key string) (*kubernetes.BulkNodeMutationResult, error)
+	// CreateMaintenanceRequests files each request on its own, keying Failures
+	// by request name; a request absent from Failures was filed
+	CreateMaintenanceRequests(ctx workflow.Context, requests []kubernetes.MaintenanceRequest) (*kubernetes.BulkNodeMutationResult, error)
 }
 
 // drift between the module and the interface fails the build, not a tenant
@@ -110,7 +113,7 @@ func assembleKubernetesWrappedPipeline(cfg ModuleConfig, api KubernetesAPI, scre
 		}
 		eligibility := newPipelineEligibility(screentestMod, scope)
 		population := newKubePopulation(api)
-		placement := newKubePlacement(population, eligibility, bindings, kubeBound)
+		placement := newKubePlacement(population, eligibility, bindings, kubeBound, workflowClock{})
 		classifier := newKubeClassifier(population, screentestMod, kubeBound, testingRoles)
 		return Deps{
 			Placement:      placement,

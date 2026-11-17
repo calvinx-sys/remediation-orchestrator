@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"go.temporal.io/sdk/workflow"
 
@@ -24,6 +25,7 @@ const (
 	kubeCallSetLabels    = "set_labels"
 	kubeCallRemoveLabels = "remove_labels"
 	kubeCallRemoveTaint  = "remove_taint"
+	kubeCallRequests     = "create_requests"
 )
 
 // kubeCall is one write as the fake received it
@@ -34,13 +36,15 @@ type kubeCall struct {
 	// key, value and effect are a taint call's
 	key, value, effect string
 	// keys are a label removal's
-	keys    []string
-	entries []kubernetes.BulkSetNodeLabelsEntry
+	keys     []string
+	entries  []kubernetes.BulkSetNodeLabelsEntry
+	requests []kubernetes.MaintenanceRequest
 }
 
 // fakeKubernetesAPI models the module: one node list, and per-node writes
 // that land unless failures names the node for that call or errs fails the
-// whole call. A landed write changes the nodes, so a later read sees it
+// whole call. A landed write changes the nodes, so a later read sees it. A
+// maintenance request fails when failures names the request
 type fakeKubernetesAPI struct {
 	nodes    []kubernetes.NodeDetail
 	listErr  error
@@ -140,6 +144,23 @@ func (f *fakeKubernetesAPI) BulkRemoveTaint(_ workflow.Context, nodes []string, 
 	})
 }
 
+func (f *fakeKubernetesAPI) CreateMaintenanceRequests(_ workflow.Context, requests []kubernetes.MaintenanceRequest) (*kubernetes.BulkNodeMutationResult, error) {
+	f.calls = append(f.calls, kubeCall{method: kubeCallRequests, requests: requests})
+	if err := f.errs[kubeCallRequests]; err != nil {
+		return nil, err
+	}
+	if f.nilAnswers[kubeCallRequests] {
+		return nil, nil
+	}
+	answer := &kubernetes.BulkNodeMutationResult{Failures: map[string]string{}}
+	for _, request := range requests {
+		if cause, failed := f.failures[kubeCallRequests][request.Name]; failed {
+			answer.Failures[request.Name] = cause
+		}
+	}
+	return answer, nil
+}
+
 // listedKubernetesAPI answers its list as given, to hand the engine what the
 // fake never builds
 type listedKubernetesAPI struct {
@@ -223,6 +244,19 @@ func liftFenceCall(nodes ...string) kubeCall {
 	return kubeCall{method: kubeCallRemoveTaint, nodes: nodes, key: "example.com/fence"}
 }
 
+// kubeRequestInstant sits off UTC, so a start time that kept the clock's
+// zone would show
+var kubeRequestInstant = time.Date(2026, 1, 1, 1, 0, 0, 0, time.FixedZone("UTC+1", 3600))
+
+// maintenanceCall is the request call for nodes at kubeRequestInstant
+func maintenanceCall(nodes ...string) kubeCall {
+	requests := make([]kubernetes.MaintenanceRequest, len(nodes))
+	for i, name := range nodes {
+		requests[i] = kubernetes.MaintenanceRequest{Name: "screentest-" + name + "-1767225600", HealthEvent: map[string]any{"nodeName": name}, StartTime: "2026-01-01T00:00:00Z"}
+	}
+	return kubeCall{method: kubeCallRequests, requests: requests}
+}
+
 // roleEntry is the label entry a move into the role bound to value writes
 func roleEntry(value string, nodes ...string) kubernetes.BulkSetNodeLabelsEntry {
 	return kubernetes.BulkSetNodeLabelsEntry{Nodes: nodes, Labels: map[string]string{"nro.dgxc.nvidia.com/role": value}}
@@ -236,12 +270,13 @@ func assertKubeCalls(t *testing.T, got, want []kubeCall) {
 }
 
 // kubeBoundBindings is a kubernetes spec's bindings: a testing role, a bound
-// failure role, graduation released plainly, and one tolerated taint key
+// failure role, breakfix released by maintenance request, graduation released
+// plainly, and one tolerated taint key
 func kubeBoundBindings() pipelineBindings {
 	return pipelineBindings{
 		roleBindings:        map[string]string{"screening": "screening", "quarantine": "quarantine"},
-		releaseRoles:        map[string]bool{"healthy": true},
-		roleIntakePolicy:    map[string]IntakeState{"quarantine": IntakeNone, "healthy": IntakeNone},
+		releaseRoles:        map[string]bool{"healthy": true, "breakfix": true},
+		roleIntakePolicy:    map[string]IntakeState{"quarantine": IntakeNone, "healthy": IntakeNone, "breakfix": IntakeMaintenanceRequest},
 		notificationChannel: "#pipeline-alerts",
 		maxParallelTests:    defaultMaxParallelTests,
 		platform: kubernetesBindings{
@@ -257,7 +292,7 @@ func testKubePlacement(api KubernetesAPI, eligibility EligibleNodesCapability) *
 }
 
 func kubePlacementWith(api KubernetesAPI, eligibility EligibleNodesCapability, bindings pipelineBindings) *kubePlacement {
-	return newKubePlacement(newKubePopulation(api), eligibility, bindings, bindings.platform.(kubernetesBindings))
+	return newKubePlacement(newKubePopulation(api), eligibility, bindings, bindings.platform.(kubernetesBindings), &testClock{instant: kubeRequestInstant})
 }
 
 func assembleKube(t *testing.T, api KubernetesAPI, screentest *fakeScreentest) *Module {

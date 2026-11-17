@@ -5,7 +5,11 @@
 // opaque, so only this file knows its keys and shape
 package touchless
 
-import "fmt"
+import (
+	"fmt"
+	"maps"
+	"slices"
+)
 
 // nicoBindingsKeys are the knobs the NICo wrappers read out of bindings.nico.
 // There are none yet; the block stays so a future knob has a home and a typo
@@ -33,6 +37,12 @@ func parseNicoBindings(raw map[string]any, specName string, bound pipelineBindin
 	context := fmt.Sprintf("pipeline spec %s: bindings.nico", specName)
 	if err := rejectUnknownKeys(raw, nicoBindingsKeys, context); err != nil {
 		return nicoBindings{}, err
+	}
+	// a maintenance request is a Kubernetes object; nico has no verb that files one
+	for _, role := range slices.Sorted(maps.Keys(bound.roleIntakePolicy)) {
+		if bound.roleIntakePolicy[role] == IntakeMaintenanceRequest {
+			return nicoBindings{}, fmt.Errorf("pipeline spec %s: role %q has a %s role_intake_policy, which the nico platform cannot deliver", specName, role, IntakeMaintenanceRequest)
+		}
 	}
 	if len(bound.roleBindings) != 1 {
 		return nicoBindings{}, fmt.Errorf("pipeline spec %s: bindings.role_bindings binds %d roles; the nico platform has one placement, the testing role's data hall, and a failed node parks for an operator instead of moving to a failure role", specName, len(bound.roleBindings))

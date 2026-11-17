@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/llm"
@@ -27,16 +28,33 @@ const responseFormatInstruction = "Return exactly one ```starlark code block per
 
 // AgentWorkflow is the Temporal-compatible wrapper.
 func (mod *Module) AgentWorkflow(ctx workflow.Context, args AgentWorkflowArgs) (*AgentWorkflowResults, error) {
-	return mod.agentWorkflowImpl(ctx, args), nil
+	version := workflow.GetVersion(ctx, agentCallApprovalVersionKey, workflow.DefaultVersion, 1)
+	state := &ApprovalState{}
+	if version >= 1 {
+		state.ProtocolVersion = 1
+	}
+	if err := workflow.SetQueryHandler(ctx, approvalStateQueryName, func() (ApprovalState, error) { return *state, nil }); err != nil {
+		return nil, err
+	}
+	defer func() { state.Pending = nil }()
+	result := mod.agentWorkflowImpl(ctx, args, state)
+	if version >= 1 && ctx.Err() != nil {
+		return nil, temporal.NewCanceledError()
+	}
+	return result, nil
 }
 
 // agentWorkflowImpl is the actual implementation of the agent workflow
-func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArgs) *AgentWorkflowResults {
+func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArgs, approvalState *ApprovalState) *AgentWorkflowResults {
 	// Version gate: (v0) skip indexing, new workflows (v1+) enable it
 	enableIndexing := workflow.GetVersion(ctx, "agent-self-indexing", workflow.DefaultVersion, 1) >= 1
 
 	workflowTimeout := mod.config.GetWorkflowTimeout(ctx)
 	workflowStartTime := workflow.Now(ctx)
+	var deadline time.Time
+	if workflowTimeout > 0 {
+		deadline = workflowStartTime.Add(workflowTimeout)
+	}
 	info := workflow.GetInfo(ctx)
 	wfID := info.WorkflowExecution.ID
 	runID := info.WorkflowExecution.RunID
@@ -265,22 +283,51 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 			continue
 		}
 
-		// Handle approval if needed
+		// Keep the legacy signal command sequence available for recorded histories.
+		approved := true
+		var approvalErr error
 		if !validateResult.IsChooseCall {
-			if !mod.handleApproval(ctx, validateResult.Command, requireApproval, toolsMap, &isWaitingForApproval) {
-				lastError = "approval denied"
-				totalErrors++
-				mod.recordIterationError(ctx, "approval_denied")
-
-				userMsg := "The code was denied. Please try a different approach."
-				messages = append(messages, llm.Message{Role: "user", Content: userMsg})
-				msgSeqID++
-				if enableIndexing {
-					mod.indexMessage(ctx, indexMessageArgs{WorkflowID: wfID, RunID: runID, SequenceID: msgSeqID, Iteration: currentIteration, Role: "user", Content: userMsg}).Get(ctx)
-					mod.updateState(ctx, wfID, runID, currentIteration, false, &lastError)
+			if approvalState.ProtocolVersion >= 1 {
+				if callNeedsApproval(validateResult.Command, requireApproval, toolsMap) {
+					approved, approvalErr = awaitCallApproval(ctx, approvalState, ApprovalRequest{ToolName: validateResult.Command, Code: result.StarlarkCode, Iteration: currentIteration}, deadline)
 				}
-				continue
+			} else {
+				if callNeedsApproval(validateResult.Command, requireApproval, toolsMap) {
+					approvalState.Pending = &ApprovalRequest{ToolName: validateResult.Command, Code: result.StarlarkCode, Iteration: currentIteration}
+				}
+				approved = mod.handleApproval(ctx, validateResult.Command, requireApproval, toolsMap, &isWaitingForApproval)
+				approvalState.Pending = nil
 			}
+		}
+		if approvalState.ProtocolVersion >= 1 {
+			if approvalErr == nil {
+				approvalErr = callExecutionError(ctx, deadline)
+			}
+			if approvalErr != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				choice := "ERROR"
+				if !deadline.IsZero() && !workflow.Now(ctx).Before(deadline) {
+					choice = "TIMEOUT"
+				}
+				mod.recordChoiceMade(ctx, choice, currentIteration)
+				mod.recordCompletion(ctx, enableIndexing, wfID, runID, choice, approvalErr.Error(), totalErrors+1, workflowStartTime)
+				return &AgentWorkflowResults{Choice: choice, Description: approvalErr.Error(), IterationsToChoice: currentIteration, TotalErrors: totalErrors + 1, TokensInput: totalTokensInput, TokensOutput: totalTokensOutput, Model: lastModel, EffortLevel: lastEffort, AgentLabel: agentLabel}
+			}
+		}
+		if !approved {
+			lastError = "approval denied"
+			totalErrors++
+			mod.recordIterationError(ctx, "approval_denied")
+			userMsg := "The code was denied. Please try a different approach."
+			messages = append(messages, llm.Message{Role: "user", Content: userMsg})
+			msgSeqID++
+			if enableIndexing {
+				mod.indexMessage(ctx, indexMessageArgs{WorkflowID: wfID, RunID: runID, SequenceID: msgSeqID, Iteration: currentIteration, Role: "user", Content: userMsg}).Get(ctx)
+				mod.updateState(ctx, wfID, runID, currentIteration, false, &lastError)
+			}
+			continue
 		}
 
 		// Execute code

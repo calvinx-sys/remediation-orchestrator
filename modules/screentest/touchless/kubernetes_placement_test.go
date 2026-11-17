@@ -158,6 +158,16 @@ func TestKubeMoveGroups(t *testing.T) {
 	mixed := []moveRequest{{Hostnames: []string{"a1", "b2"}, ToRole: "quarantine"}, {Hostnames: []string{"a2", "b1"}, ToRole: "healthy"}}
 	// mixedCalls is what mixed makes when every call lands
 	mixedCalls := []kubeCall{addFenceCall("b2"), setLabelsCall(roleEntry("quarantine", "a1", "b2")), removeLabelsCall("a2", "b1"), liftFenceCall("a2", "b1")}
+	handOff := []moveRequest{{Hostnames: []string{"a2", "a1"}, ToRole: "breakfix"}, {Hostnames: []string{"b1"}, ToRole: "healthy"}}
+	// handOffCalls is what handOff makes when every call lands
+	handOffCalls := []kubeCall{removeLabelsCall("a1", "a2", "b1"), liftFenceCall("a1", "a2", "b1"), maintenanceCall("a1", "a2")}
+	released := []kubernetes.NodeDetail{kubeNode("a1", ""), kubeNode("a2", ""), kubeNode("b1", "")}
+	requestFailed := func(cause string) kubeMoveWant {
+		return kubeMoveWant{rejected: map[string]string{
+			"a1": "MaintenanceRequest failed after release of a1: " + cause,
+			"a2": "MaintenanceRequest failed after release of a2: " + cause,
+		}}
+	}
 	// kubeNilAnswer is kubeFailures' refusal of a nil result
 	const kubeNilAnswer = "the kubernetes module answered a write with no result; refusing a producer bug"
 	tests := []struct {
@@ -279,11 +289,53 @@ func TestKubeMoveGroups(t *testing.T) {
 			},
 		},
 		{
+			// the request goes after the release, so it never races
+			// NVSentinel's isolation of the node
+			name: "breakfix releases then requests maintenance", requests: handOff, calls: handOffCalls,
+			results: []kubeMoveWant{{succeeded: []string{"a1", "a2"}}, {succeeded: []string{"b1"}}},
+			after:   released,
+		},
+		{
+			name:     "a failed request leaves its node released",
+			failures: map[string]map[string]string{kubeCallRequests: {"screentest-a2-1767225600": "admission denied"}},
+			requests: handOff, calls: handOffCalls,
+			results: []kubeMoveWant{
+				{succeeded: []string{"a1"}, rejected: map[string]string{"a2": "MaintenanceRequest failed after release of a2: admission denied"}},
+				{succeeded: []string{"b1"}},
+			},
+			after: released,
+		},
+		{
+			name: "request call error", errs: map[string]error{kubeCallRequests: unreachable}, requests: handOff, calls: handOffCalls,
+			results: []kubeMoveWant{requestFailed("api server unreachable"), {succeeded: []string{"b1"}}},
+			after:   released,
+		},
+		{
+			name:     "no request for a node the release failed on",
+			failures: map[string]map[string]string{kubeCallRemoveLabels: {"a1": "conflict"}, kubeCallRemoveTaint: {"a2": "conflict"}},
+			requests: []moveRequest{{Hostnames: []string{"a1", "a2", "b1"}, ToRole: "breakfix"}},
+			calls:    []kubeCall{removeLabelsCall("a1", "a2", "b1"), liftFenceCall("a2", "b1"), maintenanceCall("b1")},
+			results:  []kubeMoveWant{{succeeded: []string{"b1"}, rejected: map[string]string{"a1": "remove role label: conflict", "a2": "remove fence taint: conflict"}}},
+		},
+		{
 			name:       "a write answering no result fails its nodes",
 			nilAnswers: map[string]bool{kubeCallAddTaint: true},
 			requests:   []moveRequest{{Hostnames: []string{"b2"}, ToRole: "quarantine"}},
 			calls:      []kubeCall{addFenceCall("b2")},
 			results:    []kubeMoveWant{{rejected: map[string]string{"b2": "add fence taint: " + kubeNilAnswer}}},
+		},
+		{
+			name:       "a request call answering no result fails its nodes",
+			nilAnswers: map[string]bool{kubeCallRequests: true}, requests: handOff, calls: handOffCalls,
+			results: []kubeMoveWant{requestFailed(kubeNilAnswer), {succeeded: []string{"b1"}}},
+			after:   released,
+		},
+		{
+			name:     "no request call when no node is released",
+			errs:     map[string]error{kubeCallRemoveLabels: unreachable},
+			requests: []moveRequest{{Hostnames: []string{"a1"}, ToRole: "breakfix"}},
+			calls:    []kubeCall{removeLabelsCall("a1")},
+			results:  []kubeMoveWant{{rejected: map[string]string{"a1": "remove role label: api server unreachable"}}},
 		},
 	}
 	for _, tc := range tests {
@@ -354,9 +406,9 @@ func TestKubeVerifyRoleContract(t *testing.T) {
 	}
 }
 
-// a routed node that carries no role label is unplaced: the engine's own
-// return path nominates it by the routing record, the kubernetes read reports
-// it unplaced, and reconcile sets it into the role it owes: the next phase's
+// a node released to breakfix comes back unlabelled. The engine's own return
+// path nominates it by the routing record, the kubernetes read reports it
+// unplaced, and reconcile sets it into the role it owes: the next phase's
 // under credit, and under retest_phase the failed phase's, once a first tick
 // has reset the unit's test
 func TestKubeReturnedNodeIsReconciledIntoItsOwedRole(t *testing.T) {
@@ -378,10 +430,10 @@ func TestKubeReturnedNodeIsReconciledIntoItsOwedRole(t *testing.T) {
 			api := &fakeKubernetesAPI{nodes: []kubernetes.NodeDetail{kubeNode("a", "")}}
 			deps := cluster.deps()
 			deps.Placement = kubePlacementWith(api, cluster, pipelineBindings{
-				roleBindings:     map[string]string{"snst_role": "snst", "mnst_role": "mnst", "breakfix": "breakfix"},
-				releaseRoles:     map[string]bool{"healthy": true},
-				roleIntakePolicy: map[string]IntakeState{"breakfix": IntakeNone, "healthy": IntakeNone},
-				platform:         kubernetesBindings{roleByValue: map[string]string{"snst": "snst_role", "mnst": "mnst_role", "breakfix": "breakfix"}, fenceTaintKey: testKubeFenceKey},
+				roleBindings:     map[string]string{"snst_role": "snst", "mnst_role": "mnst"},
+				releaseRoles:     map[string]bool{"breakfix": true, "healthy": true},
+				roleIntakePolicy: map[string]IntakeState{"breakfix": IntakeMaintenanceRequest, "healthy": IntakeNone},
+				platform:         kubernetesBindings{roleByValue: map[string]string{"snst": "snst_role", "mnst": "mnst_role"}, fenceTaintKey: testKubeFenceKey},
 			})
 			dict := twoRoleDict()
 			dict["phases"].([]any)[0].(map[string]any)["on_fail"] = map[string]any{"node": map[string]any{"to_role": "breakfix", "on_return": tc.onReturn}}

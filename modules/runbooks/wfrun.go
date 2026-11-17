@@ -338,6 +338,9 @@ type wfrunExecArgs struct {
 type wfrunExecResult struct {
 	// Summary of execution results from wfrun
 	resultsReport *report.Report
+	// Keep producer extensions for artifact publication without changing the
+	// normalized report consumed by historical workflows.
+	rawResultsReport json.RawMessage
 	// Raw output from the tool wfrun executed.
 	toolOutput string
 }
@@ -597,20 +600,20 @@ func WfrunExec(ctx workflow.Context, runbookModule *Module, args *wfrunExecArgs)
 		}
 
 		if result.ExitCode == 0 {
-			resultsReport, toolOutput, err := parseWfrunOutput(result.Stdout, args.options.IgnoreOutput)
+			parsed, err := parseWfrunOutput(result.Stdout, args.options.IgnoreOutput)
 			if err != nil {
 				metricsHandler.WithTags(map[string]string{"result": "failure", "category": "parse_error"}).
 					Counter(metricWfrunExecAttemptTotal).Inc(1)
 				return nil, err
 			}
 			category := ""
-			if resultsReport != nil {
-				category = resultsReport.Category
+			if parsed.resultsReport != nil {
+				category = parsed.resultsReport.Category
 			}
 			mh := metricsHandler.WithTags(map[string]string{"result": "success", "category": category})
 			mh.Timer(metricWfrunExecAttemptDuration).Record(attemptDuration)
 			mh.Counter(metricWfrunExecAttemptTotal).Inc(1)
-			return &wfrunExecResult{resultsReport: resultsReport, toolOutput: toolOutput}, nil
+			return parsed, nil
 		}
 
 		// Parse results on exit code 1 if supported
@@ -633,7 +636,8 @@ func WfrunExec(ctx workflow.Context, runbookModule *Module, args *wfrunExecArgs)
 				if wfrunBinarySupportsParseOnFailure {
 					// Try to parse results report even though exit code is 1
 					// This handles cases where tests complete but post-processing fails
-					if resultsReport, toolOutput, err := parseWfrunOutput(result.Stdout, args.options.IgnoreOutput); err == nil {
+					if parsed, err := parseWfrunOutput(result.Stdout, args.options.IgnoreOutput); err == nil {
+						resultsReport := parsed.resultsReport
 						workflow.GetLogger(ctx).Info("Parsed results despite exit code 1",
 							"wfrunVersion", args.config.WfrunArtifactVersion)
 
@@ -662,7 +666,7 @@ func WfrunExec(ctx workflow.Context, runbookModule *Module, args *wfrunExecArgs)
 						mh := metricsHandler.WithTags(map[string]string{"result": "failure", "category": resultsReport.Category})
 						mh.Timer(metricWfrunExecAttemptDuration).Record(attemptDuration)
 						mh.Counter(metricWfrunExecAttemptTotal).Inc(1)
-						return &wfrunExecResult{resultsReport: resultsReport, toolOutput: toolOutput}, nil
+						return parsed, nil
 					}
 					// If we couldn't parse results, fall through to normal error handling
 				} else {
@@ -713,7 +717,7 @@ var exitCodeToErrorName = map[int]string{
 
 const resultOutputPrefix = "WFRUN_RESULTS_REPORT:"
 
-func parseWfrunOutput(stdout string, ignoreOutput bool) (*report.Report, string, error) {
+func parseWfrunOutput(stdout string, ignoreOutput bool) (*wfrunExecResult, error) {
 	// scan for the output line with the results report
 	var reportJson string
 	toolOutput := ""
@@ -727,16 +731,18 @@ func parseWfrunOutput(stdout string, ignoreOutput bool) (*report.Report, string,
 		}
 	}
 	if reportJson == "" {
-		return nil, "", fmt.Errorf("no results report JSON found in wfrun output")
+		return nil, fmt.Errorf("no results report JSON found in wfrun output")
 	}
 
 	parsed := &report.LegacyReport{}
 	err := json.Unmarshal([]byte(reportJson), parsed)
 	if err != nil {
-		return nil, "", fmt.Errorf("failed to unmarshal wfrun results report: %w", err)
+		return nil, fmt.Errorf("failed to unmarshal wfrun results report: %w", err)
 	}
 
-	return (*report.Report)(parsed), toolOutput, nil
+	return &wfrunExecResult{
+		resultsReport: (*report.Report)(parsed), rawResultsReport: json.RawMessage(reportJson), toolOutput: toolOutput,
+	}, nil
 }
 
 var wfrunEnvForSecrets = map[string]string{

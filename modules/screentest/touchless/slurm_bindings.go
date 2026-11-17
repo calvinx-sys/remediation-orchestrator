@@ -37,6 +37,12 @@ func parseSlurmBindings(raw map[string]any, specName string, bound pipelineBindi
 	if err := rejectUnknownKeys(raw, slurmBindingsKeys, context); err != nil {
 		return slurmBindings{}, err
 	}
+	// a maintenance request is a Kubernetes object; slurm has no verb that files one
+	for _, role := range slices.Sorted(maps.Keys(bound.roleIntakePolicy)) {
+		if bound.roleIntakePolicy[role] == IntakeMaintenanceRequest {
+			return slurmBindings{}, fmt.Errorf("pipeline spec %s: role %q has a %s role_intake_policy, which the slurm platform cannot deliver", specName, role, IntakeMaintenanceRequest)
+		}
+	}
 	b := slurmBindings{transientDrainReasonPrefix: transientDrainReasonPrefixDefault}
 	if rawPrefix, present := raw["transient_drain_reason_prefix"]; present {
 		prefix, ok := rawPrefix.(string)
@@ -53,19 +59,9 @@ func parseSlurmBindings(raw map[string]any, specName string, bound pipelineBindi
 	if err != nil {
 		return slurmBindings{}, err
 	}
-	// a release role's reservation belongs to the workflow that receives the
-	// nodes; letting a move strip it would take nodes back out of that
-	// workflow's hands
-	for _, role := range slices.Sorted(maps.Keys(bound.releaseRoles)) {
-		if reservation, reads := bound.roleBindings[role]; reads && slices.Contains(extras, reservation) {
-			return slurmBindings{}, fmt.Errorf("pipeline spec %s: bindings.slurm.additional_safe_reservations_to_remove names %q, which release role %q only reads", specName, reservation, role)
-		}
-	}
 	removable := slices.Clone(extras)
 	for _, role := range slices.Sorted(maps.Keys(bound.roleBindings)) {
-		if !bound.releaseRoles[role] {
-			removable = append(removable, bound.roleBindings[role])
-		}
+		removable = append(removable, bound.roleBindings[role])
 	}
 	slices.Sort(removable)
 	b.removableReservations = slices.Compact(removable)

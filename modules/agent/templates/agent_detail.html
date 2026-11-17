@@ -252,10 +252,15 @@
             {{end}}
 
             <!-- Approval Controls (if waiting) -->
-            {{if and (hasPermission `workflow:admin`) .Info.WaitingForApproval (eq .Status `running`)}}
-            <nve-alert-group status="warning">
+            {{if and (hasPermission `workflow:admin`) .PendingApproval}}
+            <nve-alert-group
+                id="agent-approval-controls"
+                status="warning"
+                data-approval-call-id="{{.PendingApproval.CallID}}"
+            >
                 <nve-alert>
-                    Agent is waiting for approval to execute the latest code
+                    Agent is waiting for approval to execute this code
+                    <pre><code nve-text="code">{{.PendingApproval.Code}}</code></pre>
                     <div
                         slot="actions"
                         nve-layout="row gap:sm"
@@ -277,6 +282,8 @@
                     </div>
                 </nve-alert>
             </nve-alert-group>
+            {{end}} {{if and (hasPermission `workflow:admin`) .ApprovalUnavailable}}
+            <p nve-text="body muted">Approval is temporarily unavailable. Conversation history is still available.</p>
             {{end}}
         </div>
     </div>
@@ -515,20 +522,21 @@
     // Send approval/denial signal
     async function sendApproval(decision) {
         try {
+            const callID = document.getElementById('agent-approval-controls').dataset.approvalCallId
             const response = await window.maestro.fetch(`/system/agents/${workflowID}/approve`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded',
                 },
-                body: new URLSearchParams({ decision, run_id: runID }),
+                body: new URLSearchParams({ decision, run_id: runID, call_id: callID }),
             })
 
             if (!response.ok) {
-                console.error('Failed to send approval:', await response.text())
+                throw new Error(await response.text())
             }
             // htmx will handle the refresh automatically, no need to reload
         } catch (error) {
-            console.error('Error sending approval:', error)
+            maestro.displayNotification({ title: 'Approval was not sent', description: error.message, type: 'error' })
         }
     }
 

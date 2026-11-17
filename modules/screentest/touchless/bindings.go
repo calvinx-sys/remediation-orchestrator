@@ -42,7 +42,7 @@ func (b pipelineBindings) deliversTo(role string) bool {
 }
 
 // delivery resolves where a role's nodes land: the placement it binds, which a
-// release role may leave unbound (empty), and whether delivery clears placements
+// release role has none, and whether delivery clears placements
 // instead of adding one. A role that is neither bound nor a release role has no
 // place to deliver to
 func (b pipelineBindings) delivery(role string) (placement string, release bool, err error) {
@@ -177,6 +177,9 @@ func parseRoleBindings(entries map[string]any, spec *pipelineSpec) (map[string]s
 		if err != nil {
 			return nil, nil, err
 		}
+		if _, bound := out[role]; bound {
+			return nil, nil, fmt.Errorf("pipeline spec %s: release role %q is also in bindings.role_bindings; a release takes the node out of the pipeline, so a release role binds no placement", spec.Name, role)
+		}
 		release[role] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(spec.roles)) {
@@ -200,6 +203,9 @@ const (
 	// state their intake state explicitly, and "none" is how a forgotten
 	// entry stays distinguishable from a decided one
 	IntakeNone IntakeState = "none"
+	// IntakeMaintenanceRequest hands the node off to the platform's own
+	// remediation by filing a maintenance request for it
+	IntakeMaintenanceRequest IntakeState = "maintenance_request"
 )
 
 func (s IntakeState) quiesces() bool {
@@ -207,7 +213,7 @@ func (s IntakeState) quiesces() bool {
 }
 
 // knownIntakeStates is the vocabulary a binding may declare
-var knownIntakeStates = []IntakeState{IntakeQuiesced, IntakeNone}
+var knownIntakeStates = []IntakeState{IntakeQuiesced, IntakeNone, IntakeMaintenanceRequest}
 
 //workflowcheck:ignore iterates sorted role names; no order is observable in the result
 func parseRoleIntakePolicy(entries map[string]any, spec *pipelineSpec) (map[string]IntakeState, error) {
@@ -246,13 +252,6 @@ func validateRoleContract(spec *pipelineSpec, b pipelineBindings) error {
 			if taken && (testing || spec.roles[other].class == roleClassTesting) {
 				return fmt.Errorf("pipeline spec %s: roles %q and %q are both bound to placement %q; a testing role cannot share its placement", spec.Name, other, name, placement)
 			}
-			if taken && b.releaseRoles[name] != b.releaseRoles[other] {
-				releaseRole, strippingRole := name, other
-				if b.releaseRoles[other] {
-					releaseRole, strippingRole = other, name
-				}
-				return fmt.Errorf("pipeline spec %s: release role %q only reads placement %q, while moves for role %q would strip nodes from it; bind them to different placements", spec.Name, releaseRole, placement, strippingRole)
-			}
 			if !taken {
 				roleByPlacement[placement] = name
 			}
@@ -270,9 +269,11 @@ func validateRoleContract(spec *pipelineSpec, b pipelineBindings) error {
 		if !hasIntake {
 			return fmt.Errorf("pipeline spec %s: role %q has no role_intake_policy entry; declare a state or none", spec.Name, name)
 		}
-		// a release strips the node into what is usually the production pool
-		if class := spec.roles[name].class; b.releaseRoles[name] && class != roleClassGraduationTarget {
-			return fmt.Errorf("pipeline spec %s: release role %q is a failure destination; a failure destination must be a reservation someone owns, so bind it in bindings.role_bindings, because a release strips the node into what is usually the production pool", spec.Name, name)
+		// a release strips the node into what is usually the production pool,
+		// so a failure destination is released only by an intake that hands
+		// the node to an owner
+		if class := spec.roles[name].class; b.releaseRoles[name] && class != roleClassGraduationTarget && b.roleIntakePolicy[name] == IntakeNone {
+			return fmt.Errorf("pipeline spec %s: release role %q is a failure destination with a %s role_intake_policy; a release failure destination needs an intake that hands the node off, since %s would strip it into what is usually the production pool; declare such an intake, or bind the role in bindings.role_bindings to a reservation someone owns", spec.Name, name, IntakeNone, IntakeNone)
 		}
 		// a release is only the strip; a quiesced one would need a step after it,
 		// which can strand an unreserved node no tick finds

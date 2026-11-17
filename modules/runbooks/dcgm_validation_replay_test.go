@@ -4,6 +4,7 @@
 package runbooks
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"testing"
@@ -184,7 +185,8 @@ type dcgmReplayLegacyActivityArgs struct {
 }
 
 type dcgmReplayLegacyActivityResult struct {
-	Results *report.Report
+	Results   *report.Report
+	RawReport json.RawMessage `json:"raw_report,omitempty"`
 }
 
 func dcgmReplayLegacyExec(ctx workflow.Context, _ *Module, args *wfrunExecArgs) (*wfrunExecResult, error) {
@@ -196,7 +198,7 @@ func dcgmReplayLegacyExec(ctx workflow.Context, _ *Module, args *wfrunExecArgs) 
 	if err != nil {
 		return nil, err
 	}
-	return &wfrunExecResult{resultsReport: activityResult.Results}, nil
+	return &wfrunExecResult{resultsReport: activityResult.Results, rawResultsReport: activityResult.RawReport}, nil
 }
 
 type dcgmReplayActivityExecutor struct{}

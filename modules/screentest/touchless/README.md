@@ -245,12 +245,17 @@ unwired platform is refused as an unknown key. The shared keys are
 `role_bindings`, `release_roles`, `role_intake_policy`,
 `notification_channel`, `max_parallel_tests`, and `check_bcm`.
 
+A release role that is a failure destination needs a `role_intake_policy`
+that hands the node to an owner, so `none` is refused there.
+
 `bindings.kubernetes` (kubernetes_bindings.go) takes `fence_taint_key`
 (required), the fence's taint key, and `tolerated_taint_keys`: the other taint
 keys the validator's pods tolerate, which never make a node foreign. The list
 defaults to none, so every other owner's NoSchedule or NoExecute taint blocks
 launch. Each bound role's value must be a distinct Kubernetes label value, a
 release role binds none, and a `quiesced` intake is refused.
+`maintenance_request` is accepted only on a release role; Slurm and NICo
+refuse it.
 
 ### Kubernetes nodes
 
@@ -274,6 +279,11 @@ release role binds none, and a `quiesced` intake is refused.
 
   A node a failed release left tainted without a label reads as `ForeignTaint`
   until the operator lifts the fence by hand with `kubernetes.bulk_remove_taint`.
+- Breakfix: a release role with the `maintenance_request` intake. Its move is a
+  full release, then one batched `CreateMaintenanceRequests` call with a request
+  per released node, named `screentest-<node>-<unix seconds>`. A failed request
+  fails the node's move and leaves it released. Returns come back unlabelled by
+  the engine's unplaced return path, which fences and labels them.
 - Classification: NotReady, NoGPU, GPUUnhealthy, ForeignTaint, Unfenced. Rack and
   domain come from the topology provider, as on nico.
 
@@ -395,8 +405,9 @@ is never sent.
 1. Add the constant and its entry in `knownIntakeStates` (bindings.go), and
    extend `quiesces()` if it lands the node quiesced.
 2. In every platform wrapper that can deliver it, give it a verb in the
-   wrapper's intake switch (`intakeFinal` in slurm_placement.go). A state the
-   wrapper has no verb for vetoes the move before any effect.
+   wrapper's intake switch (`intakeFinal` in slurm_placement.go, `MoveGroups`
+   in kubernetes_placement.go); a wrapper that cannot deliver it refuses it
+   at load.
 3. Add its contract check to `validateRoleContract` (bindings.go) when it
    constrains which roles may carry it.
 

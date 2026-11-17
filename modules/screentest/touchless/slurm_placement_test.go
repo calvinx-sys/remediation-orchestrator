@@ -385,21 +385,6 @@ func TestRemovableReservationsDerivation(t *testing.T) {
 	}
 }
 
-// a release role's bound reservation is its owner's, only read: no move may
-// strip it
-func TestRemovableReservationsExcludeABoundReleaseRole(t *testing.T) {
-	parsed, err := parseSlurmBindings(nil, "test-spec", pipelineBindings{
-		roleBindings: map[string]string{"screening": "resv_screening", "healthy": "resv_healthy"},
-		releaseRoles: map[string]bool{"healthy": true},
-	})
-	if err != nil {
-		t.Fatalf("parseSlurmBindings: %v", err)
-	}
-	if fmt.Sprint(parsed.removableReservations) != "[resv_screening]" {
-		t.Errorf("removableReservations = %v, want the release role's reservation left out", parsed.removableReservations)
-	}
-}
-
 func TestNodesInRolesEligibilitySemantics(t *testing.T) {
 	slurmFake := &fakeSlurm{nodesByResv: map[string][]string{"resv_screening": {"n2", "n1", "n3"}}}
 
@@ -949,36 +934,7 @@ var unboundReleaseBindings = pipelineBindings{
 	roleIntakePolicy: map[string]IntakeState{"healthy": IntakeNone},
 }
 
-var boundReleaseBindings = pipelineBindings{
-	roleBindings:     map[string]string{"screening": "resv_screening", "healthy": "resv_healthy"},
-	releaseRoles:     map[string]bool{"healthy": true},
-	roleIntakePolicy: map[string]IntakeState{"healthy": IntakeNone},
-}
-
 func listedN1N2() *fakeEligibility { return &fakeEligibility{scoped: true, filter: "n1,n2"} }
-
-// moves into and out of a bound release role never pass its reservation to the
-// strip as removable
-func TestMoveGroupsNeverStripsABoundReleaseRolesReservation(t *testing.T) {
-	slurmFake := &fakeSlurm{membership: map[string][]string{"n1": {"maint_ok", "resv_screening", "resv_healthy"}}}
-	placement := parsedPlacement(t, slurmFake, listedN1N2(), boundReleaseBindings, validSlurmBindings())
-	if _, err := moveOf(placement, []string{"n1"}, "healthy", "graduating"); err != nil {
-		t.Fatalf("MoveGroups: %v", err)
-	}
-	var strips []string
-	for _, line := range stepLines(slurmFake.runs[0].script) {
-		if strings.Contains(line, " nodes-='n1' ") {
-			strips = append(strips, strings.TrimSpace(line[:strings.Index(line, " ||")]))
-		}
-	}
-	want := []string{
-		scontrolUpdate + "reservation='maint_ok' nodes-='n1'",
-		scontrolUpdate + "reservation='resv_screening' nodes-='n1'",
-	}
-	if fmt.Sprint(strips) != fmt.Sprint(want) {
-		t.Errorf("strips = %v, want the safe list without resv_healthy", strips)
-	}
-}
 
 // a release is only the strips: no protection drain before them and no resume
 // after, over one script
@@ -1128,23 +1084,6 @@ func TestUnplacedNodesListsNothingForAnUnscopedPipeline(t *testing.T) {
 	got, err := unplacedOf(testPlacement(t, slurmFake, &fakeEligibility{scoped: false}), "n1")
 	if err != nil || len(got.nodes) != 0 || len(slurmFake.calls) != 0 {
 		t.Errorf("NodesInRoles = %+v, %v with calls %v, want no read and nothing listed", got, err, slurmFake.calls)
-	}
-}
-
-// the bound reservation is where the role's occupants are found, and it must exist
-func TestBoundReleaseRoleReservationIsReadAndVerified(t *testing.T) {
-	slurmFake := &fakeSlurm{
-		nodesByResv:  map[string][]string{"resv_healthy": {"n2"}},
-		reservations: []string{"resv_screening", "resv_healthy"},
-	}
-	placement := parsedPlacement(t, slurmFake, listedN1N2(), boundReleaseBindings, validSlurmBindings())
-	byRole, err := byRoleOf(placement, []string{"screening", "healthy"})
-	if err != nil || fmt.Sprint(byRole["healthy"]) != "[n2]" {
-		t.Errorf("byRole = %v, %v, want n2 read as the release role's occupant", byRole, err)
-	}
-	slurmFake.reservations = []string{"resv_screening"}
-	if err := placement.VerifyRoleContract(nil, []string{"healthy"}); err == nil || !strings.Contains(err.Error(), "resv_healthy") {
-		t.Errorf("error = %v, want the missing bound reservation named", err)
 	}
 }
 

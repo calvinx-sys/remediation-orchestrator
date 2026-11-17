@@ -41,9 +41,6 @@ func parseKubernetesBindings(raw map[string]any, specName string, bound pipeline
 	roleByValue := make(map[string]string, len(bound.roleBindings))
 	for _, role := range slices.Sorted(maps.Keys(bound.roleBindings)) {
 		value := bound.roleBindings[role]
-		if bound.releaseRoles[role] {
-			return kubernetesBindings{}, fmt.Errorf("pipeline spec %s: release role %q binds %q; a kubernetes release clears the role label, so a release role binds no value", specName, role, value)
-		}
 		if problems := validation.IsValidLabelValue(value); len(problems) > 0 {
 			return kubernetesBindings{}, fmt.Errorf("pipeline spec %s: bindings.role_bindings[%q] = %q is not a Kubernetes label value (%s), e.g. \"screening\"", specName, role, value, strings.Join(problems, "; "))
 		}
@@ -53,9 +50,13 @@ func parseKubernetesBindings(raw map[string]any, specName string, bound pipeline
 		roleByValue[value] = role
 	}
 	for _, role := range slices.Sorted(maps.Keys(bound.roleIntakePolicy)) {
+		switch {
 		// every moved node is fenced, so none can land quiesced
-		if bound.roleIntakePolicy[role].quiesces() {
-			return kubernetesBindings{}, fmt.Errorf("pipeline spec %s: role %q has a %s role_intake_policy, which the kubernetes platform cannot deliver; declare %s", specName, role, IntakeQuiesced, IntakeNone)
+		case bound.roleIntakePolicy[role].quiesces():
+			return kubernetesBindings{}, fmt.Errorf("pipeline spec %s: role %q has a %s role_intake_policy, which the kubernetes platform cannot deliver; declare %s or %s", specName, role, IntakeQuiesced, IntakeNone, IntakeMaintenanceRequest)
+		// a bound role would keep the requested node in the pipeline
+		case bound.roleIntakePolicy[role] == IntakeMaintenanceRequest && !bound.releaseRoles[role]:
+			return kubernetesBindings{}, fmt.Errorf("pipeline spec %s: role %q has a %s role_intake_policy but binds a role value; a kubernetes maintenance request hands the node off by a release, so list the role in bindings.release_roles", specName, role, IntakeMaintenanceRequest)
 		}
 	}
 	fenceKey, err := parseKubeFenceTaintKey(raw, context)

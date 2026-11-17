@@ -8,17 +8,21 @@ import (
 	"testing"
 )
 
-// kubeSpecDict is a spec for the kubernetes platform: every bound role binds
-// its own name as its role label value, and graduation is a plain release
+// kubeSpecDict is a spec for the kubernetes platform: the testing role and
+// quarantine bind role label values, breakfix is released by maintenance
+// request, and graduation is a plain release
 func kubeSpecDict() map[string]any {
 	raw := releaseSpec()
 	bindings := raw["bindings"].(map[string]any)
 	bindings["kubernetes"] = map[string]any{"fence_taint_key": testKubeFenceKey}
 	roleBindings := map[string]any{}
 	for role := range bindings["role_bindings"].(map[string]any) {
-		roleBindings[role] = role
+		if role != "breakfix" {
+			roleBindings[role] = role
+		}
 	}
 	bindings["role_bindings"] = roleBindings
+	bindings["release_roles"] = []any{"healthy", "breakfix"}
 	intake := map[string]any{}
 	for role, state := range bindings["role_intake_policy"].(map[string]any) {
 		if state == string(IntakeQuiesced) {
@@ -26,6 +30,7 @@ func kubeSpecDict() map[string]any {
 		}
 		intake[role] = state
 	}
+	intake["breakfix"] = string(IntakeMaintenanceRequest)
 	bindings["role_intake_policy"] = intake
 	return raw
 }
@@ -105,6 +110,20 @@ func TestParseKubernetesBindingsAccepts(t *testing.T) {
 	}
 }
 
+// breakfix loads as a release failure destination with a maintenance_request
+// intake: the request hands the node off, so the release does not strip it
+// into the production pool
+func TestParseKubernetesBindingsAcceptsAMaintenanceRequestRelease(t *testing.T) {
+	t.Parallel()
+	spec, err := parseKubeSpec(kubeSpecDict())
+	if err != nil {
+		t.Fatalf("parsePipelineSpec: %v", err)
+	}
+	if !spec.bindings.releaseRoles["breakfix"] || spec.bindings.roleIntakePolicy["breakfix"] != IntakeMaintenanceRequest {
+		t.Errorf("bindings = %+v, want breakfix released by maintenance request", spec.bindings)
+	}
+}
+
 func TestParseKubernetesBindingsRefusals(t *testing.T) {
 	t.Parallel()
 	bind := func(role, value string) func(map[string]any) {
@@ -123,9 +142,15 @@ func TestParseKubernetesBindingsRefusals(t *testing.T) {
 		{"bad character", bind("screening", "screen/ing"), "not a Kubernetes label value"},
 		{"leading separator", bind("screening", "-screening"), "not a Kubernetes label value"},
 		{"trailing separator", bind("screening", "screening."), "not a Kubernetes label value"},
-		{"shared value", bind("breakfix", "quarantine"), "a node carries one role label value"},
-		{"release role bound", bind("healthy", "healthy"), `release role "healthy" binds`},
+		{"shared value", func(b map[string]any) {
+			b["role_bindings"].(map[string]any)["breakfix"] = "quarantine"
+			b["release_roles"] = []any{"healthy"}
+			b["role_intake_policy"].(map[string]any)["breakfix"] = string(IntakeNone)
+		}, "a node carries one role label value"},
+		{"release role bound", bind("healthy", "healthy"), `release role "healthy" is also in bindings.role_bindings`},
 		{"quiesced intake", intake("quarantine", IntakeQuiesced), "cannot deliver"},
+		{"maintenance request on a bound role", intake("quarantine", IntakeMaintenanceRequest), `role "quarantine" has a maintenance_request role_intake_policy but binds a role value`},
+		{"maintenance request on the testing role", intake("screening", IntakeMaintenanceRequest), `testing role "screening" carries a role_intake_policy entry`},
 		{"unknown key", kubeBlock("role_key", "x"), `unknown key "role_key"`},
 		{"no kubernetes block", func(b map[string]any) { delete(b, "kubernetes") }, "fence_taint_key is required; the validator's pods must tolerate the same key"},
 		{"missing fence key", func(b map[string]any) { delete(b["kubernetes"].(map[string]any), "fence_taint_key") }, "fence_taint_key is required"},

@@ -6,11 +6,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	enumspb "go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
@@ -34,8 +36,9 @@ import (
 )
 
 const (
-	ModuleName        = workflownames.AgentModule
-	AgentWorkflowName = workflownames.AgentWorkflow
+	ModuleName                          = workflownames.AgentModule
+	AgentWorkflowName                   = workflownames.AgentWorkflow
+	agentExecuteTimeoutResultVersionKey = "agent-execute-timeout-result"
 )
 
 // Tool type constants
@@ -367,15 +370,8 @@ func NewModule(
 		opt(m)
 	}
 
-	agentRetryPolicy := temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{
-		InitialInterval:    5 * time.Second,
-		BackoffCoefficient: 2.0,
-		MaximumInterval:    15 * time.Minute,
-		MaximumAttempts:    10,
-	})
-
-	llmTimeout := temporalutil.Timeout{StartToClose: 5 * time.Minute, ScheduleToClose: 30 * time.Minute}
-	m.generateCode = temporalutil.RegisterActivity(w, ModuleName, "generate_code", m.generateCodeActivity, llmTimeout, agentRetryPolicy)
+	agentRetryPolicy := agentActivityRetryPolicy()
+	m.registerGenerateCodeActivity(w)
 	m.getAllFeatureFlags = temporalutil.RegisterActivity(w, "agent", "get_all_feature_flags", m.getAllFeatureFlagsActivity, temporalutil.DefaultFastTimeout, agentRetryPolicy)
 	m.indexRun = temporalutil.RegisterActivity(w, ModuleName, "index_run", m.indexRunActivity, temporalutil.DefaultFastTimeout, agentRetryPolicy)
 	m.indexMessage = temporalutil.RegisterActivity(w, ModuleName, "index_message", m.indexMessageActivity, temporalutil.DefaultFastTimeout, agentRetryPolicy)
@@ -394,6 +390,20 @@ func NewModule(
 	defineMetrics(m)
 
 	return m, nil
+}
+
+func agentActivityRetryPolicy() temporalutil.ActivityOption {
+	return temporalutil.WithActivityRetryPolicy(&temporal.RetryPolicy{
+		InitialInterval:    5 * time.Second,
+		BackoffCoefficient: 2.0,
+		MaximumInterval:    15 * time.Minute,
+		MaximumAttempts:    10,
+	})
+}
+
+func (mod *Module) registerGenerateCodeActivity(w worker.Worker) {
+	mod.generateCode = temporalutil.RegisterActivity(w, ModuleName, "generate_code", mod.generateCodeActivity,
+		temporalutil.Timeout{StartToClose: 5 * time.Minute, ScheduleToClose: 30 * time.Minute}, agentActivityRetryPolicy())
 }
 
 func (mod *Module) ScheduleSpecs(taskQueue string) []client.ScheduleOptions {
@@ -478,6 +488,7 @@ func (mod *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.Star
 				{Name: "result", Doc: "The choice the agent made"},
 			},
 			func(ctx workflow.Context, prompt string, choices map[string]string, tools []interface{}, toolParams map[string]map[string]any, label string, debugMetadata map[string]interface{}, reflectGaps bool, reflectHandoff bool) (*AgentWorkflowResults, error) {
+				timeoutResultVersion := workflow.GetVersion(ctx, agentExecuteTimeoutResultVersionKey, workflow.DefaultVersion, 1)
 				if label == "" {
 					label = "default"
 				}
@@ -545,8 +556,17 @@ func (mod *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.Star
 						})
 					}
 
+					choice := "ERROR"
+					var childErr *temporal.ChildWorkflowExecutionError
+					if timeoutResultVersion >= 1 && errors.As(err, &childErr) {
+						// Activity timeouts retain an ActivityError wrapper and must not become execution timeouts.
+						if timeoutErr, ok := childErr.Unwrap().(*temporal.TimeoutError); ok && timeoutErr.TimeoutType() == enumspb.TIMEOUT_TYPE_START_TO_CLOSE {
+							choice = "TIMEOUT"
+						}
+					}
+
 					return &AgentWorkflowResults{
-						Choice:               "ERROR",
+						Choice:               choice,
 						Description:          fmt.Sprintf("Agent workflow execution failed: %v", err),
 						IterationsToChoice:   0,
 						TotalErrors:          1,
