@@ -6,8 +6,12 @@
 The default is the hermetic Cosmopolitan tar from the `ape` module. Its arm64
 loader crashes (SIGSEGV) on aarch64 kernels that use 64 KiB pages, such as
 many Grace (GB200/GB300) hosts. On those hosts, build with
-`--//tools/tar:use_system_tar` (or `--config=system_tar`) to run the GNU tar
-found on PATH instead. Every other platform keeps the hermetic default.
+`--//tools/tar:use_system_tar` (or `--config=system_tar`) to run the system
+GNU tar (the first `tar` on the action's PATH) instead. Every other platform
+keeps the hermetic default.
+
+Builds with the flag are not hermetic: the action key does not cover the
+system tar, so do not upload their results to a shared remote cache.
 """
 
 load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
@@ -27,18 +31,22 @@ config_setting(
     flag_values = {":use_system_tar": "True"},
 )
 
-# Non-hermetic: needs GNU tar (for --owner, --group, --mode and -h) on PATH.
+# Non-hermetic: needs GNU tar (for --owner, --group, --mode and -h).
 sh_binary(
     name = "system_tar",
     srcs = ["system_tar.sh"],
+    tags = ["manual"],
 )
 
-# Unselected branches are never fetched, so with the flag set the ape
-# repositories are not downloaded or run.
+# With the flag set, a build does not fetch the ape tar or run its launcher.
+# Commands that follow every select() branch, such as `bazel fetch //...`,
+# still do. Both tars are manual, so `bazel build //...` builds neither one
+# as a top-level target.
 alias(
     name = "tar",
     actual = select({
         ":system_tar_enabled": ":system_tar",
         "//conditions:default": "@ape//ape:tar",
     }),
+    tags = ["manual"],
 )

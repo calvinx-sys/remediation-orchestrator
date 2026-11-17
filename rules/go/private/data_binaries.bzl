@@ -157,7 +157,7 @@ data_binaries_tar = rule(
         ),
         "_tar": attr.label(
             # Hermetic ape tar by default; see //tools/tar for the
-            # --//tools/tar:use_system_tar opt-out on 64 KiB-page aarch64 hosts.
+            # --//tools/tar:use_system_tar opt-in on 64 KiB-page aarch64 hosts.
             default = "//tools/tar",
             executable = True,
             cfg = "exec",
