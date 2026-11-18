@@ -141,6 +141,12 @@ started by hand through the script API.
   not drift: new rows carry NULL there.
 - **`cdc_parity`'s `all_match` means every requested table was compared and matched.** A table that could not
   be counted is listed with its error and counted in `unchecked`; the verify stage answers UNVERIFIED then.
+- **A count that differs is not yet a loss.** The verify stage's `verify_parity` counts a table that differs
+  again after a short settle and sorts what remains: `short` (source rows missing in Delta, the only possible
+  loss), `surplus` (Delta holds more rows: deletes made at the source while a slot was missing are not
+  replayed by a repair and stay until a re-seed) and `in_flight` (a live table). A surplus does not prevent
+  PASS; the result names it under `parity`. The recovery's default table list is two small tables; an empty
+  list counts every configured table on the source.
 - **`cdc_credential_status` reports days left as None when an expiry is not known and as a negative number
   when the credential already expired**; the nearest expiry is chosen among the known ones, expired included.
 - **`cdc_drop_slot_remnant` drops a lost slot, or one nothing attends**: no walsender holds it and neither the

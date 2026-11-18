@@ -49,9 +49,9 @@ CHOICES = {
 }
 
 VERIFY_CHOICES = {
-    "PASS": "Parity holds on the checked tables and the pipeline runs with an active slot.",
-    "BEHIND": "The pipeline runs and has not reached the WAL head yet: counts differ and changes still on their way can explain it.",
-    "DATA_LOSS_SUSPECTED": "Counts differ although the stream is at the head or nothing runs, or a table the source has is empty in Delta.",
+    "PASS": "No source row is missing on the checked tables and the pipeline runs with an active slot; rows Delta kept after deletes made while a slot was missing are named, not counted as a loss.",
+    "BEHIND": "The pipeline runs and has not reached the WAL head yet: source rows are missing in Delta and changes still on their way can explain it.",
+    "DATA_LOSS_SUSPECTED": "Source rows are missing in Delta although the stream is at the head or nothing runs, or a table the source has is empty in Delta.",
     "UNVERIFIED": "Parity could not be established (a read failed or the pipeline is not running).",
 }
 
@@ -122,15 +122,22 @@ VERIFY_PROMPT = """You are the verification stage of the CDC recovery for env ct
 ctx.recovery_choice: ctx.recovery_description
 Supervision: ctx.supervision
 
-Call pipeline_state() and slot_row(), then verify_parity(), then freshness(). Conclude with
-choose(CHOICE, DESCRIPTION): PASS when verify_parity().all_match is true (every requested table was
-compared and matched, unchecked is 0) and the pipeline runs with an active slot (a non-zero
-pipeline_bytes_behind with matching counts is still PASS: the stream is simply newer than the last
-applied commit); BEHIND only when counts differ while the pipeline runs and the stream has not reached
+Call pipeline_state() and slot_row(), then verify_parity(), then freshness(). verify_parity() counts a
+table that differs again after a short settle and sorts what remains by direction: short lists the
+tables where source rows are missing in Delta, surplus the tables where Delta holds more rows than
+the source, in_flight the tables where Delta reached the source's first count while the source moved
+on. Only short can be a loss. A surplus never is: rows deleted at the source while a slot was missing
+are not replayed by a repair and stay in Delta until the next re-seed (lesson deletes-in-the-gap);
+name each such table with both counts as kept deletes. An in_flight table is a live table, not a
+difference. Conclude with
+choose(CHOICE, DESCRIPTION): PASS when verify_parity().no_source_row_missing is true (every requested
+table was compared, unchecked is 0, short is empty) and the pipeline runs with an active slot (a
+non-zero pipeline_bytes_behind is still PASS: the stream is simply newer than the last applied
+commit); BEHIND only when short is not empty while the pipeline runs and the stream has not reached
 the WAL head yet (pipeline_bytes_behind above 1048576: changes are still on their way and can explain
-the difference; max_bytes_behind is an idle table's age, not a lag);
-DATA_LOSS_SUSPECTED when counts differ although the stream is at the head (pipeline_bytes_behind
-under 1048576: nothing in flight explains the difference) or nothing runs,
+the missing rows; max_bytes_behind is an idle table's age, not a lag);
+DATA_LOSS_SUSPECTED when short is not empty although the stream is at the head (pipeline_bytes_behind
+under 1048576: nothing in flight explains the missing rows) or nothing runs,
 or a table with source rows is empty in Delta (a row with view_missing was
 counted from its raw table and is not a loss); UNVERIFIED when a read failed, when verify_parity()
 reports unchecked above 0 (a table whose row carries an error was not compared), or when the pipeline
@@ -390,13 +397,76 @@ def stop_pipeline():
     return r
 
 def verify_parity():
-    """Row-count parity between the source tables and their Delta views (v_bg_<table>) on the run's table list, through lakehouse.cdc_parity() (read-only; meaningful when the pipeline is quiescent).
+    """Row-count parity between the source tables and their Delta views (v_bg_<table>) on the run's table list, through lakehouse.cdc_parity() (read-only). A table that differs is counted again after a twenty-second settle, up to three times while Delta has not reached the source's first count: rows written or deleted during the check are still on their way, and one count cannot tell them from a loss. What remains is sorted by direction. short: source rows are missing in Delta (after the recounts Delta is still below the source's first count). surplus: Delta holds more rows than the source (rows deleted at the source while a slot was missing stay in Delta until a re-seed). in_flight: Delta reached the source's first count while the source moved on (a live table). Counts cannot see a loss that a surplus on the same table hides.
 
     Returns:
-        dict: {tables: [{table, pg_rows, delta_rows, match, view_missing, error}], checked, matched, unchecked, all_match}; all_match is true only when every requested table was compared and matched
+        dict: {tables: [{table, pg_rows, delta_rows, match, view_missing, error, first_pg_rows, first_delta_rows, recounts}], checked, matched, unchecked, all_match, short: [{table, pg_rows, delta_rows}], surplus: [{table, pg_rows, delta_rows}], in_flight: [{table, pg_rows, delta_rows}], no_source_row_missing}; all_match is true only when every requested table was compared and matched on its last count; no_source_row_missing is true when every requested table was compared and short is empty
     """
     tables = param("ctx", "parity_tables")
-    return lakehouse.cdc_parity(tables = tables)
+    r = lakehouse.cdc_parity(tables = tables)
+    rows = []
+    for row in (r.get("tables") or []):
+        d = dict(row)
+        d["first_pg_rows"] = row.get("pg_rows")
+        d["first_delta_rows"] = row.get("delta_rows")
+        d["recounts"] = 0
+        rows.append(d)
+    for attempt in range(3):
+        again = []
+        for d in rows:
+            if d.get("error") or d.get("view_missing") or d.get("match"):
+                continue
+
+            # The first recount takes every table that differs (a delete on its way shows as a surplus);
+            # the later ones only a table whose Delta count is still below the source's first count.
+            if attempt == 0 or int(d.get("delta_rows") or 0) < int(d.get("first_pg_rows") or 0):
+                again.append(d.get("table"))
+        if not again:
+            break
+        sleep("20s")
+        r2 = lakehouse.cdc_parity(tables = again)
+        for row in (r2.get("tables") or []):
+            if row.get("error"):
+                continue
+            for d in rows:
+                if d.get("table") == row.get("table"):
+                    d["pg_rows"] = row.get("pg_rows")
+                    d["delta_rows"] = row.get("delta_rows")
+                    d["match"] = row.get("match")
+                    d["recounts"] = attempt + 1
+    short = []
+    surplus = []
+    in_flight = []
+    matched = 0
+    for d in rows:
+        if d.get("error"):
+            continue
+        if d.get("match"):
+            matched += 1
+            continue
+        if d.get("view_missing"):
+            continue
+        entry = {"table": d.get("table"), "pg_rows": d.get("pg_rows"), "delta_rows": d.get("delta_rows")}
+        pg = int(d.get("pg_rows") or 0)
+        dl = int(d.get("delta_rows") or 0)
+        if dl > pg:
+            surplus.append(entry)
+        elif dl >= int(d.get("first_pg_rows") or 0):
+            in_flight.append(entry)
+        else:
+            short.append(entry)
+    checked = int(r.get("checked") or 0)
+    unchecked = int(r.get("unchecked") or 0)
+    out = dict(r)
+    out["tables"] = rows
+    out["matched"] = matched
+    out["all_match"] = checked > 0 and unchecked == 0 and matched == checked
+    out["short"] = short
+    out["surplus"] = surplus
+    out["in_flight"] = in_flight
+    out["no_source_row_missing"] = checked > 0 and unchecked == 0 and len(short) == 0
+    kv.set("cdc_recovery", param("ctx", "env") + "/parity", {"short": short, "surplus": surplus, "in_flight": in_flight})
+    return out
 
 def supervise_seed(env, timeout_minutes, poll_seconds):
     """Workflow-side supervision (no agent): poll the pipeline until the manifest says seed_complete and the three workflows run, or the manager is gone on three polls in a row (it stopped again, or its bootstrap gave up), or the timeout (a bounded for loop: the script runtime has no while). After a resume on a seeded run this is the first poll or two: the manager only has to restart the consumers. The last reading carries what the manager is retrying, so an ending that is not done says why."""
@@ -420,7 +490,7 @@ def supervise_seed(env, timeout_minutes, poll_seconds):
         sleep("%ds" % poll_seconds)
     return {"done": False, "timed_out": True, "polls": deadline_polls, "elapsed_seconds": deadline_polls * poll_seconds, "last": last}
 
-def cdc_recovery(env = "test-rig", kind = "test-rig", production = False, repair_armed = True, parity_tables = [], seed_timeout_minutes = 90, poll_seconds = 30, read_only = False):
+def cdc_recovery(env = "test-rig", kind = "test-rig", production = False, repair_armed = True, parity_tables = ["agent_runs", "scripts"], seed_timeout_minutes = 90, poll_seconds = 30, read_only = False):
     """Run the CDC recovery for one environment: decide and act (stage A), supervise the start or the seed (stage B), verify (stage C).
 
     Args:
@@ -428,13 +498,13 @@ def cdc_recovery(env = "test-rig", kind = "test-rig", production = False, repair
         kind: string, the environment kind (cnpg, alloydb, test rig).
         production: bool, whether the environment is production (the policy decides on writes).
         repair_armed: bool, whether the slot-loss repair is armed on the environment (the policy checks the same fact from its catalog).
-        parity_tables: list[string], source tables for the parity check; empty means every configured table.
+        parity_tables: list[string], source tables for the parity check; the default names two small tables every deployment has; an empty list means every configured table, which is a full count of each on the source (use it on a small source).
         seed_timeout_minutes: int, how long stage B waits for seed_complete.
         poll_seconds: int, seconds between stage B polls.
         read_only: bool, when True the mutating tools are withheld (stage A decides only; stages B and C are skipped).
 
     Returns:
-        dict: {env, decision, decision_description, supervision, verification, verification_description, iterations, model}; agent_choice is added when the agent's own conclusion was not the path the run took (decision is then that path)
+        dict: {env, decision, decision_description, supervision, verification, verification_description, parity, iterations, model}; parity is {short, surplus, in_flight} as verify_parity() sorted the tables that differ (a surplus is rows Delta kept after deletes made while a slot was missing, not a loss); agent_choice is added when the agent's own conclusion was not the path the run took (decision is then that path)
     """
     pool = "cdc/%s/recovery" % env
     if not claim.up_to(1, pool = pool):
@@ -443,7 +513,7 @@ def cdc_recovery(env = "test-rig", kind = "test-rig", production = False, repair
     # The tools hand their results to the workflow through kv under per-environment keys; a previous run's
     # values must not leak into this one (a stale "/start" would send the run into seed supervision for a
     # step it never took), so every key is reset here.
-    for k in ["pipeline_state", "slot_row", "preflight", "drop_slot_remnant", "prepare_source", "start", "stop_pipeline"]:
+    for k in ["pipeline_state", "slot_row", "preflight", "drop_slot_remnant", "prepare_source", "start", "stop_pipeline", "parity"]:
         kv.set("cdc_recovery", env + "/" + k, {})
     ctx = {"env": env, "kind": kind, "production": production, "repair_armed": repair_armed, "parity_tables": parity_tables, "runbook": RUNBOOK, "lessons": LESSONS}
 
@@ -523,6 +593,10 @@ def cdc_recovery(env = "test-rig", kind = "test-rig", production = False, repair
     )
     out["verification"] = verify.choice
     out["verification_description"] = verify.description
+
+    # What the parity tool found, in the tool's own sorting, beside the verifier's words: a surplus is
+    # rows Delta kept (deletes made while a slot was missing), a short table is the only possible loss.
+    out["parity"] = kv_value("cdc_recovery", env + "/parity") or {}
     return out
 
 register_workflow(cdc_recovery)

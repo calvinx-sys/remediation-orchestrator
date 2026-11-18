@@ -593,7 +593,7 @@ def start_body(program, env, kind, production, repair_armed, schema):
         # the heal takes the environment's raw schema; the diff reading names it
         return '{"env": "%s", "schema": "%s", "kind": "%s", "production": %s, "read_only": true}' % (env, schema, kind, prod)
     if program == "cdc_recovery":
-        return '{"env": "%s", "kind": "%s", "production": %s, "repair_armed": %s, "parity_tables": [], "seed_timeout_minutes": 90, "poll_seconds": 30, "read_only": true}' % (env, kind, prod, "true" if repair_armed else "false")
+        return '{"env": "%s", "kind": "%s", "production": %s, "repair_armed": %s, "parity_tables": ["agent_runs", "scripts"], "seed_timeout_minutes": 90, "poll_seconds": 30, "read_only": true}' % (env, kind, prod, "true" if repair_armed else "false")
     if program == "cdc_stall_responder":
         return '{"env": "%s", "kind": "%s", "production": %s, "secret_refresh_confirmed": false, "repair_begin_running": false, "recent_restart": false, "lagging_bytes_behind": %d, "lagging_budget_fraction": %s, "stalled_budget_fraction": %s, "read_only": true}' % (env, kind, prod, THRESHOLDS["lagging_bytes_behind"], THRESHOLDS["lagging_budget_fraction"], THRESHOLDS["stalled_budget_fraction"])
     if program == "cdc_credentials":
