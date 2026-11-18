@@ -243,7 +243,7 @@ func TestAgentDetailApprovalControlsRequireWorkflowAdmin(t *testing.T) {
 		RunID:              "approval-run",
 		AgentLabel:         "test-agent",
 		InitialPrompt:      "test prompt",
-		Choices:            []byte("{}"),
+		Choices:            []byte(`{"DONE":"the task is finished"}`),
 		Tools:              []byte("[]"),
 		Status:             "RUNNING",
 		WaitingForApproval: false,
@@ -305,6 +305,17 @@ func TestAgentDetailApprovalControlsRequireWorkflowAdmin(t *testing.T) {
 			}
 			if test.wantControls && strings.Contains(test.state, `"protocol_version":1`) && !strings.Contains(body, `data-approval-call-id="live-call-token"`) {
 				t.Error("live proposal token missing")
+			}
+			if test.wantControls {
+				// The controls lead the left panel: an approver must not have to
+				// scroll past the choices and the tools to find them.
+				choices := strings.Index(body, "Available Choices")
+				if choices < 0 {
+					t.Fatal("choices card missing; the order check needs it")
+				}
+				if strings.Index(body, "sendApproval('approve')") > choices {
+					t.Error("approval controls render after the choices card")
+				}
 			}
 			if !strings.Contains(body, "call_id") {
 				t.Error("approval submission omits call_id")

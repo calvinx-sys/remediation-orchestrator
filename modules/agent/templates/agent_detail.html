@@ -204,6 +204,41 @@
                 </nve-card-content>
             </nve-card>
 
+            <!-- Approval Controls (if waiting): first under the header so an approver finds them -->
+            {{if and (hasPermission `workflow:admin`) .PendingApproval}}
+            <nve-alert-group
+                id="agent-approval-controls"
+                status="warning"
+                data-approval-call-id="{{.PendingApproval.CallID}}"
+            >
+                <nve-alert>
+                    Agent is waiting for approval to execute this code
+                    <pre><code nve-text="code">{{.PendingApproval.Code}}</code></pre>
+                    <div
+                        slot="actions"
+                        nve-layout="row gap:sm"
+                    >
+                        <nve-button
+                            interaction="emphasis"
+                            onclick="sendApproval('approve')"
+                        >
+                            <nve-icon name="check"></nve-icon>
+                            Approve
+                        </nve-button>
+                        <nve-button
+                            interaction="destructive"
+                            onclick="sendApproval('deny')"
+                        >
+                            <nve-icon name="cancel"></nve-icon>
+                            Deny
+                        </nve-button>
+                    </div>
+                </nve-alert>
+            </nve-alert-group>
+            {{end}} {{if and (hasPermission `workflow:admin`) .ApprovalUnavailable}}
+            <p nve-text="body muted">Approval is temporarily unavailable. Conversation history is still available.</p>
+            {{end}}
+
             <!-- Available Choices -->
             {{if .Info.Choices}}
             <nve-card>
@@ -258,41 +293,6 @@
                     </div>
                 </nve-card-content>
             </nve-card>
-            {{end}}
-
-            <!-- Approval Controls (if waiting) -->
-            {{if and (hasPermission `workflow:admin`) .PendingApproval}}
-            <nve-alert-group
-                id="agent-approval-controls"
-                status="warning"
-                data-approval-call-id="{{.PendingApproval.CallID}}"
-            >
-                <nve-alert>
-                    Agent is waiting for approval to execute this code
-                    <pre><code nve-text="code">{{.PendingApproval.Code}}</code></pre>
-                    <div
-                        slot="actions"
-                        nve-layout="row gap:sm"
-                    >
-                        <nve-button
-                            interaction="emphasis"
-                            onclick="sendApproval('approve')"
-                        >
-                            <nve-icon name="check"></nve-icon>
-                            Approve
-                        </nve-button>
-                        <nve-button
-                            interaction="destructive"
-                            onclick="sendApproval('deny')"
-                        >
-                            <nve-icon name="cancel"></nve-icon>
-                            Deny
-                        </nve-button>
-                    </div>
-                </nve-alert>
-            </nve-alert-group>
-            {{end}} {{if and (hasPermission `workflow:admin`) .ApprovalUnavailable}}
-            <p nve-text="body muted">Approval is temporarily unavailable. Conversation history is still available.</p>
             {{end}}
 
             <!-- Approval and policy records: who approved what, and how the policy engine decided -->
