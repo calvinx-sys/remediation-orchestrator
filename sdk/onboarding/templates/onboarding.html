@@ -990,6 +990,7 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
             editing: false,
             baseConfigID: 0,
             originalGeneral: null,
+            originalRBAC: null,
             persistedModules: {},
             configValidationStatus: '',
             // moduleStatus[moduleName] = { configId, passed: bool, results: [smokeTestResultDTO] }
@@ -1217,8 +1218,19 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
                 option.textContent = MAESTRO_RBAC_ROLE_LABELS[role] || role.charAt(0).toUpperCase() + role.slice(1)
                 select.appendChild(option)
             })
-            select.value = MAESTRO_RBAC_ROLES.indexOf(value) === -1 ? 'viewer' : value
+            restoreRBACRole(select, value)
             return select
+        }
+
+        function restoreRBACRole(select, value) {
+            if (!MAESTRO_RBAC_ROLES.includes(value)) {
+                var unsupported = document.createElement('option')
+                unsupported.value = value
+                unsupported.textContent = 'Unsupported role: ' + (value || '(empty)')
+                unsupported.disabled = true
+                select.appendChild(unsupported)
+            }
+            select.value = value
         }
 
         function moveRBACMapping(row, direction) {
@@ -1263,13 +1275,13 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
             valueField.querySelector('label').textContent = field.label
             var valueInput = valueField.querySelector('input')
             valueInput.placeholder = field.placeholder
-            valueInput.value = (mapping && mapping[field.property]) || ''
+            valueInput.defaultValue = (mapping && mapping[field.property]) || ''
             row.appendChild(valueField)
 
             var roleField = document.createElement('nve-select')
             roleField.style.flex = '0 0 11rem'
             roleField.innerHTML = '<label>Orchestrator role</label>'
-            roleField.appendChild(createRBACRoleSelect(mapping && mapping.role))
+            roleField.appendChild(createRBACRoleSelect(mapping ? mapping.role : 'viewer'))
             row.appendChild(roleField)
 
             ;['up', 'down'].forEach(function addMoveButton(direction) {
@@ -1295,8 +1307,8 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
         }
 
         function restoreRBACConfig(config) {
-            var normalized = config || { default_role: 'viewer', group_mappings: [], role_mappings: [], client_mappings: [] }
-            setFieldValue('field-rbac-default-role', normalized.default_role || 'viewer')
+            var normalized = config || {}
+            restoreRBACRole(document.getElementById('field-rbac-default-role'), normalized.default_role || (wizardState.editing ? 'no-access' : 'viewer'))
             ;['group', 'role', 'client'].forEach(function clearMappings(kind) {
                 document.getElementById('rbac-' + kind + '-mappings').replaceChildren()
             })
@@ -1314,11 +1326,11 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
         function buildRBACConfig() {
             function collectMappings(kind) {
                 var field = RBAC_MAPPING_FIELDS[kind]
-                return Array.from(document.querySelectorAll('#rbac-' + kind + '-mappings [data-rbac-mapping]')).map(function readMapping(row, index) {
-                    var value = (row.querySelector('[data-rbac-value]').value || '').trim()
-                    if (!value) throw new Error(field.label + ' is required for ' + kind + ' mapping ' + (index + 1))
+                return Array.from(document.querySelectorAll('#rbac-' + kind + '-mappings [data-rbac-mapping]')).map(function readMapping(row) {
                     var mapping = { role: row.querySelector('[data-rbac-role]').value }
-                    mapping[field.property] = value
+                    var input = row.querySelector('[data-rbac-value]')
+                    // Text inputs omit line breaks. Keep the exact stored identifier until the user edits it.
+                    mapping[field.property] = input.value === input.defaultValue.replace(/[\r\n]/g, '') ? input.defaultValue : input.value.trim()
                     return mapping
                 })
             }
@@ -1537,8 +1549,12 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
         function configStepPayload(toml) {
             var payload = {
                 module_configs_toml: toml,
-                rbac: buildRBACConfig(),
                 secrets: buildSecretsConfig(),
+            }
+            var rbac = buildRBACConfig()
+            // An omitted RBAC edit inherits the active table, including any unsupported legacy roles.
+            if (!wizardState.editing || JSON.stringify(rbac) !== wizardState.originalRBAC) {
+                payload.rbac = rbac
             }
             if (wizardState.editing) {
                 payload.base_config_id = wizardState.baseConfigID
@@ -2570,6 +2586,7 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
             setFieldValue('field-created-by', data.created_by)
             setFieldValue('field-module-configs', data.advanced_toml)
             restoreRBACConfig(data.rbac)
+            if (wizardState.editing) wizardState.originalRBAC = JSON.stringify(buildRBACConfig())
             restoreSecretsConfig(data.secrets)
             btnDiscard.removeAttribute('hidden')
             if (wizardState.editing) {
