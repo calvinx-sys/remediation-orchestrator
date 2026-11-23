@@ -91,7 +91,7 @@ func TestHandleRackDetailUsesContainedNodes(t *testing.T) {
 	topologyProvider := &mockTopologyProvider{hierarchy: hierarchy}
 	module := &Module{
 		logger:               slogt.New(t),
-		pool:                 dbtest.NewMaestroTestDB(t),
+		pool:                 newTouchlessTestDB(t),
 		topologyProvider:     topologyProvider,
 		nodeRegistryProvider: registry,
 	}
@@ -99,14 +99,14 @@ func TestHandleRackDetailUsesContainedNodes(t *testing.T) {
 	body := rackDetailPage(t, module, "domain-a", "rack-01", http.StatusOK)
 	for _, want := range []string{
 		`id="show-pre-reset-runs"`,
-		`href="/screen-test/domain/domain-a?pipeline=touchless"`,
+		`href="/screen-test/domain/domain-a?pipeline=e2e_touchless_pipeline"`,
 		`Rack rack-01</span>`,
 		`id="topology-detail-tabs"`,
 		`>Rack status</nve-tabs-item`,
 		`<span>Action notifications</span>`,
 		`data-open-notifications-count`,
 		`data-topology-notifications-panel`,
-		`data-notifications-endpoint="/screen-test/domain/domain-a/rack/rack-01/notifications?pipeline=touchless"`,
+		`data-notifications-endpoint="/screen-test/domain/domain-a/rack/rack-01/notifications?pipeline=e2e_touchless_pipeline"`,
 		`id="table-screentest-rack-detail-table"`,
 		`href="/screen-test/node/domain-a-rack-01-node-01"`,
 		`href="/screen-test/node/domain-a-rack-01-node-02"`,
@@ -133,8 +133,8 @@ func TestHandleRackDetailUsesContainedNodes(t *testing.T) {
 	for _, want := range []string{
 		`name="show_pre_reset_runs"`,
 		`checked`,
-		`href="/screen-test/domains-summary?filter_in_cluster=yes&amp;pipeline=touchless&amp;show_pre_reset_runs=true"`,
-		`href="/screen-test/domain/domain-a?pipeline=touchless&amp;show_pre_reset_runs=true"`,
+		`href="/screen-test/domains-summary?filter_in_cluster=yes&amp;pipeline=e2e_touchless_pipeline&amp;show_pre_reset_runs=true"`,
+		`href="/screen-test/domain/domain-a?pipeline=e2e_touchless_pipeline&amp;show_pre_reset_runs=true"`,
 		`href="/screen-test/node/domain-a-rack-01-node-01"`,
 	} {
 		if !strings.Contains(preResetBody, want) {
@@ -158,14 +158,14 @@ func TestDomainDetailShowsTraditionalDomainAsOneRack(t *testing.T) {
 	registry.AddNode("", "node-02", "dcn-node-02")
 	module := &Module{
 		logger:               slogt.New(t),
-		pool:                 dbtest.NewMaestroTestDB(t),
+		pool:                 newTouchlessTestDB(t),
 		mainStore:            mockstore.NewMockStore(mockstore.MockStoreData{}),
 		topologyProvider:     &mockTopologyProvider{hierarchy: hierarchy},
 		nodeRegistryProvider: registry,
 	}
 
 	body := domainDetailPage(t, module, "domain-a", http.StatusOK)
-	if !strings.Contains(body, `href="/screen-test/domain/domain-a/rack/domain-a?pipeline=touchless"`) {
+	if !strings.Contains(body, `href="/screen-test/domain/domain-a/rack/domain-a?pipeline=e2e_touchless_pipeline"`) {
 		t.Errorf("traditional Domain detail does not link its equal-name Rack: %s", body)
 	}
 	if rows := strings.Count(body, `data-row-index="0"`); rows != 1 {
@@ -226,7 +226,7 @@ func TestRackDetailTableNavigationPreservesTenant(t *testing.T) {
 }
 
 func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
-	pool := dbtest.NewMaestroTestDB(t)
+	pool := newTouchlessTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 	hierarchy, err := topology.NewHierarchy([]topology.NodeLocation{
 		{NodeName: "rack-a-node-01", DomainName: "domain-a", RackName: "rack-a"},
@@ -305,7 +305,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 	}
 
 	racks := hierarchy.Root().Child(topology.ScopeTypeDomain, "domain-a").ChildrenOfType(topology.ScopeTypeRack)
-	specView := screenTestResultsView(pipeline.PipelineTouchlessSpecTesting)
+	specView := resolvedTestView(t, ctx, module, specResultsView)
 	data, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{},
 	})

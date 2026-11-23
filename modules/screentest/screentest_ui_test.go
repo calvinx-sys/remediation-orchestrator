@@ -5763,7 +5763,8 @@ func TestDomainsSummaryReturns404WhenTopologyUnavailable(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ctx := tenant.NewContext(context.Background(), &tenant.TenantContext{TopologyAvailable: tt.available})
+			// the page resolves its pipelines from the tenant's registry
+			ctx := tenant.NewContext(context.Background(), &tenant.TenantContext{TopologyAvailable: tt.available, SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 			req := httptest.NewRequest(http.MethodGet, tt.path, nil).WithContext(ctx)
 			w := httptest.NewRecorder()
 

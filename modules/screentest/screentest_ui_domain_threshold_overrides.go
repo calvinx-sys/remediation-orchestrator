@@ -25,8 +25,7 @@ import (
 const domainThresholdOverridesTableID = "screentest-domain-threshold-overrides-table"
 
 type domainThresholdOverridesPanelView struct {
-	PipelineID     pipeline.PipelineID
-	PipelineLabel  string
+	PipelineName   string
 	DomainName     string
 	Hostnames      []string
 	NodeCount      int
@@ -36,7 +35,7 @@ type domainThresholdOverridesPanelView struct {
 }
 
 type domainThresholdOverridesPanel struct {
-	pipeline    pipeline.RegisteredPipeline
+	pipeline    pipeline.PipelineRegistration
 	domainName  string
 	hostnames   []string
 	phasesJSON  string
@@ -44,7 +43,7 @@ type domainThresholdOverridesPanel struct {
 	table       *htmlutil.Table
 }
 
-func (m *Module) newDomainThresholdOverridesPanel(ctx context.Context, domainName string, hostnames []string, spec pipeline.RegisteredPipeline) (*domainThresholdOverridesPanel, error) {
+func (m *Module) newDomainThresholdOverridesPanel(ctx context.Context, domainName string, hostnames []string, spec pipeline.PipelineRegistration) (*domainThresholdOverridesPanel, error) {
 	domainOverrides, err := pipeline.GetLatestPipelineDomainThresholdOverridesForDomain(ctx, m.pool, pipeline.GetLatestPipelineDomainThresholdOverridesForDomainArgs{
 		Scope:      spec.Scope,
 		DomainName: domainName,
@@ -52,7 +51,7 @@ func (m *Module) newDomainThresholdOverridesPanel(ctx context.Context, domainNam
 	if err != nil {
 		return nil, fmt.Errorf("get threshold overrides for Domain %q: %w", domainName, err)
 	}
-	phases, err := thresholdOverridePhases(spec.Scope)
+	phases, err := m.thresholdOverridePhases(ctx, spec.Scope)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +110,7 @@ func (p *domainThresholdOverridesPanel) view(r *http.Request) (domainThresholdOv
 			query.Set(key, value)
 		}
 	}
-	query.Set(screenTestPipelineQueryParam, string(p.pipeline.ID))
+	query.Set(screenTestPipelineQueryParam, p.pipeline.Name)
 	overrideRequestURL.RawQuery = query.Encode()
 	overrideRequest.URL = &overrideRequestURL
 	// The status table may have parsed the original query already.
@@ -122,8 +121,7 @@ func (p *domainThresholdOverridesPanel) view(r *http.Request) (domainThresholdOv
 		return domainThresholdOverridesPanelView{}, fmt.Errorf("render threshold overrides table: %w", err)
 	}
 	return domainThresholdOverridesPanelView{
-		PipelineID:     p.pipeline.ID,
-		PipelineLabel:  p.pipeline.Label,
+		PipelineName:   p.pipeline.Name,
 		DomainName:     p.domainName,
 		Hostnames:      p.hostnames,
 		NodeCount:      len(p.hostnames),
@@ -133,7 +131,7 @@ func (p *domainThresholdOverridesPanel) view(r *http.Request) (domainThresholdOv
 	}, nil
 }
 
-func newDomainThresholdOverridesTable(ctx context.Context, domain string, overrides []pipeline.PipelineDomainThresholdOverride, spec pipeline.RegisteredPipeline) (*htmlutil.Table, error) {
+func newDomainThresholdOverridesTable(ctx context.Context, domain string, overrides []pipeline.PipelineDomainThresholdOverride, spec pipeline.PipelineRegistration) (*htmlutil.Table, error) {
 	rows := make([]any, len(overrides))
 	for i := range overrides {
 		rows[i] = map[string]any{
@@ -176,8 +174,7 @@ func newDomainThresholdOverridesTable(ctx context.Context, domain string, overri
 					"data-revoke-threshold-override": "",
 					"data-override-id":               id,
 					"data-override-phase":            string(phase),
-					"data-override-pipeline":         string(spec.ID),
-					"data-override-pipeline-label":   spec.Label,
+					"data-override-pipeline":         spec.Name,
 				}
 			},
 		}}

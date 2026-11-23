@@ -374,7 +374,7 @@ func TestBuildPipelineNotificationMessage(t *testing.T) {
 		Reason:         "MNST failed and needs a decision",
 		Action:         "Review the failed result and choose pass/fail/retry.",
 		WorkflowID:     "wf-pipeline",
-	}, "fixture-cluster", "https://maestro.example", "https://temporal.example", "gpu-rack-b172")
+	}, "", "fixture-cluster", "https://maestro.example", "https://temporal.example", "gpu-rack-b172")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +410,7 @@ func TestBuildPipelineNotificationMessage(t *testing.T) {
 		Action:          "Review the failed result and choose pass/fail/retry.",
 		FooterLinkLabel: "Touchless pipeline",
 		FooterLinkPath:  "/screen-test/pipeline/touchless",
-	}, "local", "https://maestro.example", "", "gpu-rack-b001")
+	}, "", "local", "https://maestro.example", "", "gpu-rack-b001")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -426,23 +426,24 @@ func TestBuildPipelineNotificationMessage(t *testing.T) {
 }
 
 func TestBuildPipelineNotificationMessagePipelineLinks(t *testing.T) {
+	t.Parallel()
 	tenantUUID := uuid.NewString()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenantUUID)
-	for _, registered := range pipeline.RegisteredPipelines() {
+	for _, name := range []string{liveResultsView, "rack_burn_in"} {
 		for _, domain := range []string{"", "domain-01"} {
-			t.Run(string(registered.ID)+"/"+domain, func(t *testing.T) {
+			name, domain := name, domain
+			t.Run(name+"/"+domain, func(t *testing.T) {
+				t.Parallel()
 				msg, err := buildPipelineNotificationMessage(ctx, sendPipelineNotificationArgs{
-					ScriptName:      registered.Scope.ScriptName,
-					EntrypointName:  registered.Scope.EntrypointName,
 					FooterLinkPath:  "/screen-test/status/example-run?tab=details#results",
 					FooterLinkLabel: "Details",
-				}, "", "https://maestro.example", "", domain)
+				}, name, "", "https://maestro.example", "", domain)
 				if err != nil {
 					t.Fatal(err)
 				}
-				want := "/screen-test/domains-summary?pipeline=" + string(registered.ID) + "&tenant=" + tenantUUID + "|Maestro Domains Summary>"
+				want := "/screen-test/domains-summary?pipeline=" + name + "&tenant=" + tenantUUID + "|Maestro Domains Summary>"
 				if domain != "" {
-					want = "/screen-test/domain/" + domain + "?pipeline=" + string(registered.ID) + "&tab=action-notifications&tenant=" + tenantUUID + "|Maestro Domain Notifications>"
+					want = "/screen-test/domain/" + domain + "?pipeline=" + name + "&tab=action-notifications&tenant=" + tenantUUID + "|Maestro Domain Notifications>"
 				}
 				if !strings.Contains(msg, want) {
 					t.Errorf("message missing pipeline link %q: %s", want, msg)
@@ -453,15 +454,35 @@ func TestBuildPipelineNotificationMessagePipelineLinks(t *testing.T) {
 			})
 		}
 	}
-	for _, scope := range []pipeline.PipelineScope{
-		{ScriptName: "other.star", EntrypointName: pipeline.TouchlessPipelineEntrypointName},
-		{ScriptName: pipeline.TouchlessPipelineScriptName, EntrypointName: "other"},
-		{},
+	link := "https://maestro.example/screen-test/domains-summary"
+	if got := pipelineNotificationTopologyURL(link, ""); got != link {
+		t.Errorf("unregistered sender unexpectedly changed link to %q", got)
+	}
+}
+
+// a notification links the view of the pipeline that sent it by its
+// registry name; a sender no tick registered has none
+func TestNotificationPipelineName(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.NewMaestroTestDB(t)
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.NewString())
+	seedTouchlessPipelines(t, ctx, pool)
+	m := &Module{pool: pool}
+	for _, tt := range []struct {
+		scope pipeline.PipelineScope
+		want  string
+	}{
+		{specTestScope, specResultsView},
+		{liveTestScope, liveResultsView},
+		{pipeline.PipelineScope{ScriptName: "other.star", EntrypointName: liveTestScope.EntrypointName}, ""},
+		{pipeline.PipelineScope{}, ""},
 	} {
-		link := "https://maestro.example/screen-test/domains-summary"
-		got := pipelineNotificationTopologyURL(link, sendPipelineNotificationArgs{ScriptName: scope.ScriptName, EntrypointName: scope.EntrypointName})
-		if got != link {
-			t.Errorf("unregistered scope %+v unexpectedly changed link to %q", scope, got)
+		got, err := m.notificationPipelineName(ctx, sendPipelineNotificationArgs{ScriptName: tt.scope.ScriptName, EntrypointName: tt.scope.EntrypointName})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != tt.want {
+			t.Errorf("notificationPipelineName(%+v) = %q, want %q", tt.scope, got, tt.want)
 		}
 	}
 }

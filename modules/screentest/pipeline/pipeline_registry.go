@@ -158,6 +158,49 @@ func requireRegisteredPipeline(ctx context.Context, db pgConn, tenantUUID uuid.U
 	return registered, nil
 }
 
+// PipelineRegistration is a pipeline as the registry lists it. Name is the
+// label pages show and the tag its runs carry
+type PipelineRegistration struct {
+	Name  string
+	Scope PipelineScope
+}
+
+// ListPipelineRegistrations lists the tenant's registered pipelines by name,
+// so pages offer them in one order on every request
+func ListPipelineRegistrations(ctx context.Context, db pgConn) ([]PipelineRegistration, error) {
+	tenantUUID, err := resolveTenantFromContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list registered pipelines: %w", err)
+	}
+	rows, err := db.Query(ctx, `
+		SELECT name, script_name, entrypoint_name FROM screentest_pipelines
+		WHERE tenant_uuid = @tenant_uuid
+		ORDER BY name`,
+		pgx.NamedArgs{"tenant_uuid": tenantUUID})
+	if err != nil {
+		return nil, fmt.Errorf("list registered pipelines: %w", err)
+	}
+	registrations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PipelineRegistration, error) {
+		var r PipelineRegistration
+		return r, row.Scan(&r.Name, &r.Scope.ScriptName, &r.Scope.EntrypointName)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list registered pipelines: %w", err)
+	}
+	return registrations, nil
+}
+
+// RegisteredSpecPhases is scope's phases as the store validates against
+// them, so a page offers exactly the phases a write accepts. An unregistered
+// scope reads as nil
+func RegisteredSpecPhases(ctx context.Context, db pgConn, scope PipelineScope) ([]SpecPhase, error) {
+	tenantUUID, err := resolveTenantFromContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("read pipeline %s/%s spec: %w", scope.ScriptName, scope.EntrypointName, err)
+	}
+	return specPhases(ctx, db, tenantUUID, scope)
+}
+
 // SpecPhase is a registered spec's phase as far as the store reads it
 type SpecPhase struct {
 	Name PhaseType

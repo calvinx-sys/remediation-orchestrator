@@ -13,7 +13,6 @@ import (
 	"github.com/neilotoole/slogt"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/cspdiscovereddomainsstore"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/knowledge"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/store/mockstore"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
@@ -29,7 +28,7 @@ func TestDomainInfrastructureSummary(t *testing.T) {
 		unrelatedHosts = 99
 	)
 
-	pool := dbtest.NewMaestroTestDB(t)
+	pool := newTouchlessTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{
 		SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID},
 	})

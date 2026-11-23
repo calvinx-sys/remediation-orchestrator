@@ -4,14 +4,16 @@
 package screentest
 
 import (
+	"context"
+
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
 )
 
 // thresholdOverridePhases is the phases the override panel offers. Any phase
-// may take an override, so none is filtered out; the store admits exactly the
-// ones in the pipeline's spec
-func thresholdOverridePhases(scope pipeline.PipelineScope) ([]pipeline.PhaseType, error) {
-	phases, err := pipeline.RegisteredPhases(scope)
+// may take an override, so none is filtered out; they are read from the spec
+// the store validates against, so the panel offers exactly what it admits
+func (m *Module) thresholdOverridePhases(ctx context.Context, scope pipeline.PipelineScope) ([]pipeline.PhaseType, error) {
+	phases, err := pipeline.RegisteredSpecPhases(ctx, m.pool, scope)
 	if err != nil {
 		return nil, err
 	}

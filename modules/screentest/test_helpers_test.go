@@ -11,10 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/history"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline/pipelinetest"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenantcontext"
 )
@@ -125,4 +129,69 @@ func equalStringSlices(a, b []string) bool {
 	}
 
 	return true
+}
+
+// The touchless pipelines the view tests register, named by the tags their
+// runs carry, the way their ticks register them
+const (
+	liveResultsView = "e2e_touchless_pipeline"
+	specResultsView = "e2e_touchless_spec_pipeline"
+)
+
+var (
+	liveTestScope = pipeline.PipelineScope{ScriptName: "e2e_touchless_pipeline.star", EntrypointName: "pipeline_main_live"}
+	specTestScope = pipeline.PipelineScope{ScriptName: "e2e_touchless_pipeline.star", EntrypointName: "pipeline_spec_main"}
+
+	testRegistrations = []pipeline.PipelineRegistration{
+		{Name: liveResultsView, Scope: liveTestScope},
+		{Name: specResultsView, Scope: specTestScope},
+	}
+)
+
+// seedTouchlessPipelines registers testRegistrations with the phases their
+// specs run
+func seedTouchlessPipelines(t testing.TB, ctx context.Context, pool *pgxpool.Pool) {
+	t.Helper()
+	domain := func(name pipeline.PhaseType) pipeline.SpecPhase {
+		return pipeline.SpecPhase{Name: name, ScopeLevel: pipeline.ScopeLevelDomain}
+	}
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, liveTestScope, liveResultsView, []pipeline.SpecPhase{
+		domain(pipeline.PhaseSNST), domain(pipeline.PhaseMNST), domain(pipeline.PhaseMRST), domain(pipeline.PhaseWLST),
+	})
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, specTestScope, specResultsView, []pipeline.SpecPhase{
+		domain(pipeline.PhaseSNST),
+		{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack},
+		domain(pipeline.PhaseMNST), domain(pipeline.PhaseMRST), domain(pipeline.PhaseFastInDomain), domain(pipeline.PhaseFastCrossDomain), domain(pipeline.PhaseWLST),
+	})
+}
+
+// testResultsView is the view named name over testRegistrations, for tests
+// that do not render phase columns and so need no database
+func testResultsView(name string) screenTestResultsView {
+	view := screenTestResultsView{Name: name, registered: testRegistrations}
+	for i := range testRegistrations {
+		if testRegistrations[i].Name == name {
+			view.selected = &testRegistrations[i]
+		}
+	}
+	return view
+}
+
+// newTouchlessTestDB is a test database with testRegistrations registered for
+// the default tenant, so pages default to the live pipeline's view
+func newTouchlessTestDB(t *testing.T) *pgxpool.Pool {
+	t.Helper()
+	pool := dbtest.NewMaestroTestDB(t)
+	seedTouchlessPipelines(t, tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}}), pool)
+	return pool
+}
+
+// resolvedTestView resolves name against module's registry, phase columns included
+func resolvedTestView(t *testing.T, ctx context.Context, module *Module, name string) screenTestResultsView {
+	t.Helper()
+	view, err := module.resolveScreenTestResultsView(ctx, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return view
 }

@@ -14,8 +14,8 @@ import (
 func TestRegisteredPipelinesProvideConsumerMetadata(t *testing.T) {
 	seenIDs := make(map[PipelineID]bool)
 	for _, registered := range RegisteredPipelines() {
-		if registered.ID == "" || registered.Label == "" || registered.Description == "" || registered.Help == "" {
-			t.Errorf("registered pipeline has incomplete presentation metadata: %+v", registered)
+		if registered.ID == "" {
+			t.Errorf("registered pipeline has no ID: %+v", registered)
 		}
 		// evidence reads select by one tag, so a pipeline holds exactly one
 		if len(registered.RunSelectionTags) != 1 {
@@ -34,12 +34,11 @@ func TestRegisteredPipelinesProvideConsumerMetadata(t *testing.T) {
 // the spec-driven pipeline owns its own scope, run selection and phases, so
 // operator state and resets for it never touch the live pipeline's
 func TestTouchlessSpecPipelineIsRegistered(t *testing.T) {
-	id, ok := PipelineIDForScope(TouchlessPipelineSpecScope())
-	if !ok || id != PipelineTouchlessSpecTesting {
-		t.Fatalf("spec scope maps to (%q, %v), want %q", id, ok, PipelineTouchlessSpecTesting)
+	if !IsRegisteredPipelineScope(TouchlessPipelineSpecScope()) {
+		t.Fatal("spec scope is not cataloged")
 	}
 	for _, registered := range RegisteredPipelines() {
-		if registered.ID == PipelineTouchlessSpecTesting &&
+		if registered.Scope == TouchlessPipelineSpecScope() &&
 			!slices.Equal(registered.RunSelectionTags, []string{E2ETouchlessSpecPipelineTag}) {
 			t.Errorf("spec pipeline selects runs by %v, want its own tag alone", registered.RunSelectionTags)
 		}

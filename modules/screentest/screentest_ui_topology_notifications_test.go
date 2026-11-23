@@ -10,11 +10,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/neilotoole/slogt"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/authz"
-	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/router"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 )
 
 func TestRenderTopologyNotificationsFragment(t *testing.T) {
@@ -65,7 +66,7 @@ func TestRenderTopologyNotificationsFragment(t *testing.T) {
 		},
 	}
 
-	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), notifications, "domain", defaultScreenTestResultsView, true)
+	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), notifications, "domain", testResultsView(liveResultsView), true)
 	if err != nil {
 		t.Fatalf("renderTopologyNotificationsFragment returned error: %v", err)
 	}
@@ -125,7 +126,7 @@ func TestRenderTopologyNotificationsFragment(t *testing.T) {
 }
 
 func TestRenderTopologyDomainNotificationsFragmentEmpty(t *testing.T) {
-	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), nil, "domain", defaultScreenTestResultsView, true)
+	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), nil, "domain", testResultsView(liveResultsView), true)
 	if err != nil {
 		t.Fatalf("renderTopologyNotificationsFragment returned error: %v", err)
 	}
@@ -138,7 +139,7 @@ func TestRenderTopologyDomainNotificationsFragmentEmpty(t *testing.T) {
 }
 
 func TestRenderTopologyRackNotificationsFragmentEmpty(t *testing.T) {
-	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), nil, "rack", defaultScreenTestResultsView, true)
+	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), nil, "rack", testResultsView(liveResultsView), true)
 	if err != nil {
 		t.Fatalf("renderTopologyNotificationsFragment returned error: %v", err)
 	}
@@ -167,7 +168,7 @@ func TestRenderTopologyNotificationsFragmentHidesActionsWithoutManagePermission(
 		},
 	}
 
-	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), notifications, "rack", defaultScreenTestResultsView, false)
+	fragment, openCount, err := renderTopologyNotificationsFragment(t.Context(), notifications, "rack", testResultsView(liveResultsView), false)
 	if err != nil {
 		t.Fatalf("renderTopologyNotificationsFragment returned error: %v", err)
 	}
@@ -234,8 +235,8 @@ func TestHandleDomainNotificationsFragmentValidatesDomain(t *testing.T) {
 }
 
 func TestHandleDomainNotificationsFragmentRendersEmptyState(t *testing.T) {
-	m := &Module{pool: dbtest.NewMaestroTestDB(t), logger: slogt.New(t)}
-	req := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-a/notifications", nil)
+	m := &Module{pool: newTouchlessTestDB(t), logger: slogt.New(t)}
+	req := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-a/notifications", nil).WithContext(tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}}))
 	req.SetPathValue("domain", "domain-a")
 	response := httptest.NewRecorder()
 
@@ -253,8 +254,8 @@ func TestHandleDomainNotificationsFragmentRendersEmptyState(t *testing.T) {
 }
 
 func TestHandleRackNotificationsFragment(t *testing.T) {
-	m := &Module{pool: dbtest.NewMaestroTestDB(t), logger: slogt.New(t)}
-	req := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-a/rack/rack-a/notifications", nil)
+	m := &Module{pool: newTouchlessTestDB(t), logger: slogt.New(t)}
+	req := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-a/rack/rack-a/notifications", nil).WithContext(tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}}))
 	req.SetPathValue("domain", "domain-a")
 	req.SetPathValue("rack", "rack-a")
 	response := httptest.NewRecorder()
@@ -273,10 +274,10 @@ func TestHandleRackNotificationsFragment(t *testing.T) {
 }
 
 func TestRackNotificationsFragmentRoute(t *testing.T) {
-	m := &Module{pool: dbtest.NewMaestroTestDB(t), logger: slogt.New(t)}
+	m := &Module{pool: newTouchlessTestDB(t), logger: slogt.New(t)}
 	mux := http.NewServeMux()
 	m.RegisterAuthorizedRoutes(authz.NewAuthorizedMux(router.WithRouteTags(mux), authz.NewAllowAllAuthorizer()))
-	req := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-a/rack/rack-a/notifications", nil)
+	req := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-a/rack/rack-a/notifications", nil).WithContext(tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}}))
 	response := httptest.NewRecorder()
 
 	mux.ServeHTTP(response, req)

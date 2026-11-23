@@ -53,10 +53,7 @@ func (m *Module) newDomainRacksTable(domain string, racks []*topology.Scope, res
 			},
 		)
 	}
-	summaryPhaseColumns, err := domainSummaryPhaseColumnsForView(resultsView)
-	if err != nil {
-		return nil, err
-	}
+	summaryPhaseColumns := resultsView.phaseColumns
 	for _, col := range summaryPhaseColumns {
 		id := strings.ToLower(string(col.Phase))
 		columns = append(columns, htmlutil.Column{ID: id, Header: string(col.Phase), Sortable: true, Width: "100px", HiddenByDefault: col.HiddenByDefault})
@@ -114,11 +111,7 @@ func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []
 		m.logger.Error("failed to load topology rollup for domain racks", "error", err, "domain", domain)
 		return htmlutil.TableData{}, fmt.Errorf("failed to load rack summary status")
 	}
-	summaryPhaseColumns, err := domainSummaryPhaseColumnsForView(resultsView)
-	if err != nil {
-		m.logger.Error("failed to get phase columns for domain racks", "error", err, "domain", domain)
-		return htmlutil.TableData{}, fmt.Errorf("failed to get phase columns")
-	}
+	summaryPhaseColumns := resultsView.phaseColumns
 	var notificationCounts map[string]int
 	if scope, includePipelineState := resultsView.pipelineScope(); includePipelineState {
 		notificationCounts, err = getActivePipelineNotificationCountsByRacks(ctx, m.pool, scope, domain, rackNames)
@@ -143,9 +136,9 @@ func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []
 			"healthy":    cells.Healthy,
 			"notifications": domainIndicatorsCell{
 				Notifications:   pipelineNotificationSummary{RackActions: notificationCounts[rackName]},
-				RackActionsPath: resultsViewPath(rackDetailPath(domain, rackName), resultsView, showPreResetRuns) + "&tab=action-notifications",
+				RackActionsPath: resultsViewPath(rackDetailPath(domain, rackName), resultsView.Name, showPreResetRuns) + "&tab=action-notifications",
 			},
-			screenTestPipelineQueryParam: string(resultsView),
+			screenTestPipelineQueryParam: resultsView.Name,
 			showPreResetRunsParam:        showPreResetRuns,
 		}
 		for _, col := range summaryPhaseColumns {

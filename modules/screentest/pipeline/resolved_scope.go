@@ -65,11 +65,10 @@ func ResolveRunningScope(ctx workflow.Context, name string) (ResolvedScope, erro
 	return ResolvedScope{scope: scope, scriptID: running.ScriptID, tag: tag}, nil
 }
 
-// runSelectionTag keeps a cataloged pipeline on its catalog entry's tag
-// while views still select a pipeline's runs by the catalog entry. An
-// uncataloged pipeline's name is its tag
+// runSelectionTag keeps a cataloged pipeline on its catalog entry's tag,
+// the tag its retained runs carry. An uncataloged pipeline's name is its tag
 //
-// TODO: drop the catalog check once views read the pipeline registry
+// TODO: drop the catalog check once no retained history carries a catalog tag
 func runSelectionTag(scope PipelineScope, name string) (string, error) {
 	for _, entry := range RegisteredPipelines() {
 		if entry.Scope != scope {

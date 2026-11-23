@@ -19,7 +19,6 @@ import (
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/history"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
-	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline/pipelinetest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/rbac"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/store/mockstore"
@@ -38,10 +37,10 @@ func domainDetailPageWithManagePermission(t *testing.T, module *Module, domain s
 	return domainDetailPageWithQueryAndManagePermission(t, module, domain, "", wantStatus, canManage)
 }
 
-func domainDetailPageForView(t *testing.T, module *Module, domain string, view screenTestResultsView, wantStatus int, canManage bool) string {
+func domainDetailPageForView(t *testing.T, module *Module, domain, view string, wantStatus int, canManage bool) string {
 	rawQuery := ""
 	if view != "" {
-		rawQuery = screenTestPipelineQueryParam + "=" + url.QueryEscape(string(view))
+		rawQuery = screenTestPipelineQueryParam + "=" + url.QueryEscape(view)
 	}
 	return domainDetailPageWithQueryAndManagePermission(t, module, domain, rawQuery, wantStatus, canManage)
 }
@@ -94,11 +93,13 @@ func domainDetailTablePage(t *testing.T, module *Module, domain string, wantStat
 	return rec.Body.String()
 }
 
-func TestTopologyNodesTableDefaultsResultsView(t *testing.T) {
+func TestTopologyNodesTablePipelineViewShowsPipelineStatus(t *testing.T) {
+	t.Parallel()
 	module := &Module{}
 	table, err := module.newTopologyNodesTable(topologyNodesTableOptions{
-		ID:       "test-topology-nodes",
-		BasePath: "/nodes",
+		ID:          "test-topology-nodes",
+		BasePath:    "/nodes",
+		ResultsView: testResultsView(liveResultsView),
 	})
 	if err != nil {
 		t.Fatalf("newTopologyNodesTable: %v", err)
@@ -108,7 +109,7 @@ func TestTopologyNodesTableDefaultsResultsView(t *testing.T) {
 		t.Fatalf("RenderWithRequest: %v", err)
 	}
 	if !strings.Contains(string(body), pipelineStatusHeader) {
-		t.Error("default node table is missing the Pipeline Status column")
+		t.Error("pipeline node table is missing the Pipeline Status column")
 	}
 }
 
@@ -188,16 +189,9 @@ func TestHandleDomainDetail(t *testing.T) {
 		topologyProvider:     topologyProvider,
 		nodeRegistryProvider: registry,
 	}
-	// the overrides below are writes, which need the pipelines registered
-	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, []pipeline.SpecPhase{
-		{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
-	})
-	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineSpecScope(), pipeline.E2ETouchlessSpecPipelineTag, []pipeline.SpecPhase{
-		{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseFastInDomain, ScopeLevel: pipeline.ScopeLevelDomain},
-	})
+	seedTouchlessPipelines(t, ctx, pool)
 	createdOverride, err := pipeline.CreatePipelineDomainThresholdOverride(ctx, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
-		Scope:          pipeline.TouchlessPipelineScope(),
+		Scope:          liveTestScope,
 		DomainName:     "dom1",
 		Phases:         []pipeline.PhaseType{pipeline.PhaseMRST},
 		MinNodes:       1,
@@ -209,7 +203,7 @@ func TestHandleDomainDetail(t *testing.T) {
 	}
 	overrideID := createdOverride.Overrides[0].ID
 	if _, err := pipeline.CreatePipelineDomainThresholdOverride(ctx, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
-		Scope: pipeline.TouchlessPipelineSpecScope(), DomainName: "dom1",
+		Scope: specTestScope, DomainName: "dom1",
 		Phases: []pipeline.PhaseType{pipeline.PhaseFastInDomain}, MinNodes: 1,
 		OverrideReason: "spec fast cohort", CreatedAt: now,
 	}); err != nil {
@@ -259,8 +253,8 @@ func TestHandleDomainDetail(t *testing.T) {
 			`>n1</code>`,
 			`>n2</code>`,
 			`id="table-screentest-domain-threshold-overrides-table"`,
-			`Latest override status for Touchless phases.`,
-			`class="filter-input extra-query-param" name="pipeline" value="touchless"`,
+			`Latest override status for e2e_touchless_pipeline phases.`,
+			`class="filter-input extra-query-param" name="pipeline" value="e2e_touchless_pipeline"`,
 			`>MRST override</nve-tag>`,
 			`<nve-badge status="finished">Active</nve-badge>`,
 			`data-tooltip-content="Override minimum"`,
@@ -271,7 +265,7 @@ func TestHandleDomainDetail(t *testing.T) {
 			`data-override-id="` + fmt.Sprint(overrideID) + `"`,
 			`data-override-phase="MRST"`,
 			`data-topology-notifications-panel`,
-			`data-notifications-endpoint="/screen-test/domain/dom1/notifications?pipeline=touchless"`,
+			`data-notifications-endpoint="/screen-test/domain/dom1/notifications?pipeline=e2e_touchless_pipeline"`,
 			`Loading notifications…`,
 			`/screen-test/domain/`,
 			`/notifications`,
@@ -333,12 +327,12 @@ func TestHandleDomainDetail(t *testing.T) {
 	})
 
 	t.Run("shows only the selected pipeline overrides", func(t *testing.T) {
-		body := domainDetailPageWithQuery(t, module, "dom1", "pipeline=touchless-spec-testing&show_pre_reset_runs=true", http.StatusOK)
+		body := domainDetailPageWithQuery(t, module, "dom1", "pipeline=e2e_touchless_spec_pipeline&show_pre_reset_runs=true", http.StatusOK)
 		for _, want := range []string{
 			`data-threshold-overrides-panel`,
 			`data-topology-notifications-panel`,
 			`Loading notifications…`,
-			`data-pipeline="touchless-spec-testing"`,
+			`data-pipeline="e2e_touchless_spec_pipeline"`,
 			`>FAST_IN_DOMAIN override</nve-tag>`,
 			`spec fast cohort`,
 			`href="/screen-test/node/n1"`,
@@ -391,7 +385,7 @@ func TestHandleDomainDetail(t *testing.T) {
 				t.Errorf("threshold table fragment contains full-page content %q", pageOnly)
 			}
 		}
-		req = httptest.NewRequest(http.MethodGet, "/screen-test/domain/dom1?pipeline=touchless-spec-testing&tab=threshold-overrides", nil).WithContext(requestContext)
+		req = httptest.NewRequest(http.MethodGet, "/screen-test/domain/dom1?pipeline=e2e_touchless_spec_pipeline&tab=threshold-overrides", nil).WithContext(requestContext)
 		req.SetPathValue("domain", "dom1")
 		req.Header.Set("HX-Request", "true")
 		req.Header.Set("HX-Target", "table-content-"+domainThresholdOverridesTableID)
@@ -400,21 +394,21 @@ func TestHandleDomainDetail(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `>FAST_IN_DOMAIN override</nve-tag>`) || strings.Contains(rec.Body.String(), `>MRST override</nve-tag>`) {
 			t.Fatalf("spec threshold table did not retain pipeline scope: %d %s", rec.Code, rec.Body.String())
 		}
-		if !strings.Contains(rec.Header().Get("HX-Push-Url"), "pipeline=touchless-spec-testing") {
+		if !strings.Contains(rec.Header().Get("HX-Push-Url"), "pipeline=e2e_touchless_spec_pipeline") {
 			t.Error("spec threshold table refresh URL dropped its pipeline")
 		}
 		if _, err := pipeline.CreatePipelineDomainThresholdOverride(requestContext, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
-			Scope: pipeline.TouchlessPipelineSpecScope(), DomainName: "dom1",
+			Scope: specTestScope, DomainName: "dom1",
 			Phases: []pipeline.PhaseType{pipeline.PhaseMRST}, MinNodes: 2,
 			OverrideReason: "spec reduced cohort", CreatedAt: now,
 		}); err != nil {
 			t.Fatal(err)
 		}
-		body = domainDetailPageWithQuery(t, module, "dom1", "pipeline=touchless-spec-testing", http.StatusOK)
+		body = domainDetailPageWithQuery(t, module, "dom1", "pipeline=e2e_touchless_spec_pipeline", http.StatusOK)
 		if !strings.Contains(body, "spec reduced cohort") || strings.Contains(body, "approved reduced cohort") {
 			t.Fatal("spec detail must show only its own override")
 		}
-		req = httptest.NewRequest(http.MethodGet, "/screen-test/domain/dom1?pipeline=touchless-spec-testing&tab=threshold-overrides&sort=phase&dir=desc&page=1&page_size=1", nil).WithContext(requestContext)
+		req = httptest.NewRequest(http.MethodGet, "/screen-test/domain/dom1?pipeline=e2e_touchless_spec_pipeline&tab=threshold-overrides&sort=phase&dir=desc&page=1&page_size=1", nil).WithContext(requestContext)
 		req.SetPathValue("domain", "dom1")
 		req.Header.Set("HX-Request", "true")
 		req.Header.Set("HX-Target", "table-content-"+domainThresholdOverridesTableID)
@@ -423,7 +417,7 @@ func TestHandleDomainDetail(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "spec reduced cohort") || strings.Contains(rec.Body.String(), "approved reduced cohort") {
 			t.Fatalf("spec fragment lost isolation: %d %s", rec.Code, rec.Body.String())
 		}
-		if !strings.Contains(rec.Header().Get("HX-Push-Url"), "pipeline=touchless-spec-testing") {
+		if !strings.Contains(rec.Header().Get("HX-Push-Url"), "pipeline=e2e_touchless_spec_pipeline") {
 			t.Error("spec table refresh URL dropped its pipeline")
 		}
 	})
@@ -502,7 +496,7 @@ func TestHandleDomainDetail(t *testing.T) {
 }
 
 func TestDomainDetailListsDirectRacks(t *testing.T) {
-	pool := dbtest.NewMaestroTestDB(t)
+	pool := newTouchlessTestDB(t)
 	hierarchy, err := topology.NewHierarchy([]topology.NodeLocation{
 		{NodeName: "domain-a-rack-01-node-01", DomainName: "domain-a", RackName: "rack-01"},
 		{NodeName: "domain-a-rack-02-node-01", DomainName: "domain-a", RackName: "rack-02"},
@@ -527,7 +521,7 @@ func TestDomainDetailListsDirectRacks(t *testing.T) {
 		t.Error("Domain detail is missing the pre-reset history control")
 	}
 	for _, rack := range []string{"rack-01", "rack-02"} {
-		if !strings.Contains(body, `href="/screen-test/domain/domain-a/rack/`+rack+`?pipeline=touchless"`) {
+		if !strings.Contains(body, `href="/screen-test/domain/domain-a/rack/`+rack+`?pipeline=e2e_touchless_pipeline"`) {
 			t.Errorf("Domain detail does not link Rack %q", rack)
 		}
 	}
@@ -556,8 +550,8 @@ func TestDomainDetailListsDirectRacks(t *testing.T) {
 	for _, want := range []string{
 		`name="show_pre_reset_runs"`,
 		`checked`,
-		`href="/screen-test/domains-summary?filter_in_cluster=yes&amp;pipeline=touchless&amp;show_pre_reset_runs=true"`,
-		`href="/screen-test/domain/domain-a/rack/rack-01?pipeline=touchless&amp;show_pre_reset_runs=true"`,
+		`href="/screen-test/domains-summary?filter_in_cluster=yes&amp;pipeline=e2e_touchless_pipeline&amp;show_pre_reset_runs=true"`,
+		`href="/screen-test/domain/domain-a/rack/rack-01?pipeline=e2e_touchless_pipeline&amp;show_pre_reset_runs=true"`,
 	} {
 		if !strings.Contains(preResetBody, want) {
 			t.Errorf("Domain detail with pre-reset history missing %q", want)
@@ -575,6 +569,7 @@ func TestDomainDetailRejectsMixedRackMembership(t *testing.T) {
 	}
 	module := &Module{
 		logger:           slogt.New(t),
+		pool:             dbtest.NewMaestroTestDB(t),
 		topologyProvider: &mockTopologyProvider{hierarchy: hierarchy},
 	}
 
@@ -587,7 +582,7 @@ func TestDomainDetailRejectsMixedRackMembership(t *testing.T) {
 // Pipeline selection must flow from the URL through the production table
 // closure, not a separate test-only data accessor.
 func TestHandleDomainDetailSpecViewRendersFastPhaseEvents(t *testing.T) {
-	pool := dbtest.NewMaestroTestDB(t)
+	pool := newTouchlessTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 
 	now := time.Now().UTC().Truncate(time.Second)
@@ -631,7 +626,7 @@ func TestHandleDomainDetailSpecViewRendersFastPhaseEvents(t *testing.T) {
 		nodeRegistryProvider: registry,
 	}
 
-	body := domainDetailPageForView(t, module, "dom1", screenTestResultsView(pipeline.PipelineTouchlessSpecTesting), http.StatusOK, false)
+	body := domainDetailPageForView(t, module, "dom1", specResultsView, http.StatusOK, false)
 	for _, want := range []string{
 		`id="domain-phase-runs-n1-FAST_IN_DOMAIN"`,
 		`1 FAST_IN_DOMAIN run</span>`,
@@ -650,7 +645,7 @@ func TestHandleDomainDetailSpecViewRendersFastPhaseEvents(t *testing.T) {
 }
 
 func TestDomainDetailProdReadyMarks(t *testing.T) {
-	pool := dbtest.NewMaestroTestDB(t)
+	pool := newTouchlessTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 
 	hostnames := []string{"gpu-rack-b151-T01", "gpu-rack-b151-T02"}
@@ -696,7 +691,7 @@ func TestDomainDetailProdReadyMarks(t *testing.T) {
 	}
 	run, err := pipeline.GetOrCreatePipelineRun(ctx, pool, pipeline.GetOrCreatePipelineRunArgs{
 		ScriptWorkflowRunID: scriptRunID,
-		Scope:               pipeline.TouchlessPipelineScope(),
+		Scope:               liveTestScope,
 	})
 	if err != nil {
 		t.Fatalf("failed to create pipeline run: %v", err)
@@ -961,7 +956,7 @@ func TestDomainDetailCellFormatters(t *testing.T) {
 // A domain that left the topology still has screen test history; opening it
 // from the Domains Summary must render that history instead of 404ing.
 func TestDomainDetailRendersDepartedDomain(t *testing.T) {
-	pool := dbtest.NewMaestroTestDB(t)
+	pool := newTouchlessTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 	now := time.Now().UTC().Truncate(time.Second)
 	for i, hostname := range []string{"n1", "dep-01", "dep-02", "mgmt1"} {
@@ -1015,8 +1010,8 @@ func TestDomainDetailRendersDepartedDomain(t *testing.T) {
 		body := domainDetailPage(t, module, "dep-dom", http.StatusOK)
 		for _, want := range []string{
 			`Domain dep-dom</span>`,
-			`href="/screen-test/domain/dep-dom/rack/rack-01?pipeline=touchless"`,
-			`href="/screen-test/domain/dep-dom/rack/rack-02?pipeline=touchless"`,
+			`href="/screen-test/domain/dep-dom/rack/rack-01?pipeline=e2e_touchless_pipeline"`,
+			`href="/screen-test/domain/dep-dom/rack/rack-02?pipeline=e2e_touchless_pipeline"`,
 		} {
 			if !strings.Contains(body, want) {
 				t.Errorf("departed domain detail missing %q", want)
@@ -1066,7 +1061,7 @@ func TestDomainDetailRendersDepartedDomain(t *testing.T) {
 	})
 
 	t.Run("history before a pipeline reset still resolves for overrides", func(t *testing.T) {
-		scope := pipeline.TouchlessPipelineScope()
+		scope := liveTestScope
 		if _, err := pool.Exec(ctx, `
 			INSERT INTO screentest_pipeline_resets
 				(tenant_uuid, script_name, entrypoint_name, datacenter_node_id, created_by, reset_at)

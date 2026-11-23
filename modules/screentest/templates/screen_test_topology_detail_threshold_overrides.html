@@ -11,8 +11,7 @@
     data-threshold-overrides-panel
     aria-label="Threshold override management"
     data-domain="{{.DomainName}}"
-    data-pipeline="{{.PipelineID}}"
-    data-pipeline-label="{{.PipelineLabel}}"
+    data-pipeline="{{.PipelineName}}"
     data-domain-node-count="{{.NodeCount}}"
     data-threshold-override-phases="{{.PhasesJSON}}"
     nve-layout="column gap:md"
@@ -46,7 +45,7 @@
     <div nve-layout="row gap:md align:vertical-center align:space-between align:wrap">
         <div nve-layout="column gap:xs">
             <h2 nve-text="heading sm medium">Threshold overrides</h2>
-            <p nve-text="body sm">Latest override status for {{.PipelineLabel}} phases.</p>
+            <p nve-text="body sm">Latest override status for {{.PipelineName}} phases.</p>
         </div>
         {{if hasPermission `screentest:manage`}}
         <div nve-layout="row gap:sm align:vertical-center">
@@ -67,13 +66,13 @@
             throw new Error('Threshold overrides panel not found')
         }
         const domain = panel.dataset.domain
-        const pipelineID = panel.dataset.pipeline
+        const pipelineName = panel.dataset.pipeline
         const domainNodeCount = Number(panel.dataset.domainNodeCount)
         const overridePhases = JSON.parse(panel.dataset.thresholdOverridePhases)
         const domainNodeListTemplate = panel.querySelector('[data-domain-node-list]')
         if (
             !domain ||
-            !pipelineID ||
+            !pipelineName ||
             !Number.isInteger(domainNodeCount) ||
             domainNodeCount < 1 ||
             !Array.isArray(overridePhases) ||
@@ -84,7 +83,7 @@
         }
 
         const result = await window.maestro.displayModal({
-            title: 'Add threshold override: ' + domain + ' (' + panel.dataset.pipelineLabel + ')',
+            title: 'Add threshold override: ' + domain + ' (' + panel.dataset.pipeline + ')',
             content: '<p nve-text="body sm">A new override replaces any active override for the selected phase(s).</p>',
             formContent:
                 '<div nve-layout="column gap:sm">' +
@@ -130,7 +129,7 @@
                 }
 
                 try {
-                    const response = await window.maestro.fetch('/api/v1/screen-test/domain-threshold-overrides?pipeline=' + encodeURIComponent(pipelineID), {
+                    const response = await window.maestro.fetch('/api/v1/screen-test/domain-threshold-overrides?pipeline=' + encodeURIComponent(pipelineName), {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -196,16 +195,15 @@
     async function revokeDomainThresholdOverride(button) {
         const overrideID = button.dataset.overrideId
         const phase = button.dataset.overridePhase
-        const pipelineID = button.dataset.overridePipeline
-        const pipelineLabel = button.dataset.overridePipelineLabel
-        if (!overrideID || !/^\d+$/.test(overrideID) || !phase || !pipelineID) {
+        const pipelineName = button.dataset.overridePipeline
+        if (!overrideID || !/^\d+$/.test(overrideID) || !phase || !pipelineName) {
             throw new Error('Invalid threshold override revoke context')
         }
         const endpoint =
-            '/api/v1/screen-test/domain-threshold-overrides/' + encodeURIComponent(overrideID) + '/revoke?pipeline=' + encodeURIComponent(pipelineID)
+            '/api/v1/screen-test/domain-threshold-overrides/' + encodeURIComponent(overrideID) + '/revoke?pipeline=' + encodeURIComponent(pipelineName)
 
         const result = await window.maestro.displayModal({
-            title: 'Revoke ' + phase + ' threshold override (' + pipelineLabel + ')?',
+            title: 'Revoke ' + phase + ' threshold override (' + pipelineName + ')?',
             content:
                 '<p nve-text="body">Future pipeline ticks will no longer use this override. A tick that already loaded it is unchanged, and its audit history is kept.</p>',
             buttons: [{ label: 'Revoke override', color: 'danger', value: 'revoke' }],

@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// This file defines the phase registry the operator views still read: which phases
-// each cataloged pipeline scope runs, in order, with their display metadata. The
-// store validates phases against the pipeline's registered spec instead
+// This file defines the cataloged phase sets, which only a tick recorded before
+// pipeline registration still replays its phase check against. The store and the
+// operator views read a pipeline's phases from its registered spec instead
 package pipeline
 
 import (

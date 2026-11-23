@@ -16,11 +16,12 @@ import (
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenantcontext"
 )
 
 func TestPipelineNotificationAPILifecycle(t *testing.T) {
-	pool := dbtest.NewMaestroTestDB(t)
+	pool := newTouchlessTestDB(t)
 	defer pool.Close()
 
 	slack := &fakeSlackDirectSender{}
@@ -72,7 +73,8 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 	if !notifications[0].Active || notifications[0].Reason != args.Reason {
 		t.Fatalf("notification = %+v", notifications[0])
 	}
-	fragmentRequest := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-1/notifications", nil)
+	fragmentRequest := httptest.NewRequest(http.MethodGet, "/screen-test/domain/domain-1/notifications", nil).WithContext(
+		tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}}))
 	fragmentRequest.SetPathValue("domain", "domain-1")
 	fragmentResponse := httptest.NewRecorder()
 	m.handleDomainNotificationsFragment(fragmentResponse, fragmentRequest)
@@ -341,6 +343,7 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 	defer pool.Close()
 	m := &Module{pool: pool, logger: slogt.New(t), slackDirectSender: &fakeSlackDirectSender{}}
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.NewString())
+	seedTouchlessPipelines(t, ctx, pool)
 	args := sendPipelineNotificationArgs{
 		Channel: "test-channel", ScriptName: pipeline.TouchlessPipelineScriptName, EntrypointName: pipeline.TouchlessPipelineEntrypointName,
 		Status: "NEEDS_ACTION", DomainName: "domain-a", PipelineRunID: 1,
@@ -403,62 +406,62 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 	if empty, err := getActivePipelineNotificationSummariesByDomains(ctx, pool, pipeline.TouchlessPipelineScope(), nil); err != nil || len(empty) != 0 {
 		t.Fatalf("empty domain selection = %v, %v", empty, err)
 	}
-	for _, registered := range pipeline.RegisteredPipelines() {
+	for _, registered := range testRegistrations {
 		summaries, err := getActivePipelineNotificationSummariesByDomains(ctx, pool, registered.Scope, map[string][]string{"domain-a": {"rack-a", "rack-b"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		want := pipelineNotificationSummary{RackActions: 1}
-		if registered.ID == pipeline.PipelineTouchless {
+		if registered.Name == liveResultsView {
 			want.DomainActions = 1
 		}
 		if summaries["domain-a"] != want {
-			t.Errorf("%s summary = %+v, want %+v", registered.Label, summaries["domain-a"], want)
+			t.Errorf("%s summary = %+v, want %+v", registered.Name, summaries["domain-a"], want)
 		}
 		rackCounts, err := getActivePipelineNotificationCountsByRacks(ctx, pool, registered.Scope, "domain-a", []string{"rack-a", "rack-b"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if rackCounts["rack-a"] != 1 || rackCounts["rack-b"] != 0 {
-			t.Errorf("%s rack counts = %v, want rack-a:1", registered.Label, rackCounts)
+			t.Errorf("%s rack counts = %v, want rack-a:1", registered.Name, rackCounts)
 		}
 	}
 
 	for _, tt := range []struct {
 		name, rack, open string
-		view             screenTestResultsView
+		view, label      string
 		want, unwanted   []string
 	}{
 		{
-			name: "domain", open: "1",
+			name: "domain", open: "1", label: liveResultsView,
 			want:     []string{"node-1", "node-domain-dismissed", "node-domain-cleared", "2 recent"},
 			unwanted: []string{"Rack actions", "Rack rack-", "node-3", "node-dismissed"},
 		},
 		{
-			name: "rack-a", rack: "rack-a", open: "1",
+			name: "rack-a", rack: "rack-a", open: "1", label: liveResultsView,
 			want:     []string{"node-3", "node-dismissed", "1 recent"},
 			unwanted: []string{"Domain actions", "Domain domain-a", "Rack rack-b", "node-1", "node-domain-dismissed"},
 		},
 		{
-			name: "rack-b", rack: "rack-b", open: "0",
+			name: "rack-b", rack: "rack-b", open: "0", label: liveResultsView,
 			want:     []string{"node-cleared", "No open actions for this rack.", "1 recent"},
 			unwanted: []string{"Domain actions", "Rack actions", "Domain domain-a", "Rack rack-a", "node-domain-dismissed"},
 		},
 		{
-			name: "spec rack", rack: "rack-a", view: screenTestResultsView(pipeline.PipelineTouchlessSpecTesting), open: "1",
+			name: "spec rack", rack: "rack-a", view: specResultsView, label: specResultsView, open: "1",
 			want: []string{"node-spec"}, unwanted: []string{"node-3", "node-dismissed", "Notification history"},
 		},
 		{
-			name: "manual domain", view: screenTestResultsViewManual, open: "0",
+			name: "manual domain", view: screenTestResultsViewManual, label: "Manual / Other", open: "0",
 			want: []string{"Notifications are only available for registered pipelines."}, unwanted: []string{"node-1", "Notification history"},
 		},
 		{
-			name: "manual rack", rack: "rack-a", view: screenTestResultsViewManual, open: "0",
+			name: "manual rack", rack: "rack-a", view: screenTestResultsViewManual, label: "Manual / Other", open: "0",
 			want: []string{"Notifications are only available for registered pipelines."}, unwanted: []string{"node-3", "Notification history"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/notifications?pipeline="+string(tt.view), nil).WithContext(ctx)
+			req := httptest.NewRequest(http.MethodGet, "/notifications?pipeline="+tt.view, nil).WithContext(ctx)
 			req.SetPathValue("domain", "domain-a")
 			response := httptest.NewRecorder()
 			if tt.rack == "" {
@@ -470,7 +473,7 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 			if response.Code != http.StatusOK || response.Header().Get("X-Open-Notification-Count") != tt.open {
 				t.Fatalf("notifications: status=%d headers=%v body=%s", response.Code, response.Header(), response.Body.String())
 			}
-			for _, want := range append(tt.want, tt.view.spec().Label) {
+			for _, want := range append(tt.want, tt.label) {
 				if !strings.Contains(response.Body.String(), want) {
 					t.Errorf("fragment missing %q", want)
 				}
@@ -485,9 +488,11 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 }
 
 func TestPipelineNotificationFragmentValidatesPipeline(t *testing.T) {
-	m := &Module{}
+	t.Parallel()
+	m := &Module{pool: dbtest.NewMaestroTestDB(t)}
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.NewString())
 	for _, handler := range []http.HandlerFunc{m.handleDomainNotificationsFragment, m.handleRackNotificationsFragment} {
-		req := httptest.NewRequest(http.MethodGet, "/notifications?pipeline=unknown", nil)
+		req := httptest.NewRequest(http.MethodGet, "/notifications?pipeline=unknown", nil).WithContext(ctx)
 		req.SetPathValue("domain", "domain-a")
 		req.SetPathValue("rack", "rack-a")
 		response := httptest.NewRecorder()

@@ -104,13 +104,13 @@ func (m *Module) handleTopologyNotificationsFragment(w http.ResponseWriter, r *h
 		return
 	}
 
-	resultsView, err := screenTestResultsViewFromRequest(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	resultsView, ok := m.screenTestResultsViewFromRequest(w, r)
+	if !ok {
 		return
 	}
 	var notifications []*pipelineNotificationState
 	if scope, includePipelineState := resultsView.pipelineScope(); includePipelineState {
+		var err error
 		notifications, err = getPipelineNotificationsByTopologyScope(ctx, m.pool, scope, domainName, rackName)
 		if err != nil {
 			m.logger.ErrorContext(ctx, "failed to get pipeline notifications for topology detail", "error", err, "domain", domainName, "rack", rackName)
@@ -147,8 +147,8 @@ func renderTopologyNotificationsFragment(
 	resultsView screenTestResultsView,
 	canManage bool,
 ) (template.HTML, int, error) {
-	spec := resultsView.spec()
-	view := topologyNotificationsView{ScopeLabel: scopeLabel, PipelineLabel: spec.Label, IncludesPipelineState: spec.IncludesPipelineState}
+	_, includesPipelineState := resultsView.pipelineScope()
+	view := topologyNotificationsView{ScopeLabel: scopeLabel, PipelineLabel: resultsView.label(), IncludesPipelineState: includesPipelineState}
 	for _, notification := range notifications {
 		item := newTopologyNotificationView(notification, canManage)
 		if item.isOpen {

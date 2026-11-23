@@ -102,10 +102,7 @@ func (m *Module) newTopologyNodesTable(options topologyNodesTableOptions) (*html
 		// would nest the popup trigger inside that column's Href anchor.
 		columns = append(columns, htmlutil.Column{ID: "prod_ready", Header: pipelineStatusHeader, Width: "160px"})
 	}
-	summaryPhaseColumns, err := domainSummaryPhaseColumnsForView(options.ResultsView)
-	if err != nil {
-		return nil, err
-	}
+	summaryPhaseColumns := options.ResultsView.phaseColumns
 	for _, col := range summaryPhaseColumns {
 		id := strings.ToLower(string(col.Phase))
 		columns = append(columns, htmlutil.Column{ID: id, Header: string(col.Phase), Width: "160px", HiddenByDefault: col.HiddenByDefault})
@@ -226,11 +223,7 @@ func (m *Module) getTopologyNodeDetailData(ctx context.Context, scopeType, scope
 	slices.SortFunc(hostnames, func(a, b string) int {
 		return cmp.Compare(a, b) * dir
 	})
-	summaryPhaseColumns, err := domainSummaryPhaseColumnsForView(resultsView)
-	if err != nil {
-		m.logger.Error("failed to get phase columns for topology scope detail", "error", err, "scope_type", scopeType, "scope_name", scopeName)
-		return htmlutil.TableData{}, fmt.Errorf("failed to get phase columns")
-	}
+	summaryPhaseColumns := resultsView.phaseColumns
 	rows := make([]any, 0, len(hostnames))
 	for _, hostname := range hostnames {
 		prodReady := domainDetailProdReady{Hostname: hostname}

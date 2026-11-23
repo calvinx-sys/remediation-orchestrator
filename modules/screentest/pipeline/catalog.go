@@ -1,17 +1,16 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// This file defines the screentest pipeline catalog: the registered pipeline
-// scopes allowed to own pipeline-scoped mutable state. A registered screentest
-// pipeline is identified by its script name and entrypoint name. Keeping this
-// catalog in the pipeline package prevents Starlark wrappers, UI code, and
-// store validation from duplicating those identity strings
+// This file defines the screentest pipeline catalog: the touchless pipeline
+// scopes and run-selection tags named in code. A cataloged screentest pipeline
+// is identified by its script name and entrypoint name. Keeping this catalog in
+// the pipeline package keeps Starlark wrappers and the tick from duplicating
+// those identity strings; the operator views read the pipeline registry instead
 package pipeline
 
 import (
 	"fmt"
 	"strings"
-	"sync"
 )
 
 // PipelineID is the stable catalog key, independent of run-selection tags.
@@ -35,18 +34,13 @@ const (
 	TouchlessPipelineSpecEntrypointName = "pipeline_spec_main"
 )
 
-// RegisteredPipeline describes a screentest pipeline and the metadata its
-// consumers need to select its runs and present it to operators.
+// RegisteredPipeline describes a cataloged screentest pipeline: its scope and
+// the tags that select its runs
 type RegisteredPipeline struct {
-	ID          PipelineID
-	Label       string
-	Description string
-	Help        string
+	ID PipelineID
 	// RunSelectionTags must all match for a run to contribute to this pipeline.
-	RunSelectionTags      []string
-	Scope                 PipelineScope
-	IncludesPipelineState bool
-	SupportsResetHistory  bool
+	RunSelectionTags []string
+	Scope            PipelineScope
 }
 
 // TouchlessPipelineScope returns the registered scope for the touchless pipeline
@@ -70,32 +64,29 @@ func TouchlessPipelineSpecScope() PipelineScope {
 func RegisteredPipelines() []RegisteredPipeline {
 	return []RegisteredPipeline{
 		{
-			ID:                    PipelineTouchless,
-			Label:                 "Touchless",
-			Description:           "Showing Touchless pipeline runs.",
-			Help:                  "Production Touchless pipeline runs, using only its pipeline resets.",
-			RunSelectionTags:      []string{E2ETouchlessPipelineTag},
-			Scope:                 TouchlessPipelineScope(),
-			IncludesPipelineState: true,
-			SupportsResetHistory:  true,
+			ID:               PipelineTouchless,
+			RunSelectionTags: []string{E2ETouchlessPipelineTag},
+			Scope:            TouchlessPipelineScope(),
 		},
 		{
-			ID:                    PipelineTouchlessSpecTesting,
-			Label:                 "Touchless spec (testing)",
-			Description:           "Showing Touchless spec pipeline runs.",
-			Help:                  "Spec-driven Touchless pipeline runs under test, using only its pipeline resets.",
-			RunSelectionTags:      []string{E2ETouchlessSpecPipelineTag},
-			Scope:                 TouchlessPipelineSpecScope(),
-			IncludesPipelineState: true,
-			SupportsResetHistory:  true,
+			ID:               PipelineTouchlessSpecTesting,
+			RunSelectionTags: []string{E2ETouchlessSpecPipelineTag},
+			Scope:            TouchlessPipelineSpecScope(),
 		},
 	}
 }
 
 // IsRegisteredPipelineScope reports whether scope is in the screentest pipeline catalog
+//
+// TODO: callers outside replay should ask the pipeline registry; the catalog
+// turns away a pipeline that registered but is not cataloged
 func IsRegisteredPipelineScope(scope PipelineScope) bool {
-	_, registered := PipelineIDForScope(scope)
-	return registered
+	for _, registered := range RegisteredPipelines() {
+		if registered.Scope == scope {
+			return true
+		}
+	}
+	return false
 }
 
 func validateRegisteredPipelineScope(scope PipelineScope) error {
@@ -108,22 +99,4 @@ func validateRegisteredPipelineScope(scope PipelineScope) error {
 		known = append(known, fmt.Sprintf("%s=%s/%s", pipeline.ID, pipeline.Scope.ScriptName, pipeline.Scope.EntrypointName))
 	}
 	return fmt.Errorf("unregistered pipeline scope %s/%s; known scopes: %s", scope.ScriptName, scope.EntrypointName, strings.Join(known, ", "))
-}
-
-// pipelineIDsByScope memoizes the catalog reshaped for ID lookup: the catalog
-// is a fixed compile-time list, so the map is built once
-var pipelineIDsByScope = sync.OnceValue(func() map[PipelineScope]PipelineID {
-	entries := RegisteredPipelines()
-	ids := make(map[PipelineScope]PipelineID, len(entries))
-	for _, entry := range entries {
-		ids[entry.Scope] = entry.ID
-	}
-	return ids
-})
-
-// PipelineIDForScope returns the catalog ID for scope and whether it is
-// registered
-func PipelineIDForScope(scope PipelineScope) (PipelineID, bool) {
-	id, ok := pipelineIDsByScope()[scope]
-	return id, ok
 }
