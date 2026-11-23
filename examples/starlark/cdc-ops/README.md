@@ -104,6 +104,17 @@ started by hand through the script API.
   `policy_data_file` and `approval_timeout`. With the switch off and the policy configured, the policy refuses
   every mutating tool for want of an approval, and the programs can read and report only. With neither, a marked
   tool runs unreviewed: do not load the acting programs on such a deployment.
+- **An approval can be remembered, where the policy data says so.** With `policy_first = true` the policy is
+  asked before any person. A call the rules refuse whatever a person says is refused at once and nobody is
+  asked. A person who is asked may approve the one call or, when the data offers it, have the approval
+  remembered for the rest of the workflow run, for the workflow on the environment, or for the environment; a
+  later call that the remembered approval still covers then runs without a question, and the run page and the
+  record name the approval it ran on. The data decides how far that may go: `envs.<env>.remember_approvals`
+  turns it on for an environment and `tools.<tool>.remember` names the widest choice per tool
+  (`agentpolicy/README.md`). The example data lets `ensure_raw_table` and `start_repair` be remembered up to
+  the test rig and `resume_pipeline` up to the workflow; the slot drops, the teardown and the bootstrap have no
+  entry and are asked about every time. `tests/approval_choices_test.star` runs the choices end to end with a
+  scripted model (`maestroctl scripts test -repository . tests/`, from this folder).
 - **Workflow code cannot catch an error**, so a read it makes outside a tool must not raise in the states the
   program exists to report. The triage's drift summary uses `lakehouse.cdc_publication_diff(soft = True)`, which
   returns `{error}` when Databricks or the source cannot be read; the notice then says the drift was not read.

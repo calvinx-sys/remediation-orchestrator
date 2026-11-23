@@ -82,6 +82,13 @@ person's approval and a policy decision before it runs. If it returns ok, conclu
 or expired, conclude NOT_DONE. Never call it
 twice. Conclude with choose(CHOICE, DESCRIPTION) and say in one sentence what happened."""
 
+# The same smoke with several calls, for the choices of an approval: a person who approves the first call for the
+# rest of the run is not asked about the others.
+GATE_PROMPT_SEVERAL = """You are a smoke test of the approval gate (env ctx.env). Call mark() exactly N_CALLS times, one
+call per step; each call waits for a person's approval or runs on an approval a person had remembered, and a
+policy decision. If every call returns ok, conclude DONE. If a call is refused, denied or expired, stop calling
+it and conclude NOT_DONE. Conclude with choose(CHOICE, DESCRIPTION) and say in one sentence what happened."""
+
 def mark():
     """Write a marker into the kv store (collection cdc_probe, key gate/<env>) and return it. Mutating: waits for approval and a policy decision; it writes nothing anywhere else.
 
@@ -93,19 +100,23 @@ def mark():
     kv.set("cdc_probe", key, value)
     return {"ok": True, "key": key, "value": value}
 
-def cdc_probe_gate(env = "test-rig", run_label = "smoke"):
+def cdc_probe_gate(env = "test-rig", run_label = "smoke", calls = 1):
     """Approval-gate smoke (the post-merge approval check): one agent run with a single approval_required tool that writes a kv marker. The run waits for a person, then writes and concludes DONE; a denied or expired approval leaves the tool unexecuted and the run concludes NOT_DONE. The decision record shows the approver and the bound code hash.
 
     Args:
         env: string, the environment key the policy sees.
         run_label: string, a label stored in the marker so runs can be told apart.
+        calls: int, how many times the agent calls the tool (default 1).
 
     Returns:
         dict: {choice, description, iterations, model, marker}
     """
     ctx = {"env": env, "run_label": run_label, "kind": "test-rig", "production": False}
+    prompt = GATE_PROMPT.replace("ctx.env", env)
+    if calls > 1:
+        prompt = GATE_PROMPT_SEVERAL.replace("ctx.env", env).replace("N_CALLS", str(calls))
     result = agent.execute(
-        GATE_PROMPT.replace("ctx.env", env),
+        prompt,
         GATE_CHOICES,
         [{"tool": mark, "approval_required": True}],
         {"ctx": ctx},
