@@ -347,8 +347,8 @@
                             {{if .GrantID}}<div nve-text="body sm"
                                 >ran on <a href="/system/agent-approvals">remembered approval {{.GrantID}}</a>; nobody was asked for this call</div
                             >{{end}} {{if .ApprovedBy}}<div nve-text="body sm"
-                                >approved by <strong>{{.ApprovedBy}}</strong>{{if .ApprovedAt}} at {{.ApprovedAt}}{{end}}{{if .ApprovalChoice}}, remembered for
-                                the <strong>{{.ApprovalChoice}}</strong>{{end}}</div
+                                >{{if eq .ApprovalResult `denied`}}denied{{else}}approved{{end}} by <strong>{{.ApprovedBy}}</strong>{{if .ApprovedAt}} at
+                                {{.ApprovedAt}}{{end}}{{if .ApprovalChoice}}, remembered for the <strong>{{.ApprovalChoice}}</strong>{{end}}</div
                             >{{end}} {{if .ApprovalCodeHash}}<div
                                 nve-text="body sm muted"
                                 style="font-family: monospace"
