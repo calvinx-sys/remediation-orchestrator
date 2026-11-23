@@ -401,3 +401,174 @@ test_example_data_denies_env_outside_tenant_list if {
 test_example_data_denies_empty_input if {
 	not cdc.allow with input as {}
 }
+
+# --- Asked first, and remembered approvals ---------------------------------------------------------
+
+mem_data := object.union(cdc_data, {
+	"envs": object.union(cdc_data.envs, {
+		"test-rig": object.union(cdc_data.envs["test-rig"], {"remember_approvals": true}),
+		"prod-a": object.union(cdc_data.envs["prod-a"], {"remember_approvals": true}),
+	}),
+	"tools": {
+		"start_repair": {"remember": "cluster", "max_ttl_hours": 48},
+		"resume_pipeline": {"remember": "workflow"},
+		"drop_slot_remnant": {"remember": "cluster"},
+	},
+})
+
+# The call before any person is asked: no approval, the program and the run it belongs to.
+first := object.union(object.remove(good, ["approval"]), {
+	"workflow": "cdc_recovery",
+	"run_scope": {"workflow_id": "wf-1", "run_id": "run-1"},
+})
+
+row := {
+	"id": "41", "scope": "cluster", "tool": "start_repair", "cluster": "test-rig",
+	"workflow": "cdc_recovery", "run_workflow_id": "wf-1", "run_run_id": "run-1",
+	"code_hash": "sha256:abc", "granted_by": "jdoe",
+	"granted_at": "2026-10-28T09:00:00Z", "expires_at": "2026-10-29T09:00:00Z",
+}
+
+with_rows(rows) := object.union(first, {"grants": rows})
+
+test_first_without_a_row_asks if {
+	d := cdc.decision with input as first with data.cdc as mem_data
+	d.answer == "ask"
+	d.allow == false
+	d.deny_reasons == ["no approval"]
+	d.offer == ["once", "run", "workflow", "cluster"]
+	d.cluster == "test-rig"
+	d.max_ttl_hours == 48
+}
+
+test_first_offers_up_to_the_tool_ceiling if {
+	call := object.union(first, {
+		"tool": "resume_pipeline", "code": "resume_pipeline()",
+		"params": object.union(first.params, {"run_can_continue": true}),
+	})
+	d := cdc.decision with input as call with data.cdc as mem_data
+	d.answer == "ask"
+	d.offer == ["once", "run", "workflow"]
+	d.max_ttl_hours == 24
+}
+
+test_first_offers_once_for_a_tool_without_a_ceiling if {
+	d := cdc.decision with input as object.union(first, {"tool": "stop_pipeline", "code": "stop_pipeline()"}) with data.cdc as mem_data
+	d.answer == "ask"
+	d.offer == ["once"]
+}
+
+test_first_offers_once_where_remembering_is_off if {
+	d := cdc.decision with input as first with data.cdc as object.union(cdc_data, {"tools": mem_data.tools})
+	d.answer == "ask"
+	d.offer == ["once"]
+}
+
+test_first_hard_refusal_asks_nobody if {
+	bad := object.union(first, {"params": object.union(first.params, {"stopped_run_present": false})})
+	d := cdc.decision with input as bad with data.cdc as mem_data
+	d.answer == "refuse"
+	d.allow == false
+	d.deny_reasons == ["start_repair without a repairable record in the facts (stopped_run_present or repair_pending)"]
+}
+
+test_hard_refusal_wins_over_a_row if {
+	bad := object.union(with_rows([row]), {"params": object.union(first.params, {"stopped_run_present": false})})
+	d := cdc.decision with input as bad with data.cdc as mem_data
+	d.answer == "refuse"
+}
+
+test_cluster_row_allows if {
+	d := cdc.decision with input as with_rows([row]) with data.cdc as mem_data
+	d.answer == "allow"
+	d.allow == true
+	d.deny_reasons == []
+	d.grant == {"layer": "remembered", "id": "41", "scope": "cluster", "granted_by": "jdoe", "granted_at": "2026-10-28T09:00:00Z", "expires_at": "2026-10-29T09:00:00Z"}
+}
+
+test_row_for_another_tool_env_or_code_asks if {
+	every change in [{"tool": "resume_pipeline"}, {"cluster": "uat-a"}, {"code_hash": "sha256:other"}] {
+		d := cdc.decision with input as with_rows([object.union(row, change)]) with data.cdc as mem_data
+		d.answer == "ask"
+	}
+}
+
+test_workflow_row_holds_for_its_workflow_only if {
+	wf := object.union(row, {"scope": "workflow"})
+	d := cdc.decision with input as with_rows([wf]) with data.cdc as mem_data
+	d.answer == "allow"
+	d.grant.scope == "workflow"
+	other := cdc.decision with input as object.union(with_rows([wf]), {"workflow": "cdc_other"}) with data.cdc as mem_data
+	other.answer == "ask"
+}
+
+test_run_row_holds_for_its_run_only if {
+	run := object.union(row, {"scope": "run"})
+	d := cdc.decision with input as with_rows([run]) with data.cdc as mem_data
+	d.answer == "allow"
+	d.grant.scope == "run"
+	other := cdc.decision with input as object.union(with_rows([run]), {"run_scope": {"workflow_id": "wf-1", "run_id": "run-2"}}) with data.cdc as mem_data
+	other.answer == "ask"
+}
+
+test_expired_row_asks if {
+	d := cdc.decision with input as with_rows([object.union(row, {"expires_at": "2026-10-28T10:00:00Z"})]) with data.cdc as mem_data
+	d.answer == "ask"
+}
+
+test_row_of_a_giver_off_the_list_asks if {
+	d := cdc.decision with input as with_rows([object.union(row, {"granted_by": "stranger"})]) with data.cdc as mem_data
+	d.answer == "ask"
+}
+
+test_row_wider_than_the_ceiling_asks if {
+	lowered := object.union(mem_data, {"tools": {"start_repair": {"remember": "run"}}})
+	d := cdc.decision with input as with_rows([row]) with data.cdc as lowered
+	d.answer == "ask"
+	d.offer == ["once", "run"]
+}
+
+test_rows_are_ignored_where_remembering_is_off if {
+	d := cdc.decision with input as with_rows([row]) with data.cdc as object.union(cdc_data, {"tools": mem_data.tools})
+	d.answer == "ask"
+}
+
+test_the_narrowest_row_is_the_one_named if {
+	rows := [row, object.union(row, {"id": "52", "scope": "run"}), object.union(row, {"id": "47", "scope": "workflow"})]
+	d := cdc.decision with input as with_rows(rows) with data.cdc as mem_data
+	d.answer == "allow"
+	d.grant.id == "52"
+}
+
+test_production_slot_drop_row_needs_the_environment_group if {
+	call := object.union(first, {
+		"tool": "drop_slot_remnant", "code": "drop_slot_remnant()",
+		"params": object.union(first.params, {"env": "prod-a", "wal_status": "lost", "run_can_continue": false}),
+	})
+	prod_row := object.union(row, {"tool": "drop_slot_remnant", "cluster": "prod-a", "granted_by": "oncall"})
+	with_group := object.union(mem_data, {"tenants": {"cdc-ops": object.union(mem_data.tenants["cdc-ops"], {"approvers": ["jdoe", "oncall"]})}})
+	d := cdc.decision with input as object.union(call, {"grants": [prod_row]}) with data.cdc as with_group
+	d.answer == "allow"
+	outsider := cdc.decision with input as object.union(call, {"grants": [object.union(prod_row, {"granted_by": "jdoe"})]}) with data.cdc as with_group
+	outsider.answer == "ask"
+}
+
+test_with_an_approval_the_answer_is_allow_or_refuse if {
+	ok := cdc.decision with input as good with data.cdc as mem_data
+	ok.answer == "allow"
+	ok.allow == true
+	bad := cdc.decision with input as object.union(good, {"approval": object.union(good.approval, {"approver": "stranger"})}) with data.cdc as mem_data
+	bad.answer == "refuse"
+	bad.deny_reasons == ["approver not permitted"]
+}
+
+# A rule that an environment's own rules add to deny_reason still refuses, with an approval and without one.
+test_a_reason_added_to_deny_reason_refuses if {
+	extra := {"override: this tool is refused here"}
+	with_approval := cdc.decision with input as good with data.cdc as mem_data with cdc.deny_reason as extra
+	with_approval.allow == false
+	with_approval.answer == "refuse"
+	asked_first := cdc.decision with input as with_rows([row]) with data.cdc as mem_data with cdc.deny_reason as extra
+	asked_first.answer == "refuse"
+	asked_first.deny_reasons == ["override: this tool is refused here"]
+}

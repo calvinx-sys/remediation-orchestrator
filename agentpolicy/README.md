@@ -75,6 +75,38 @@ The decision log is Maestro's own log: one `policy decision` line per evaluation
 approver, code hash, decision, deny reasons, decision id, revision) at info level and the complete
 input at debug level; the decision id and the revision are on the tool-call row as well.
 
+## Asked first, and remembered approvals
+
+The agent module can ask the policy before any person (`policy_first`). The refusals are therefore two sets in
+the rules. `hard_deny` is what no person can lift: rule 7, the facts, the DDL allowlist, business hours, the
+armed repair. `approval_deny` is what an approval settles: rule 1 and the approver-group halves of rules 2 and
+4. `deny_reason` is both, as it always was, and with an approval in the input the decision is what it was.
+
+Asked with no approval in the input, the decision carries an `answer`:
+
+| Answer | When | What else the decision carries |
+|---|---|---|
+| `refuse` | a hard rule refuses the call, so nobody is asked about it | `deny_reasons`: the hard refusals alone |
+| `allow` | a remembered approval covers the call | `grant`: the row's id, its reach, who gave it and when it ends |
+| `ask` | otherwise | `offer`: the choices a person may be given, narrowest first; `cluster`: the environment; `max_ttl_hours` |
+
+A remembered approval is a row the agent module keeps when a person approved for more than the one call, and
+passes in the input as `grants` (the live rows for the tool). It covers a call only while everything an approval
+is checked for holds for it: the same tool, the same environment and the same code hash, a giver who is still
+in the approver list (the environment's own group where rules 2 and 4 ask for it), a life that has not ended,
+and a reach that fits: `cluster` for every workflow on the environment, `workflow` for the workflow it was
+given in, `run` for the workflow run it was given in. The narrowest covering row is the one named.
+
+Two keys of the data decide how far a person's choice may reach, and both fail closed:
+
+| Key | Meaning | Missing |
+|---|---|---|
+| `envs.<env>.remember_approvals` | remembered approvals are on for the environment | off: every question offers the one call, and rows are ignored |
+| `tools.<tool>.remember` | the widest choice a question about the tool may offer: `once`, `run`, `workflow` or `cluster` | `once`: the tool is asked about every time |
+| `tools.<tool>.max_ttl_hours` | the life of a remembered approval for the tool | 24 |
+
+Lowering a key takes effect at the next decision: rows that no longer fit stop matching, and nothing is deleted.
+
 ## Running the tests
 
 With the OPA binary, from `remediation-orchestrator/`: `opa fmt --fail -l agentpolicy && opa check --strict agentpolicy && opa test agentpolicy -v`.

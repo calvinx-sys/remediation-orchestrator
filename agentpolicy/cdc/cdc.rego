@@ -10,6 +10,15 @@
 # rule needs that the data or the facts do not carry: a missing repair_armed is "not armed", a missing
 # production is "production", a missing raw schema or refresh fact denies.
 #
+# The policy can also be asked first, before any person (policy_first in the agent module). The refusals
+# are therefore two sets. hard_deny is what no person can lift: the tenant, tool and environment gates, the
+# facts, the DDL allowlist, business hours, the armed repair. approval_deny is what an approval settles:
+# rule 1 and the approver-group halves of rules 2 and 4. Asked first, with no approval in the input, the
+# policy gives one of three answers: refuse when a hard rule refuses, so nobody is asked about a call the
+# rules would refuse anyway; allow when a remembered approval covers the call (the section before the
+# decision); ask otherwise, with the choices a person may be offered. Asked again with the approval, it
+# answers as it always did.
+#
 # Two kinds of rule live here. Configuration gates (which tenant may run which tool on which environment,
 # approver groups, business hours, repair armed, the DDL allowlist) are decided from data.cdc. State gates
 # (a stopped-run record before a repair, a lost or unattended slot before a drop) are enforced by the
@@ -24,7 +33,7 @@ import rego.v1
 
 default allow := false
 
-allow if count(deny_reason) == 0
+allow if answer == "allow"
 
 tenant := object.get(data.cdc.tenants, input.tenant, null)
 
@@ -50,37 +59,47 @@ approvers := a if {
 	a := object.get(env, "approvers", tenant.approvers)
 } else := tenant.approvers
 
+# --- the two sets of refusals (see the header); deny_reason is both, as it always was -------------
+
+deny_reason contains r if some r in hard_deny
+
+deny_reason contains r if some r in approval_deny
+
+# What no person can lift: every refusal that is not an approval matter. A rule that an environment's own
+# rules add to deny_reason, as an override did before the sets existed, is in here too.
+refusals := deny_reason - approval_deny
+
 # --- policy data (missing data refuses: an undefined document must not read as "nothing forbids") --
 
-deny_reason contains "policy data missing: data.cdc.tenants" if not data.cdc.tenants
+hard_deny contains "policy data missing: data.cdc.tenants" if not data.cdc.tenants
 
-deny_reason contains "policy data missing: data.cdc.envs" if not data.cdc.envs
+hard_deny contains "policy data missing: data.cdc.envs" if not data.cdc.envs
 
-deny_reason contains "policy data missing: data.cdc.ddl_allowlist" if {
+hard_deny contains "policy data missing: data.cdc.ddl_allowlist" if {
 	input.tool == "ensure_raw_table"
 	not data.cdc.ddl_allowlist
 }
 
 # --- required facts (missing facts refuse) -------------------------------------------------------
 
-deny_reason contains "required field missing: tool" if not input.tool
+hard_deny contains "required field missing: tool" if not input.tool
 
-deny_reason contains "required field missing: env" if not input.params.env
+hard_deny contains "required field missing: env" if not input.params.env
 
-deny_reason contains "tenant not enrolled in cdc-ops" if tenant == null
+hard_deny contains "tenant not enrolled in cdc-ops" if tenant == null
 
-deny_reason contains "tool is not a reviewed cdc operation" if {
+hard_deny contains "tool is not a reviewed cdc operation" if {
 	tenant != null
 	not input.tool in tenant.tools
 }
 
-deny_reason contains "environment is unknown" if {
+hard_deny contains "environment is unknown" if {
 	input.params.env
 	env == null
 }
 
 # Rule 7: a write goes only to an environment in the tenant's list.
-deny_reason contains "environment is not in the tenant's list" if {
+hard_deny contains "environment is not in the tenant's list" if {
 	tenant != null
 	env != null
 	not env_name in tenant.envs
@@ -88,52 +107,52 @@ deny_reason contains "environment is not in the tenant's list" if {
 
 # --- Rule 1: the approval binds the code hash and has not expired ---------------------------------
 
-deny_reason contains "no approval" if not input.approval
+approval_deny contains "no approval" if not input.approval
 
-deny_reason contains "required field missing: code_hash" if not input.code_hash
+hard_deny contains "required field missing: code_hash" if not input.code_hash
 
-deny_reason contains "required field missing: code_hash" if {
+hard_deny contains "required field missing: code_hash" if {
 	input.code_hash
 	not well_formed_hash(input.code_hash)
 }
 
-deny_reason contains "approval code hash missing" if {
+approval_deny contains "approval code hash missing" if {
 	input.approval
 	not input.approval.code_hash
 }
 
-deny_reason contains "approval does not match this code" if {
+approval_deny contains "approval does not match this code" if {
 	input.approval
 	input.approval.code_hash != input.code_hash
 }
 
-deny_reason contains "approval has no expiry" if {
+approval_deny contains "approval has no expiry" if {
 	input.approval
 	not input.approval.expires_at
 }
 
-deny_reason contains "required field missing: now" if {
+approval_deny contains "required field missing: now" if {
 	input.approval.expires_at
 	not input.now
 }
 
-deny_reason contains "approval expiry unreadable" if {
+approval_deny contains "approval expiry unreadable" if {
 	input.approval.expires_at
 	not well_formed_time(input.approval.expires_at)
 }
 
-deny_reason contains "current time unreadable" if {
+approval_deny contains "current time unreadable" if {
 	input.approval.expires_at
 	input.now
 	not well_formed_time(input.now)
 }
 
-deny_reason contains "approval expired" if {
+approval_deny contains "approval expired" if {
 	input.approval.expires_at
 	time.parse_rfc3339_ns(input.approval.expires_at) < time.parse_rfc3339_ns(input.now)
 }
 
-deny_reason contains "approver not permitted" if {
+approval_deny contains "approver not permitted" if {
 	input.approval
 	tenant != null
 	not input.approval.approver in approvers
@@ -151,14 +170,14 @@ well_formed_time(t) if {
 
 # --- Rule 2: a fresh bootstrap on a production environment ----------------------------------------
 
-deny_reason contains "start_bootstrap on a production environment needs an approver from the environment's group" if {
+approval_deny contains "start_bootstrap on a production environment needs an approver from the environment's group" if {
 	input.tool == "start_bootstrap"
 	production_env
 	not env_gate_exempt
 	not input.approval.approver in object.get(env, "approvers", [])
 }
 
-deny_reason contains "start_bootstrap on a production environment is outside business hours" if {
+hard_deny contains "start_bootstrap on a production environment is outside business hours" if {
 	input.tool == "start_bootstrap"
 	production_env
 	not env_gate_exempt
@@ -178,7 +197,7 @@ within_business_hours if {
 
 # --- Rule 3: a repair only where the repair path is armed (the stopped-run record is checked by the module)
 
-deny_reason contains "repair is not armed on this environment" if {
+hard_deny contains "repair is not armed on this environment" if {
 	input.tool == "start_repair"
 	env != null
 	not env_gate_exempt
@@ -188,7 +207,7 @@ deny_reason contains "repair is not armed on this environment" if {
 # Rule 3b (state half, from the facts the program read just before the run and passed as tool params; the
 # module re-checks the live record at call time): a repair needs something repairable in those facts.
 
-deny_reason contains "start_repair without a repairable record in the facts (stopped_run_present or repair_pending)" if {
+hard_deny contains "start_repair without a repairable record in the facts (stopped_run_present or repair_pending)" if {
 	input.tool == "start_repair"
 	not repairable_fact
 }
@@ -204,7 +223,7 @@ repairable_fact if input.params.repair_pending == true
 
 slot_drop_tools := {"drop_slot_remnant", "stop_pipeline"}
 
-deny_reason contains sprintf("%s on a production environment needs an approver from the environment's group", [input.tool]) if {
+approval_deny contains sprintf("%s on a production environment needs an approver from the environment's group", [input.tool]) if {
 	input.tool in slot_drop_tools
 	production_env
 	not env_gate_exempt
@@ -215,7 +234,7 @@ deny_reason contains sprintf("%s on a production environment needs an approver f
 # attends; missing facts deny (undefined is not false). The module's check at call time is stricter: a
 # slot a walsender holds, a running stager, or a workflow state it cannot read each refuse the drop.
 
-deny_reason contains "drop_slot_remnant needs a lost or unattended slot in the facts (wal_status lost, or manager_running false)" if {
+hard_deny contains "drop_slot_remnant needs a lost or unattended slot in the facts (wal_status lost, or manager_running false)" if {
 	input.tool == "drop_slot_remnant"
 	not remnant_fact
 }
@@ -230,7 +249,7 @@ remnant_fact if input.params.manager_running == false
 # teardown or a slot drop would turn it into a full re-seed and reset the raw history. A missing fact does
 # not deny here (rule 4b and the module's checks still apply).
 
-deny_reason contains sprintf("%s on a run that can continue (run_can_continue in the facts): resume it instead", [input.tool]) if {
+hard_deny contains sprintf("%s on a run that can continue (run_can_continue in the facts): resume it instead", [input.tool]) if {
 	input.tool in slot_drop_tools
 	input.params.run_can_continue == true
 }
@@ -241,7 +260,7 @@ deny_reason contains sprintf("%s on a run that can continue (run_can_continue in
 # passes it; the re-seed after the teardown reads the truncated state. A pipeline whose manager runs is
 # otherwise live: a person stops it, a recovery does not.
 
-deny_reason contains "stop_pipeline needs no running manager in the facts (manager_running false), or a stream blocked by a source TRUNCATE (stream_blocked)" if {
+hard_deny contains "stop_pipeline needs no running manager in the facts (manager_running false), or a stream blocked by a source TRUNCATE (stream_blocked)" if {
 	input.tool == "stop_pipeline"
 	not teardown_fact
 }
@@ -252,43 +271,43 @@ teardown_fact if input.params.stream_blocked == "source_truncate"
 
 # --- Rule 5: DDL only on the environment's own raw schema and only from the allowlist --------------
 
-deny_reason contains "ensure_raw_table targets a schema that is not the environment's raw schema" if {
+hard_deny contains "ensure_raw_table targets a schema that is not the environment's raw schema" if {
 	input.tool == "ensure_raw_table"
 	env != null
 	input.params.schema != env.schema
 }
 
-deny_reason contains "the environment has no raw schema in the policy data" if {
+hard_deny contains "the environment has no raw schema in the policy data" if {
 	input.tool == "ensure_raw_table"
 	env != null
 	not env.schema
 }
 
-deny_reason contains "required field missing: schema" if {
+hard_deny contains "required field missing: schema" if {
 	input.tool == "ensure_raw_table"
 	not input.params.schema
 }
 
-deny_reason contains "ensure_raw_table operation is not in the DDL allowlist" if {
+hard_deny contains "ensure_raw_table operation is not in the DDL allowlist" if {
 	input.tool == "ensure_raw_table"
 	some op in object.get(input.params, "operations", [])
 	not op in data.cdc.ddl_allowlist
 }
 
-deny_reason contains "required field missing: operations" if {
+hard_deny contains "required field missing: operations" if {
 	input.tool == "ensure_raw_table"
 	count(object.get(input.params, "operations", [])) == 0
 }
 
 # --- Rule 6: a pod restart only after a confirmed credential refresh and never during a repair begin step
 
-deny_reason contains "restart_pods needs a confirmed credential refresh newer than the pod" if {
+hard_deny contains "restart_pods needs a confirmed credential refresh newer than the pod" if {
 	input.tool == "restart_pods"
 	not env_gate_exempt
 	object.get(input.params, "secret_refresh_confirmed", false) != true
 }
 
-deny_reason contains "restart_pods is not allowed while a repair begin step runs" if {
+hard_deny contains "restart_pods is not allowed while a repair begin step runs" if {
 	input.tool == "restart_pods"
 	input.params.repair_begin_running == true
 }
@@ -299,12 +318,165 @@ deny_reason contains "restart_pods is not allowed while a repair begin step runs
 # would do anything but continue the run. No production gate beyond rule 1: a resume truncates nothing
 # and drops nothing.)
 
-deny_reason contains "resume_pipeline needs a run that can continue in the facts (run_can_continue)" if {
+hard_deny contains "resume_pipeline needs a run that can continue in the facts (run_can_continue)" if {
 	input.tool == "resume_pipeline"
 	object.get(input.params, "run_can_continue", false) != true
 }
 
-decision := {
+# --- Remembered approvals: an approval a person gave for more than the one call --------------------
+# A person who is asked may approve the call once, or for the rest of the workflow run, for the workflow
+# on this environment, or for the environment. Maestro keeps the wider choices as rows and passes the live
+# rows for the tool as input.grants when it asks first. A row covers a call only while everything an
+# approval is checked for still holds for it: the same tool, the same environment, the same code, a giver
+# who is still on the approver list (the environment's group where rules 2 and 4 ask for it), a life that
+# has not ended. Two keys of the data decide how far a row may reach: envs.<env>.remember_approvals turns
+# remembered approvals on for an environment (a missing key is off), and tools.<tool>.remember names the
+# widest choice for a tool (a tool without an entry is asked about every time). Lowering either stops the
+# rows that no longer fit from matching; nothing is deleted.
+
+scope_rank := {"once": 0, "run": 1, "workflow": 2, "cluster": 3}
+
+remembering if {
+	env != null
+	object.get(env, "remember_approvals", false) == true
+}
+
+tool_entry := object.get(object.get(data.cdc, "tools", {}), object.get(input, "tool", ""), {})
+
+ceiling := c if {
+	remembering
+	c := object.get(tool_entry, "remember", "once")
+	c in object.keys(scope_rank)
+} else := "once"
+
+max_ttl_hours := object.get(tool_entry, "max_ttl_hours", 24)
+
+# The choices a question about this call may offer, narrowest first.
+offer := [s | some s in ["once", "run", "workflow", "cluster"]; scope_rank[s] <= scope_rank[ceiling]]
+
+group_tools := slot_drop_tools | {"start_bootstrap"}
+
+group_needed if {
+	input.tool in group_tools
+	production_env
+	not env_gate_exempt
+}
+
+giver_permitted(person) if {
+	tenant != null
+	person in approvers
+	not group_needed
+}
+
+giver_permitted(person) if {
+	tenant != null
+	person in approvers
+	group_needed
+	person in object.get(env, "approvers", [])
+}
+
+scope_holds(g) if g.scope == "cluster"
+
+scope_holds(g) if {
+	g.scope == "workflow"
+	g.workflow != ""
+	g.workflow == input.workflow
+}
+
+scope_holds(g) if {
+	g.scope == "run"
+	g.run_workflow_id != ""
+	g.run_workflow_id == input.run_scope.workflow_id
+	g.run_run_id == input.run_scope.run_id
+}
+
+covering contains g if {
+	remembering
+	some g in object.get(input, "grants", [])
+	g.tool == input.tool
+	g.cluster == env_name
+	g.code_hash == input.code_hash
+	scope_rank[g.scope] >= 1
+	scope_rank[g.scope] <= scope_rank[ceiling]
+	scope_holds(g)
+	well_formed_time(g.expires_at)
+	well_formed_time(input.now)
+	time.parse_rfc3339_ns(g.expires_at) > time.parse_rfc3339_ns(input.now)
+	giver_permitted(g.granted_by)
+}
+
+# The narrowest covering row is the one the call runs on; among equals, the lowest id.
+ranked := sort([[scope_rank[g.scope], g.id] | some g in covering])
+
+chosen := g if {
+	count(ranked) > 0
+	some g in covering
+	scope_rank[g.scope] == ranked[0][0]
+	g.id == ranked[0][1]
+}
+
+# --- The answer -----------------------------------------------------------------------------------
+
+default answer := "ask"
+
+answer := "refuse" if count(refusals) > 0
+
+answer := "allow" if {
+	count(refusals) == 0
+	input.approval
+	count(approval_deny) == 0
+}
+
+answer := "refuse" if {
+	count(refusals) == 0
+	input.approval
+	count(approval_deny) > 0
+}
+
+answer := "allow" if {
+	count(refusals) == 0
+	not input.approval
+	count(covering) > 0
+}
+
+# With an approval in the input the reasons are every refusal, as before. Asked first, a hard refusal
+# is reported alone: "no approval" would only hide why the call cannot run.
+reasons := sort(deny_reason) if {
+	input.approval
+} else := sort(refusals) if {
+	count(refusals) > 0
+} else := [] if {
+	answer == "allow"
+} else := sort(deny_reason)
+
+decision := d if {
+	answer == "allow"
+	not input.approval
+	d := {
+		"allow": true,
+		"answer": "allow",
+		"deny_reasons": [],
+		"grant": {
+			"layer": "remembered",
+			"id": chosen.id,
+			"scope": chosen.scope,
+			"granted_by": chosen.granted_by,
+			"granted_at": object.get(chosen, "granted_at", ""),
+			"expires_at": chosen.expires_at,
+		},
+	}
+} else := d if {
+	answer == "ask"
+	d := {
+		"allow": false,
+		"answer": "ask",
+		"deny_reasons": reasons,
+		"offer": offer,
+		"cluster": object.get(object.get(input, "params", {}), "env", ""),
+		"max_ttl_hours": max_ttl_hours,
+	}
+} else := {
 	"allow": allow,
-	"deny_reasons": sort(deny_reason),
+	"answer": answer,
+	"deny_reasons": reasons,
 }

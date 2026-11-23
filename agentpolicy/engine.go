@@ -94,6 +94,23 @@ func revisionOf(modules map[string]string) string {
 type Decision struct {
 	Allow       bool
 	DenyReasons []string
+	// Answer is the decision of a policy that can be asked before any person:
+	// allow, ask or refuse. Empty when the policy answers allow or deny only.
+	Answer string
+	// Grant names what let a call run without a question, when the policy says
+	// so: for a remembered approval its row, its reach, who gave it and its life.
+	GrantLayer     string
+	GrantID        string
+	GrantScope     string
+	GrantedBy      string
+	GrantedAt      string
+	GrantExpiresAt string
+	// With the answer ask: the choices a person may be offered for this call,
+	// narrowest first; the cluster or environment a wider choice would hold for;
+	// and the longest life, in hours, of an approval that is remembered.
+	Offer       []string
+	Cluster     string
+	MaxTTLHours int
 	// DecisionID identifies this evaluation in logs and records.
 	DecisionID string
 	// Revision names what answered: "policy:<source hash> data:<document hash>".
@@ -331,6 +348,31 @@ func (e *Engine) Decide(ctx context.Context, input map[string]any) (*Decision, e
 	}
 	d := &Decision{DecisionID: uuid.NewString(), Revision: rev}
 	d.Allow, _ = doc["allow"].(bool)
+	d.Answer, _ = doc["answer"].(string)
+	if grant, ok := doc["grant"].(map[string]any); ok {
+		d.GrantLayer, _ = grant["layer"].(string)
+		d.GrantID, _ = grant["id"].(string)
+		d.GrantScope, _ = grant["scope"].(string)
+		d.GrantedBy, _ = grant["granted_by"].(string)
+		d.GrantedAt, _ = grant["granted_at"].(string)
+		d.GrantExpiresAt, _ = grant["expires_at"].(string)
+	}
+	if offer, ok := doc["offer"].([]any); ok {
+		for _, o := range offer {
+			if s, ok := o.(string); ok {
+				d.Offer = append(d.Offer, s)
+			}
+		}
+	}
+	d.Cluster, _ = doc["cluster"].(string)
+	switch hours := doc["max_ttl_hours"].(type) {
+	case json.Number:
+		if n, err := hours.Int64(); err == nil {
+			d.MaxTTLHours = int(n)
+		}
+	case float64:
+		d.MaxTTLHours = int(hours)
+	}
 	if reasons, ok := doc["deny_reasons"].([]any); ok {
 		for _, r := range reasons {
 			if s, ok := r.(string); ok {

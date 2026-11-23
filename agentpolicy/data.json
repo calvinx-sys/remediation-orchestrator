@@ -1,5 +1,5 @@
 {
-    "_comment": "Example data document for the embedded policy engine (policy_data_file in [modules.agent]): the whole object is OPA's data root, so the maestro.cdc policy reads it as data.cdc. One test rig and one example environment, the two tenants, the DDL allowlist. A deployment provides its own document (tenants, environments, approver groups, the allowlist) at the configured path; the real names never live in this tree. The rule tests in cdc/cdc_test.rego carry their own fixture; the four example_data tests there and the Go test TestEngineWithExampleDocument (engine_test.go) load this file and run the approved test-rig call through it; a local stack can point policy_data_file at it as it is.",
+    "_comment": "Example data document for the embedded policy engine (policy_data_file in [modules.agent]): the whole object is OPA's data root, so the maestro.cdc policy reads it as data.cdc. One test rig and one example environment, the two tenants, the DDL allowlist. A deployment provides its own document (tenants, environments, approver groups, the allowlist) at the configured path; the real names never live in this tree. The rule tests in cdc/cdc_test.rego carry their own fixture; the four example_data tests there and the Go test TestEngineWithExampleDocument (engine_test.go) load this file and run the approved test-rig call through it; a local stack can point policy_data_file at it as it is. The two keys of the remembered approvals are here as well: envs.<env>.remember_approvals turns them on for an environment (the test rig has it, the example environment does not, and a missing key is off), and tools.<tool>.remember names the widest choice a person may be offered for a tool (once, run, workflow or cluster), with max_ttl_hours as the life of such an approval. A tool without an entry is asked about every time.",
     "cdc": {
         "tenants": {
             "cdc-ops": {
@@ -44,6 +44,7 @@
                 "kind": "test-rig",
                 "repair_armed": true,
                 "allow_all": true,
+                "remember_approvals": true,
                 "approvers": ["anonymous", "operator"],
                 "source": "the test rig's compose PostgreSQL (the agent build's own source); catalog and schema as configured in the lakehouse module",
                 "budget_bytes_unverified": true
@@ -63,6 +64,12 @@
                 },
                 "budget_bytes_unverified": true
             }
+        },
+        "tools": {
+            "ensure_raw_table": { "remember": "cluster", "max_ttl_hours": 24 },
+            "start_repair": { "remember": "cluster", "max_ttl_hours": 24 },
+            "resume_pipeline": { "remember": "workflow", "max_ttl_hours": 24 },
+            "mark": { "remember": "cluster", "max_ttl_hours": 1 }
         },
         "ddl_allowlist": ["create_table_if_not_exists", "add_columns"]
     }
