@@ -17,6 +17,7 @@ go_library(
         "agent_workflow.go",
         "approval.go",
         "config.go",
+        "grants.go",
         "index_store.go",
         "init.go",
         "notify.go",
@@ -30,6 +31,7 @@ go_library(
     embedsrcs = [
         "templates/agent_list.html",
         "templates/agent_detail.html",
+        "templates/agent_grants.html",
         "templates/agents_dashboard.html",
     ],
     importpath = "github.com/dsx-ai-factory/remediation-orchestrator/modules/agent",
@@ -92,6 +94,7 @@ go_test(
         "config_test.go",
         "execution_timeout_test.go",
         "generation_limits_test.go",
+        "grants_test.go",
         "index_store_test.go",
         "init_test.go",
         "notify_test.go",
@@ -165,6 +168,7 @@ filegroup(
     name = "templates",
     srcs = [
         "templates/agent_detail.html",
+        "templates/agent_grants.html",
         "templates/agent_list.html",
         "templates/agents_dashboard.html",
     ],

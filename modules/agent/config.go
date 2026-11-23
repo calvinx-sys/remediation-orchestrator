@@ -45,6 +45,18 @@ type ModuleConfig struct {
 	// PolicyTimeout bounds one policy call; the default is five seconds.
 	PolicyTimeout time.Duration `toml:"policy_timeout"`
 
+	// PolicyQuery names the decision document the engine evaluates, for example
+	// "data.maestro.ops.decision" for the host operations rules. Empty means the
+	// rules for the lakehouse pipeline tools, "data.maestro.cdc.decision".
+	PolicyQuery string `toml:"policy_query"`
+
+	// PolicyFirst asks the policy about a marked tool call before any person is
+	// asked. A policy that answers allow lets the call run without a question, a
+	// refusal ends it without one, and every other answer goes on to the approval
+	// wait as before. It needs a policy whose decision carries an answer; with
+	// the switch off, or with rules that give no answer, the order is unchanged.
+	PolicyFirst bool `toml:"policy_first"`
+
 	// ApprovalNotify is a Slack channel or user id that receives a message when
 	// a tool call starts waiting for approval, when that wait ends, when the
 	// policy engine refuses the call, and when the run ends. It needs the slack
@@ -128,12 +140,14 @@ type approvalPolicySettings struct {
 	PolicyRulesDir  string        `json:"policy_rules_dir,omitempty"`
 	PolicyTimeout   time.Duration `json:"policy_timeout"`
 	ApprovalNotify  string        `json:"approval_notify"`
+	PolicyQuery     string        `json:"policy_query,omitempty"`
+	PolicyFirst     bool          `json:"policy_first,omitempty"`
 }
 
 func (c *ModuleConfig) GetApprovalPolicySettings(ctx workflow.Context) (approvalPolicySettings, error) {
 	var settings approvalPolicySettings
 	encoded := workflow.SideEffect(ctx, func(ctx workflow.Context) any {
-		return approvalPolicySettings{ApprovalTimeout: c.ApprovalTimeout, PolicyDataFile: c.PolicyDataFile, PolicyRulesDir: c.PolicyRulesDir, PolicyTimeout: c.PolicyTimeout, ApprovalNotify: c.ApprovalNotify}
+		return approvalPolicySettings{ApprovalTimeout: c.ApprovalTimeout, PolicyDataFile: c.PolicyDataFile, PolicyRulesDir: c.PolicyRulesDir, PolicyTimeout: c.PolicyTimeout, ApprovalNotify: c.ApprovalNotify, PolicyQuery: c.PolicyQuery, PolicyFirst: c.PolicyFirst}
 	})
 	if err := encoded.Get(&settings); err != nil {
 		return settings, fmt.Errorf("failed to get approval and policy settings from SideEffect: %w", err)

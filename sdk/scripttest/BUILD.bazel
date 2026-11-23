@@ -50,6 +50,7 @@ go_library(
     name = "scripttest",
     srcs = [
         "activityhook.go",
+        "agentapproval.go",
         "backtrace.go",
         "discovery.go",
         "environment.go",

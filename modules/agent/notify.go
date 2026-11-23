@@ -56,6 +56,9 @@ const (
 	notifyApprovalResolved  = "approval_resolved"
 	notifyPolicyRefused     = "policy_refused"
 	notifyRunEnded          = "run_ended"
+	// notifyRanOnGrant reports a marked call that ran on a remembered approval,
+	// with nobody asked.
+	notifyRanOnGrant = "ran_on_remembered_approval"
 )
 
 // notifyEvent carries the facts a notification is rendered from. It is built in
@@ -83,6 +86,14 @@ type notifyEvent struct {
 	Reason   string `json:"reason,omitempty"`
 
 	PolicyReasons []string `json:"policy_reasons,omitempty"`
+
+	// Offer lists the choices an approval request may be answered with; Remember
+	// is the one a person picked; GrantID and GrantScope name the remembered
+	// approval a call ran on (Approver is then who gave it).
+	Offer      []string `json:"offer,omitempty"`
+	Remember   string   `json:"remember,omitempty"`
+	GrantID    string   `json:"grant_id,omitempty"`
+	GrantScope string   `json:"grant_scope,omitempty"`
 
 	Choice      string `json:"choice,omitempty"`
 	Description string `json:"description,omitempty"`
@@ -385,6 +396,9 @@ func renderNotification(ev notifyEvent, maestroHostname string) string {
 			fmt.Fprintf(&b, "  ·  started by %s", slackEscape(truncate(ev.StartedBy, 80)))
 		}
 		b.WriteString("\n")
+		if len(ev.Offer) > 1 {
+			fmt.Fprintf(&b, "It can be approved for this call, or remembered for: %s\n", slackEscape(strings.Join(ev.Offer[1:], ", ")))
+		}
 		fmt.Fprintf(&b, "Approve or deny: %s", link)
 		return b.String()
 	case notifyApprovalResolved:
@@ -394,7 +408,11 @@ func renderNotification(ev notifyEvent, maestroHostname string) string {
 		}
 		switch ev.Result {
 		case approvalResultApproved:
-			return fmt.Sprintf(":white_check_mark: `%s` approved by %s (code hash `%s`); the policy check runs next.", tool, who, slackEscape(ev.CodeHash))
+			reach := ""
+			if remembers(ev.Remember) {
+				reach = " and remembered for the " + slackEscape(ev.Remember)
+			}
+			return fmt.Sprintf(":white_check_mark: `%s` approved by %s%s (code hash `%s`); the policy check runs next.", tool, who, reach, slackEscape(ev.CodeHash))
 		case approvalResultDenied:
 			return fmt.Sprintf(":no_entry: `%s` denied by %s; the call did not run.", tool, who)
 		case approvalResultExpired:
@@ -402,6 +420,8 @@ func renderNotification(ev notifyEvent, maestroHostname string) string {
 		default:
 			return fmt.Sprintf("`%s` approval ended: %s %s", tool, slackEscape(ev.Result), slackEscape(truncate(ev.Reason, 200)))
 		}
+	case notifyRanOnGrant:
+		return fmt.Sprintf(":repeat: `%s` ran on remembered approval %s (%s) given by %s; nobody was asked. %s", tool, slackEscape(ev.GrantID), slackEscape(ev.GrantScope), slackEscape(truncate(ev.Approver, 80)), link)
 	case notifyPolicyRefused:
 		return fmt.Sprintf(":no_entry_sign: policy refused `%s`: %s", tool, slackEscape(truncate(strings.Join(ev.PolicyReasons, "; "), 300)))
 	case notifyRunEnded:

@@ -208,6 +208,8 @@ func TestModuleRegisterAuthorizedRoutes(t *testing.T) {
 		{name: "choice over time stats", method: http.MethodGet, path: "/dashboards/agents/choice_over_time_stats", wantScope: rbac.ScopeWorkflowView},
 		{name: "agent detail", method: http.MethodGet, path: "/system/agents/workflow-id", wantScope: rbac.ScopeWorkflowView},
 		{name: "approve agent", method: http.MethodPost, path: "/system/agents/workflow-id/approve", wantScope: rbac.ScopeWorkflowAdmin},
+		{name: "remembered approvals", method: http.MethodGet, path: "/system/agent-approvals", wantScope: rbac.ScopeWorkflowView},
+		{name: "revoke a remembered approval", method: http.MethodPost, path: "/system/agent-approvals/7/revoke", wantScope: rbac.ScopeWorkflowAdmin},
 	}
 
 	for _, test := range tests {

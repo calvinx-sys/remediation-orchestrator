@@ -13,6 +13,8 @@ import (
 	"html/template"
 	"net/http"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -478,6 +480,44 @@ type ToolRecordForUI struct {
 	PolicyDecisionID string
 	Error            string
 	Executed         bool
+	// ApprovalChoice is how far the person's approval of this call reaches, in
+	// words; GrantID is the remembered approval the call ran on instead.
+	ApprovalChoice string
+	GrantID        string
+}
+
+// ChoiceForUI is one choice of a pending approval, with its meaning in words.
+type ChoiceForUI struct {
+	Value string
+	Label string
+}
+
+// approvalChoiceLabel says in words how far a choice reaches.
+func approvalChoiceLabel(choice, cluster, workflow string) string {
+	switch choice {
+	case approvalChoiceRun:
+		return "the rest of this workflow run"
+	case approvalChoiceWorkflow:
+		return "the workflow " + workflow + " on " + cluster
+	case approvalChoiceCluster:
+		return "every workflow on " + cluster
+	default:
+		return "this call only"
+	}
+}
+
+// approvalChoicesForUI lists what a pending question may be answered with. A
+// question that offers only the one call gets no list, and the page shows the
+// two buttons as before.
+func approvalChoicesForUI(pending *ApprovalRequest) []ChoiceForUI {
+	if pending == nil || len(pending.Offer) < 2 {
+		return nil
+	}
+	out := make([]ChoiceForUI, 0, len(pending.Offer))
+	for _, choice := range pending.Offer {
+		out = append(out, ChoiceForUI{Value: choice, Label: approvalChoiceLabel(choice, pending.Cluster, pending.Workflow)})
+	}
+	return out
 }
 
 func toolRecordsForUI(calls []AgentToolCallRow) []ToolRecordForUI {
@@ -503,6 +543,13 @@ func toolRecordsForUI(calls []AgentToolCallRow) []ToolRecordForUI {
 		}
 		if c.ApprovedAt != nil {
 			rec.ApprovedAt = c.ApprovedAt.UTC().Format("2006-01-02 15:04:05 UTC")
+		}
+		// A wider choice was kept only when the policy then allowed the call.
+		if c.ApprovalChoice != nil && remembers(*c.ApprovalChoice) && c.PolicyDecision != nil && *c.PolicyDecision == policyDecisionAllow {
+			rec.ApprovalChoice = *c.ApprovalChoice
+		}
+		if c.ApprovalGrantID != nil {
+			rec.GrantID = strconv.FormatInt(*c.ApprovalGrantID, 10)
 		}
 		out = append(out, rec)
 	}
@@ -672,6 +719,7 @@ func (mod *Module) getAgentDetailHandler(w http.ResponseWriter, r *http.Request)
 		"Info":                info,
 		"ToolRecords":         toolRecords,
 		"PendingApproval":     pending,
+		"ApprovalChoices":     approvalChoicesForUI(pending),
 		"ApprovalUnavailable": approvalUnavailable,
 		"Messages":            messagesForUI,
 		"Tools":               tools,
@@ -817,13 +865,23 @@ func (mod *Module) sendApprovalHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		signalName = approveCallSignalName
+		// A wider choice than the one call counts only when this question
+		// offered it: the policy decides what may be remembered.
+		choice := r.FormValue("choice")
+		if choice == "" {
+			choice = approvalChoiceOnce
+		}
+		if choice != approvalChoiceOnce && (decision != "approve" || !slices.Contains(state.Pending.Offer, choice)) {
+			http.Error(w, "This choice was not offered for the call", http.StatusConflict)
+			return
+		}
 		// The call ID binds the decision; who sent it and when go along for the
 		// run's record.
 		approver := auth.UserIDFromContext(r.Context())
 		if approver == "" {
 			approver = "anonymous"
 		}
-		payload = ApprovalDecision{CallID: callID, Decision: decision, Approver: approver, ApprovedAt: time.Now().UTC()}
+		payload = ApprovalDecision{CallID: callID, Decision: decision, Approver: approver, ApprovedAt: time.Now().UTC(), Choice: choice}
 	}
 	err = temporalutil.ClientFromContext(r.Context()).SignalWorkflow(r.Context(), run.WorkflowID, run.RunID, signalName, payload)
 	if err != nil {

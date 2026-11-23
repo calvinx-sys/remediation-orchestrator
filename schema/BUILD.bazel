@@ -294,6 +294,7 @@ go_library(
         "270_agent_approval_policy_records.sql",
         "271_agent_decision_records.sql",
         "272_agent_run_outcomes.sql",
+        "273_agent_approval_grants.sql",
     ],
     importpath = "github.com/dsx-ai-factory/remediation-orchestrator/schema",
     visibility = ["//visibility:public"],
@@ -310,6 +311,7 @@ go_test(
     size = "enormous",
     srcs = [
         "active_script_view_migration_test.go",
+        "agent_approval_grants_migration_test.go",
         "agent_dashboard_migration_test.go",
         "agent_migration_test.go",
         "agent_run_outcomes_migration_test.go",

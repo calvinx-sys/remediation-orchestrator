@@ -89,6 +89,10 @@ type AgentToolCallRow struct {
 	PolicyReasons    []string   `db:"policy_reasons"`
 	PolicyDecisionID *string    `db:"policy_decision_id"`
 	PolicyBundleRev  *string    `db:"policy_bundle_rev"`
+	// The choice the person made on this call, and the remembered approval the
+	// call ran on instead of a question.
+	ApprovalChoice  *string `db:"approval_choice"`
+	ApprovalGrantID *int64  `db:"approval_grant_id"`
 }
 
 // ToolCallRecord is one tool invocation to persist, with its approval and
@@ -112,6 +116,8 @@ type ToolCallRecord struct {
 	PolicyReasons    []string
 	PolicyDecisionID *string
 	PolicyBundleRev  *string
+	ApprovalChoice   *string
+	ApprovalGrantID  *int64
 }
 
 type IterationSummary struct {
@@ -434,12 +440,14 @@ func (s *AgentIndexStore) InsertToolCall(ctx context.Context, rec ToolCallRecord
 	query := `
 INSERT INTO agent_tool_calls (agent_run_id, sequence_id, iteration, tool_name, tool_input, tool_output, error, duration_ms,
     approval_result, approved_by, approved_at, approval_code_hash,
-    policy_decision, policy_reasons, policy_decision_id, policy_bundle_rev, created_at)
+    policy_decision, policy_reasons, policy_decision_id, policy_bundle_rev,
+    approval_choice, approval_grant_id, created_at)
 VALUES (
     (SELECT id FROM agent_runs WHERE tenant_uuid = @tenant_uuid AND workflow_id = @workflow_id AND run_id = @run_id),
     @sequence_id, @iteration, @tool_name, @tool_input, @tool_output, @error, @duration_ms,
     @approval_result, @approved_by, @approved_at, @approval_code_hash,
-    @policy_decision, @policy_reasons, @policy_decision_id, @policy_bundle_rev, NOW()
+    @policy_decision, @policy_reasons, @policy_decision_id, @policy_bundle_rev,
+    @approval_choice, @approval_grant_id, NOW()
 ) ON CONFLICT (agent_run_id, sequence_id) DO NOTHING`
 
 	var policyReasons any
@@ -470,6 +478,8 @@ VALUES (
 		"policy_reasons":     policyReasons,
 		"policy_decision_id": rec.PolicyDecisionID,
 		"policy_bundle_rev":  rec.PolicyBundleRev,
+		"approval_choice":    rec.ApprovalChoice,
+		"approval_grant_id":  rec.ApprovalGrantID,
 	}
 
 	_, err := s.pool.Exec(ctx, query, args)
@@ -807,7 +817,8 @@ func (s *AgentIndexStore) GetToolCalls(ctx context.Context, agentRunID int64) ([
 SELECT tc.id, tc.agent_run_id, tc.sequence_id, tc.iteration, tc.tool_name,
        tc.tool_input, tc.tool_output, tc.error, tc.duration_ms, tc.created_at,
        tc.approval_result, tc.approved_by, tc.approved_at, tc.approval_code_hash,
-       tc.policy_decision, tc.policy_reasons, tc.policy_decision_id, tc.policy_bundle_rev
+       tc.policy_decision, tc.policy_reasons, tc.policy_decision_id, tc.policy_bundle_rev,
+       tc.approval_choice, tc.approval_grant_id
 FROM agent_tool_calls tc
 JOIN agent_runs r ON r.id = tc.agent_run_id
 WHERE tc.agent_run_id = @agent_run_id

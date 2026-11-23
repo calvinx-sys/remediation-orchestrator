@@ -30,6 +30,14 @@ type ApprovalRequest struct {
 	ToolName  string `json:"tool_name"`
 	Code      string `json:"code"`
 	Iteration int    `json:"iteration"`
+	// Offer lists the choices this question may be answered with, narrowest
+	// first (grants.go); empty means the one call only, as before. Cluster and
+	// Workflow say what a wider choice would hold for, and MaxTTLHours how long
+	// a remembered approval lives.
+	Offer       []string `json:"offer,omitempty"`
+	Cluster     string   `json:"cluster,omitempty"`
+	Workflow    string   `json:"workflow,omitempty"`
+	MaxTTLHours int      `json:"max_ttl_hours,omitempty"`
 }
 
 // ApprovalDecision authorizes or rejects only the proposal identified by CallID.
@@ -41,6 +49,9 @@ type ApprovalDecision struct {
 	Decision   string    `json:"decision"`
 	Approver   string    `json:"approver,omitempty"`
 	ApprovedAt time.Time `json:"approved_at,omitzero"`
+	// Choice is how far an approval reaches: the one call when empty or "once",
+	// or one of the remembered choices the question offered.
+	Choice string `json:"choice,omitempty"`
 }
 
 func callNeedsApproval(calledTool string, requireApproval bool, tools map[string]*RegisteredTool) bool {

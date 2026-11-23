@@ -128,6 +128,10 @@ type AgentWorkflowArgs struct {
 	// StartedBy is the identity that started the parent workflow (its CreatedBy
 	// search attribute), carried into the policy input for tool calls.
 	StartedBy string `json:"started_by,omitempty"`
+	// Workflow is the name of the workflow that called the agent (its
+	// ScriptWorkflowName search attribute): what an approval "for the workflow"
+	// holds for. Empty when the caller carries none; the agent's label stands in.
+	Workflow string `json:"workflow,omitempty"`
 }
 
 type AgentWorkflowResults struct {
@@ -184,6 +188,9 @@ type Module struct {
 	hydratePage            temporalutil.ExecuteActivityFunc[hydratePageArgs, hydratePageResult]
 	reconcileStale         temporalutil.ExecuteActivityFunc[reconcileStaleArgs, reconcileStaleResult]
 	evaluatePolicy         temporalutil.ExecuteActivityFunc[policyEvalArgs, policyEvalResult]
+	loadApprovalGrants     temporalutil.ExecuteActivityFunc[loadGrantsArgs, loadGrantsResult]
+	saveApprovalGrant      temporalutil.ExecuteActivityFunc[saveGrantArgs, saveGrantResult]
+	useApprovalGrant       temporalutil.ExecuteActivityFunc[useGrantArgs, useGrantResult]
 	notifyApproval         temporalutil.ExecuteActivityFunc[notifyArgs, notifyResult]
 	policyMu               sync.Mutex
 	policyEngines          map[string]*agentpolicy.Engine
@@ -318,6 +325,10 @@ type indexToolCallArgs struct {
 	PolicyReasons    []string   `json:"policy_reasons,omitempty"`
 	PolicyDecisionID *string    `json:"policy_decision_id,omitempty"`
 	PolicyBundleRev  *string    `json:"policy_bundle_rev,omitempty"`
+	// ApprovalChoice is how far the person's approval of this call reaches;
+	// ApprovalGrantID is the remembered approval the call ran on instead.
+	ApprovalChoice  *string `json:"approval_choice,omitempty"`
+	ApprovalGrantID *int64  `json:"approval_grant_id,omitempty"`
 }
 
 type indexStateUpdateArgs struct {
@@ -416,6 +427,11 @@ func NewModule(
 	})
 	policyTimeout := temporalutil.Timeout{StartToClose: 20 * time.Second, ScheduleToClose: 60 * time.Second}
 	m.evaluatePolicy = temporalutil.RegisterActivity(w, ModuleName, "evaluate_policy", m.evaluatePolicyActivity, policyTimeout, policyRetryPolicy)
+	// The remembered approvals (grants.go). A read or a count that fails asks a
+	// person; a write that fails leaves the approval for the one call.
+	m.loadApprovalGrants = temporalutil.RegisterActivity(w, ModuleName, "load_approval_grants", m.loadApprovalGrantsActivity, policyTimeout, policyRetryPolicy)
+	m.saveApprovalGrant = temporalutil.RegisterActivity(w, ModuleName, "save_approval_grant", m.saveApprovalGrantActivity, policyTimeout, policyRetryPolicy)
+	m.useApprovalGrant = temporalutil.RegisterActivity(w, ModuleName, "use_approval_grant", m.useApprovalGrantActivity, policyTimeout, policyRetryPolicy)
 	// A notification is a courtesy: one attempt, short timeouts, no retry (a
 	// Slack post is not idempotent and a retry after an ambiguous completion
 	// would open a second approval thread). The workflow never waits on it
@@ -473,6 +489,8 @@ func (mod *Module) RegisterAuthorizedRoutes(mux *authz.AuthorizedMux) {
 	mux.HandleFunc("GET /system/agents/{workflowID}", rbac.ScopeWorkflowView, mod.getAgentDetailHandler)
 	mux.HandleFunc("GET /system/agents/{workflowID}/decision_record", rbac.ScopeWorkflowView, mod.getDecisionRecordHandler)
 	mux.HandleFunc("POST /system/agents/{workflowID}/approve", rbac.ScopeWorkflowAdmin, mod.sendApprovalHandler)
+	mux.HandleFunc("GET /system/agent-approvals", rbac.ScopeWorkflowView, mod.getGrantsHandler)
+	mux.HandleFunc("POST /system/agent-approvals/{id}/revoke", rbac.ScopeWorkflowAdmin, mod.revokeGrantHandler)
 }
 
 // MaterializedViewManagerConfigs returns the materialized view configurations for this module.
@@ -585,6 +603,7 @@ func (mod *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.Star
 						ReflectGaps:         reflectGaps,
 						ReflectHandoff:      reflectHandoff,
 						StartedBy:           startedByFromSearchAttributes(ctx),
+						Workflow:            workflowNameFromSearchAttributes(ctx),
 					},
 				)
 
@@ -768,6 +787,7 @@ func (mod *Module) indexToolCallActivity(ctx context.Context, args indexToolCall
 		ToolName: args.ToolName, ToolInput: args.ToolInput, ToolOutput: args.ToolOutput, Error: args.Error, DurationMs: args.DurationMs,
 		ApprovalResult: args.ApprovalResult, ApprovedBy: args.ApprovedBy, ApprovedAt: args.ApprovedAt, ApprovalCodeHash: args.ApprovalCodeHash,
 		PolicyDecision: args.PolicyDecision, PolicyReasons: args.PolicyReasons, PolicyDecisionID: args.PolicyDecisionID, PolicyBundleRev: args.PolicyBundleRev,
+		ApprovalChoice: args.ApprovalChoice, ApprovalGrantID: args.ApprovalGrantID,
 	}
 	if err := mod.indexStore.InsertToolCall(ctx, rec); err != nil {
 		return nil, fmt.Errorf("failed to insert tool call: %w", err)
@@ -811,6 +831,16 @@ func (mod *Module) indexReflectionsActivity(ctx context.Context, args indexRefle
 		}
 	}
 	return &struct{}{}, nil
+}
+
+// workflowNameFromSearchAttributes reads the ScriptWorkflowName search
+// attribute of the workflow that is calling the agent, when it carries one.
+func workflowNameFromSearchAttributes(ctx workflow.Context) string {
+	defer func() { _ = recover() }()
+	if v, ok := workflow.GetTypedSearchAttributes(ctx).GetKeyword(temporal.NewSearchAttributeKeyKeyword(core.SearchAttributeScriptWorkflowName)); ok {
+		return v
+	}
+	return ""
 }
 
 // startedByFromSearchAttributes reads the CreatedBy search attribute of the

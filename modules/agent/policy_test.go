@@ -38,14 +38,14 @@ func TestEvaluatePolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	mod := &Module{}
-	engine, err := mod.policyEngineFor(file, "")
+	engine, err := mod.policyEngineFor(file, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if again, _ := mod.policyEngineFor(file, ""); again != engine {
+	if again, _ := mod.policyEngineFor(file, "", ""); again != engine {
 		t.Fatal("the engine for a data file is created once")
 	}
-	if _, err = mod.policyEngineFor("", ""); err == nil {
+	if _, err = mod.policyEngineFor("", "", ""); err == nil {
 		t.Fatal("an empty data file must be an error")
 	}
 
@@ -113,7 +113,7 @@ func TestEvaluatePolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	overridden, err := mod.policyEngineFor(file, rules)
+	overridden, err := mod.policyEngineFor(file, rules, "")
 	if err != nil || overridden == engine {
 		t.Fatalf("an engine per (data file, rules directory): %v", err)
 	}

@@ -235,7 +235,36 @@
                     </div>
                 </nve-alert>
             </nve-alert-group>
-            {{end}} {{if and (hasPermission `workflow:admin`) .ApprovalUnavailable}}
+            {{if .ApprovalChoices}}
+            <!-- How far an approval reaches, when the policy offered more than the one call -->
+            <nve-card id="agent-approval-choices">
+                <nve-card-content>
+                    <div
+                        nve-layout="column gap:xs"
+                        nve-text="body sm"
+                    >
+                        <label
+                            for="agent-approval-choice"
+                            nve-text="body semibold"
+                            >An approval holds for</label
+                        >
+                        <select
+                            id="agent-approval-choice"
+                            style="width: 100%; padding: 6px 8px; border: 1px solid #8a8a8a; border-radius: 4px; background: white; color: black"
+                        >
+                            {{range .ApprovalChoices}}
+                            <option value="{{.Value}}">{{.Label}}</option>
+                            {{end}}
+                        </select>
+                        <span nve-text="body sm muted"
+                            >A wider choice is remembered for {{if eq .PendingApproval.MaxTTLHours 1}}1 hour{{else if
+                            .PendingApproval.MaxTTLHours}}{{.PendingApproval.MaxTTLHours}} hours{{else}}24 hours{{end}}: a later call it covers runs without a
+                            question. It can be revoked under <a href="/system/agent-approvals">remembered approvals</a>.</span
+                        >
+                    </div>
+                </nve-card-content>
+            </nve-card>
+            {{end}} {{end}} {{if and (hasPermission `workflow:admin`) .ApprovalUnavailable}}
             <p nve-text="body muted">Approval is temporarily unavailable. Conversation history is still available.</p>
             {{end}}
 
@@ -318,8 +347,11 @@
                                     >policy: {{.PolicyDecision}}</nve-badge
                                 >{{end}} {{if not .Executed}}<nve-badge color="gray-slate">not executed</nve-badge>{{end}}
                             </div>
-                            {{if .ApprovedBy}}<div nve-text="body sm"
-                                >approved by <strong>{{.ApprovedBy}}</strong>{{if .ApprovedAt}} at {{.ApprovedAt}}{{end}}</div
+                            {{if .GrantID}}<div nve-text="body sm"
+                                >ran on <a href="/system/agent-approvals">remembered approval {{.GrantID}}</a>; nobody was asked for this call</div
+                            >{{end}} {{if .ApprovedBy}}<div nve-text="body sm"
+                                >approved by <strong>{{.ApprovedBy}}</strong>{{if .ApprovedAt}} at {{.ApprovedAt}}{{end}}{{if .ApprovalChoice}}, remembered for
+                                the <strong>{{.ApprovalChoice}}</strong>{{end}}</div
                             >{{end}} {{if .ApprovalCodeHash}}<div
                                 nve-text="body sm muted"
                                 style="font-family: monospace"
@@ -573,12 +605,17 @@
     async function sendApproval(decision) {
         try {
             const callID = document.getElementById('agent-approval-controls').dataset.approvalCallId
+            const choiceSelect = document.getElementById('agent-approval-choice')
+            const params = { decision, run_id: runID, call_id: callID }
+            if (choiceSelect && decision === 'approve') {
+                params.choice = choiceSelect.value
+            }
             const response = await window.maestro.fetch(`/system/agents/${workflowID}/approve`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/x-www-form-urlencoded',
                 },
-                body: new URLSearchParams({ decision, run_id: runID, call_id: callID }),
+                body: new URLSearchParams(params),
             })
 
             if (!response.ok) {
@@ -590,8 +627,31 @@
         }
     }
 
+    // The page refreshes itself while a run is open. Keep the reach a person picked for the pending question.
+    function approvalChoiceKey() {
+        const controls = document.getElementById('agent-approval-controls')
+        return controls ? `agent-approval-choice:${controls.dataset.approvalCallId}` : null
+    }
+    function restoreApprovalChoice() {
+        const select = document.getElementById('agent-approval-choice')
+        const key = approvalChoiceKey()
+        if (!select || !key) return
+        const picked = sessionStorage.getItem(key)
+        if (picked && Array.from(select.options).some((option) => option.value === picked)) {
+            select.value = picked
+        }
+    }
+    document.addEventListener('change', (event) => {
+        const key = approvalChoiceKey()
+        if (event.target && event.target.id === 'agent-approval-choice' && key) {
+            sessionStorage.setItem(key, event.target.value)
+        }
+    })
+    document.addEventListener('htmx:afterSettle', restoreApprovalChoice)
+
     // Initialize on page load
     document.addEventListener('DOMContentLoaded', () => {
+        restoreApprovalChoice()
         // Scroll messages to bottom
         const messagesContainer = document.getElementById('messages-container')
         if (messagesContainer) {

@@ -239,6 +239,38 @@ refuse it. With neither the switch nor `policy_data_file`, a marked tool runs li
 `approval_notify` names a Slack channel or user id and the slack module is loaded, the engine posts the request,
 its outcome and the verdict there.
 
+**Policy first, and the choices of an approval.** With `policy_first = true` and `policy_data_file` set, a
+marked call is put to the policy before anyone is asked, with the live remembered approvals for the tool in its
+input (`grants`), and the policy's `answer` decides what happens next:
+
+| Answer | What the engine does | The tool-call row |
+|---|---|---|
+| `refuse` | does not run the call, nobody is asked, and the reasons go back to the model | `approval_result = not_required`, `policy_decision = deny`, the reasons, and the refusal as the call's error |
+| `allow`, naming a remembered approval | counts one use of that approval and runs the call; nobody is asked | `approval_result = approved` with the person and the time of the remembered approval, `approval_grant_id`, `policy_decision = allow` and a reason that names the approval |
+| any other (`ask`, none) | waits for a person as described above, offering the choices the policy named (`offer`); the approved call is then put to the policy again, with the approval in its input | as described above, plus `approval_choice` |
+
+A person who is asked approves the one call, as before, or picks a wider choice when the policy offered one:
+
+| Choice | The approval then also covers |
+|---|---|
+| `once` | nothing more: the next call asks again |
+| `run` | later calls of the same tool in the same workflow run, in every agent that run starts |
+| `workflow` | later calls of the same tool by the same workflow on the same cluster or environment |
+| `cluster` | later calls of the same tool by any workflow on that cluster or environment |
+
+A wider choice is kept as a row of `agent_approval_grants`, written after the policy allowed the approved call,
+with the life the policy named (`max_ttl_hours`, 24 hours when it names none). The row is only what a person
+chose. Whether it covers a later call is the policy's decision at every use, on the input of that call: the
+compiled-in rules ask for the same tool, the same environment and the same code, a giver who is still an
+approver, a life that has not ended, and a reach the policy data still admits. The approve route refuses a
+choice the pending question did not offer. `GET /system/agent-approvals` lists the remembered approvals with
+their uses, and `POST /system/agent-approvals/{id}/revoke` ends one; the next call it covered asks a person again.
+
+`policy_query` names the decision the engine evaluates; empty means the compiled-in default,
+`data.maestro.cdc.decision`. Rules that give no `answer` send every marked call to the wait, as before. Both
+settings are read once at the start of a run, with the other approval settings, so a run keeps the order it
+started with, and with `policy_first` off nothing changes: no question is asked earlier, no row is read or written.
+
 ### Decision record
 Every run has one row in the `decision_records` view (who decided: label, model, `started_by`, approver; what it
 saw: the run's context and the ids of its messages and tool calls; what it concluded: status, final choice, verdict text,
@@ -278,6 +310,8 @@ approval_timeout = "30m"                                  # how long a call wait
 policy_data_file = "/etc/config/agent-policy/data.json"   # the policy engine's data document; empty = no policy gate
 policy_timeout = "5s"                                     # one policy evaluation; the default
 policy_rules_dir = ""                                     # a directory of .rego files that replaces the compiled-in rules
+policy_query = ""                                         # the decision to evaluate; empty = data.maestro.cdc.decision
+policy_first = false                                      # ask the policy before any person and offer the choices of an approval; see "Policy first"
 approval_notify = ""                                      # a Slack channel or user id for the request, the decision and the verdict
 ```
 

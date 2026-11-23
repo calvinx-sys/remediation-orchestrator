@@ -419,6 +419,7 @@ func (e *execution) environment(thread *starlark.Thread, _ *starlark.Builtin, ar
 		}
 		return starlark.None, env.Close()
 	})
+	members["answer_approval"] = e.answerAgentApproval(env)
 	members["sql"] = &starlarkstruct.Module{Name: "sql", Members: starlark.StringDict{
 		"query":   sqlBuiltin(env, true),
 		"execute": sqlBuiltin(env, false),

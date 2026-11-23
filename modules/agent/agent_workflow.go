@@ -6,6 +6,7 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -63,6 +64,13 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 	if info.ParentWorkflowExecution != nil {
 		parentWorkflowID = &info.ParentWorkflowExecution.ID
 		parentRunID = &info.ParentWorkflowExecution.RunID
+	}
+	// What an approval "for the rest of the run" holds for: the run of the
+	// workflow that called the agent, so it reaches every agent that run starts,
+	// or the agent's own run when nothing called it.
+	approvalRun := runScope{WorkflowID: wfID, RunID: runID}
+	if info.ParentWorkflowExecution != nil {
+		approvalRun = runScope{WorkflowID: info.ParentWorkflowExecution.ID, RunID: info.ParentWorkflowExecution.RunID}
 	}
 
 	tls := scriptrt.NewThreadLocalStorage("", "")
@@ -136,6 +144,12 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 	agentLabel := args.Label
 	if agentLabel == "" {
 		agentLabel = "default"
+	}
+	// What an approval "for the workflow" holds for: the workflow that called
+	// the agent, by its name, or the agent's own label when the caller has none.
+	approvalWorkflow := args.Workflow
+	if approvalWorkflow == "" {
+		approvalWorkflow = agentLabel
 	}
 
 	// Preload tools
@@ -325,14 +339,69 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 		approval := approvalOutcome{Result: approvalResultNotRequired}
 		var policy *policyRecord
 		var approvalErr error
-		if !validateResult.IsChooseCall {
+		// Policy first (policy_first): for a marked tool the policy is asked before any
+		// person, with the live remembered approvals for the tool in its input. A refuse
+		// ends the call and nobody is asked. An allow that names a remembered approval
+		// lets the call run on it. Every other answer goes on to the approval wait below,
+		// with the choices the policy said a person may be offered. The switch is read
+		// with the other settings through one side effect, so a run keeps the order it
+		// started with.
+		refusedFirst, ranOnGrant := false, false
+		var offer policyOffer
+		if !validateResult.IsChooseCall && approvalPolicyVersion >= approvalPolicyVersionGate && approvalSettings.PolicyFirst && approvalSettings.PolicyDataFile != "" {
+			if tool, marked := toolsMap[validateResult.Command]; marked && tool.ApprovalRequired {
+				input := policyInputBuilder{
+					Tenant: tenantName, TenantUUID: tenantUUID, AgentLabel: agentLabel,
+					WorkflowID: wfID, RunID: runID, StartedBy: args.StartedBy,
+					Tool: validateResult.Command, Code: result.StarlarkCode, CodeHash: codeHash(result.StarlarkCode),
+					ToolParams: unwrappedParams, Now: workflow.Now(ctx),
+					Workflow: approvalWorkflow, RunScope: approvalRun,
+				}
+				if parentWorkflowID != nil {
+					input.ParentID = *parentWorkflowID
+				}
+				// A read that fails leaves the input without rows, so a person is asked.
+				if live, loadErr := mod.loadApprovalGrants(ctx, loadGrantsArgs{Tool: validateResult.Command}).Get(ctx); loadErr != nil {
+					workflow.GetLogger(ctx).Warn("remembered approvals could not be read; a person is asked", "error", loadErr)
+				} else if live != nil {
+					input.Grants = live.Grants
+				}
+				first := mod.consultPolicy(ctx, approvalSettings, input)
+				switch {
+				case first.Answer == policyAnswerRefuse:
+					policy = first
+					refusedFirst = true
+				case first.Answer == policyAnswerAllow && first.GrantLayer == grantLayerRemembered:
+					// Count the use; a row that was revoked or ended since it was read is
+					// not run on, and a person is asked.
+					used, useErr := mod.useApprovalGrant(ctx, useGrantArgs{ID: first.GrantID, WorkflowID: wfID}).Get(ctx)
+					if useErr == nil && used != nil && used.Used {
+						approval = approvalOutcome{Result: approvalResultApproved, Approver: first.GrantedBy, CodeHash: input.CodeHash, GrantID: first.GrantID}
+						if at, parseErr := time.Parse(time.RFC3339, first.GrantedAt); parseErr == nil {
+							approval.ApprovedAt = at
+						}
+						policy = first
+						ranOnGrant = true
+						mod.notify(ctx, notifyState, notifyEvent{Kind: notifyRanOnGrant, AgentLabel: agentLabel, Tenant: tenantName, WorkflowID: wfID, RunID: runID, Tool: validateResult.Command, Approver: first.GrantedBy, GrantID: first.GrantID, GrantScope: first.GrantScope})
+					}
+				default:
+					offer = policyOffer{Choices: first.Offer, Cluster: first.Cluster, MaxTTLHours: first.MaxTTLHours}
+				}
+			}
+		}
+		if !validateResult.IsChooseCall && !ranOnGrant && !refusedFirst {
 			needsApproval := callNeedsApproval(validateResult.Command, requireApproval, toolsMap)
 			request := ApprovalRequest{ToolName: validateResult.Command, Code: result.StarlarkCode, Iteration: currentIteration}
+			if len(offer.Choices) > 1 {
+				// More than the one call is on offer: the question says what a wider
+				// choice would hold for.
+				request.Offer, request.Cluster, request.Workflow, request.MaxTTLHours = offer.Choices, offer.Cluster, approvalWorkflow, offer.MaxTTLHours
+			}
 			switch {
 			case approvalState.ProtocolVersion >= 1 && !needsApproval:
 			case approvalState.ProtocolVersion >= 1 && approvalPolicyVersion >= approvalPolicyVersionGate:
 				approval, approvalErr = mod.awaitRecordedApproval(ctx, approvalState, request, deadline, approvalSettings.ApprovalTimeout, &isWaitingForApproval, enableIndexing, wfID, runID, notifyState,
-					notifyEvent{AgentLabel: agentLabel, Tenant: tenantName, WorkflowID: wfID, RunID: runID, StartedBy: args.StartedBy, Tool: validateResult.Command, Code: result.StarlarkCode, ToolParams: unwrappedParams, Timeout: approvalSettings.ApprovalTimeout})
+					notifyEvent{AgentLabel: agentLabel, Tenant: tenantName, WorkflowID: wfID, RunID: runID, StartedBy: args.StartedBy, Tool: validateResult.Command, Code: result.StarlarkCode, ToolParams: unwrappedParams, Timeout: approvalSettings.ApprovalTimeout, Offer: request.Offer})
 			case approvalState.ProtocolVersion >= 1:
 				approved, err := awaitCallApproval(ctx, approvalState, request, deadline)
 				approvalErr = err
@@ -369,6 +438,25 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 				return &AgentWorkflowResults{Choice: choice, Description: approvalErr.Error(), IterationsToChoice: currentIteration, TotalErrors: totalErrors + 1, TokensInput: totalTokensInput, TokensOutput: totalTokensOutput, Model: lastModel, EffortLevel: lastEffort, AgentLabel: agentLabel}
 			}
 		}
+		if !validateResult.IsChooseCall && refusedFirst {
+			// Refused before anyone was asked: the reasons go back to the model.
+			mod.notify(ctx, notifyState, notifyEvent{Kind: notifyPolicyRefused, AgentLabel: agentLabel, Tenant: tenantName, WorkflowID: wfID, RunID: runID, Tool: validateResult.Command, PolicyReasons: policy.Reasons})
+			lastError = "policy refused: " + strings.Join(policy.Reasons, "; ")
+			totalErrors++
+			mod.recordIterationError(ctx, "policy_denied")
+			if enableIndexing {
+				toolSeqID++
+				mod.recordRefusedToolCall(ctx, wfID, runID, toolSeqID, currentIteration, validateResult.Command, result.StarlarkCode, lastError, approval, policy)
+			}
+			userMsg := fmt.Sprintf("**Policy refused this call**\n\n%s\n\nThe code was not executed and nobody was asked. Do not repeat the same call; gather more evidence, ask for help, or conclude with choose().", strings.Join(policy.Reasons, "; "))
+			messages = append(messages, llm.Message{Role: "user", Content: userMsg})
+			msgSeqID++
+			if enableIndexing {
+				mod.indexMessage(ctx, indexMessageArgs{WorkflowID: wfID, RunID: runID, SequenceID: msgSeqID, Iteration: currentIteration, Role: "user", Content: userMsg}).Get(ctx)
+				mod.updateState(ctx, wfID, runID, currentIteration, false, &lastError)
+			}
+			continue
+		}
 		if !validateResult.IsChooseCall {
 			if !approval.granted() {
 				reason := "approval denied"
@@ -398,7 +486,7 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 				continue
 			}
 
-			if approvalPolicyVersion >= 1 && approvalSettings.PolicyDataFile != "" && policyApplies(approval, validateResult.Command, toolsMap) {
+			if approvalPolicyVersion >= 1 && approvalSettings.PolicyDataFile != "" && !ranOnGrant && policyApplies(approval, validateResult.Command, toolsMap) {
 				// A marked call that did not wait carries no recorded hash; the policy still
 				// gets the hash of the code it is asked about.
 				callHash := approval.CodeHash
@@ -431,6 +519,24 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 					mod.indexMessage(ctx, indexMessageArgs{WorkflowID: wfID, RunID: runID, SequenceID: msgSeqID, Iteration: currentIteration, Role: "user", Content: userMsg}).Get(ctx)
 					mod.updateState(ctx, wfID, runID, currentIteration, false, &lastError)
 					continue
+				}
+				// The person approved for more than this call and the policy allowed
+				// the call: keep the approval. A write that fails leaves it for the
+				// one call, and the record says so.
+				if remembers(approval.Choice) {
+					life := defaultGrantTTL
+					if offer.MaxTTLHours > 0 {
+						life = time.Duration(offer.MaxTTLHours) * time.Hour
+					}
+					if _, saveErr := mod.saveApprovalGrant(ctx, saveGrantArgs{
+						Scope: approval.Choice, Tool: validateResult.Command, Cluster: offer.Cluster, Workflow: approvalWorkflow,
+						RunWorkflowID: approvalRun.WorkflowID, RunRunID: approvalRun.RunID, CodeHash: approval.CodeHash,
+						GrantedBy: approval.Approver, GrantedAt: approval.ApprovedAt, ExpiresAt: approval.ApprovedAt.Add(life),
+						OriginWorkflowID: wfID, OriginRunID: runID, OriginCallID: approval.CallID,
+					}).Get(ctx); saveErr != nil {
+						workflow.GetLogger(ctx).Warn("the approval could not be remembered; it holds for this call only", "error", saveErr)
+						approval.Choice = approvalChoiceOnce
+					}
 				}
 			}
 		}
@@ -597,19 +703,46 @@ type policyRecord struct {
 	Reasons    []string
 	DecisionID string
 	BundleRev  string
+	// Answer is the answer of a policy asked before any person. The grant
+	// fields name the remembered approval an allowed call runs on; the offer
+	// fields, what a person may choose when the answer is to ask.
+	Answer      string
+	GrantLayer  string
+	GrantID     string
+	GrantScope  string
+	GrantedBy   string
+	GrantedAt   string
+	Offer       []string
+	Cluster     string
+	MaxTTLHours int
+}
+
+// policyOffer is what the policy, asked first, said a person may choose.
+type policyOffer struct {
+	Choices     []string
+	Cluster     string
+	MaxTTLHours int
 }
 
 // consultPolicy evaluates the input with the policy engine. Any failure to obtain
 // an explicit allow is a refusal: the engine fails closed.
 func (mod *Module) consultPolicy(ctx workflow.Context, settings approvalPolicySettings, request policyInputBuilder) *policyRecord {
-	res, err := mod.evaluatePolicy(ctx, policyEvalArgs{DataFile: settings.PolicyDataFile, RulesDir: settings.PolicyRulesDir, Timeout: settings.PolicyTimeout, Request: request}).Get(ctx)
+	res, err := mod.evaluatePolicy(ctx, policyEvalArgs{DataFile: settings.PolicyDataFile, RulesDir: settings.PolicyRulesDir, Query: settings.PolicyQuery, Timeout: settings.PolicyTimeout, Request: request}).Get(ctx)
 	if err != nil {
 		workflow.GetLogger(ctx).Warn("policy evaluation failed; refusing the call", "error", err)
 		return &policyRecord{Decision: policyDecisionError, Reasons: []string{"policy unavailable: " + err.Error()}}
 	}
-	rec := &policyRecord{Decision: policyDecisionDeny, Reasons: res.DenyReasons, DecisionID: res.DecisionID, BundleRev: res.Revision}
+	rec := &policyRecord{
+		Decision: policyDecisionDeny, Reasons: res.DenyReasons, DecisionID: res.DecisionID, BundleRev: res.Revision,
+		Answer: res.Answer, GrantLayer: res.GrantLayer, GrantID: res.GrantID, GrantScope: res.GrantScope,
+		GrantedBy: res.GrantedBy, GrantedAt: res.GrantedAt, Offer: res.Offer, Cluster: res.Cluster, MaxTTLHours: res.MaxTTLHours,
+	}
 	if res.Allow {
 		rec.Decision = policyDecisionAllow
+		if res.GrantLayer == grantLayerRemembered {
+			// The record says on what the call ran.
+			rec.Reasons = append(rec.Reasons, fmt.Sprintf("ran on remembered approval %s (%s), given by %s at %s; ends %s", res.GrantID, res.GrantScope, res.GrantedBy, res.GrantedAt, res.GrantExpiresAt))
+		}
 	} else if len(rec.Reasons) == 0 {
 		rec.Reasons = []string{"policy denied without a reason"}
 	}
@@ -634,6 +767,13 @@ func applyApprovalPolicyRecords(rec *indexToolCallArgs, approval approvalOutcome
 	if approval.CodeHash != "" {
 		h := approval.CodeHash
 		rec.ApprovalCodeHash = &h
+	}
+	if approval.Choice != "" {
+		c := approval.Choice
+		rec.ApprovalChoice = &c
+	}
+	if id, err := strconv.ParseInt(approval.GrantID, 10, 64); err == nil {
+		rec.ApprovalGrantID = &id
 	}
 	if policy != nil {
 		d := policy.Decision
@@ -702,13 +842,19 @@ func (mod *Module) awaitRecordedApproval(ctx workflow.Context, state *ApprovalSt
 		if outcome.ApprovedAt.IsZero() {
 			outcome.ApprovedAt = workflow.Now(ctx)
 		}
+		outcome.CallID = vote.CallID
+		if len(request.Offer) > 0 {
+			// The question offered choices: record the one that counts, which is
+			// the one call unless the person picked a wider one that was offered.
+			outcome.Choice = offeredChoice(vote.Choice, request.Offer)
+		}
 	default:
 		outcome.Result = approvalResultDenied
 		outcome.Approver = vote.Approver
 		outcome.ApprovedAt = vote.ApprovedAt
 		outcome.Reason = "denied by approver"
 	}
-	ev.Kind, ev.Result, ev.Approver, ev.Reason = notifyApprovalResolved, outcome.Result, outcome.Approver, outcome.Reason
+	ev.Kind, ev.Result, ev.Approver, ev.Reason, ev.Remember = notifyApprovalResolved, outcome.Result, outcome.Approver, outcome.Reason, outcome.Choice
 	mod.notify(ctx, notifyState, ev)
 	return outcome, nil
 }

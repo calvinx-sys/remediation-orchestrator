@@ -23,6 +23,7 @@ func (mod *Module) RegisterUI() *tenant.ModuleUI {
 				Order: tenant.NavGroupSystemOrder,
 				Children: []tenant.NavItem{
 					{ID: "system-agents", Label: "Agents", Path: "/system/agents", Order: 20},
+					{ID: "system-agent-approvals", Label: "Remembered Approvals", Path: "/system/agent-approvals", Order: 21},
 				},
 			},
 		},
