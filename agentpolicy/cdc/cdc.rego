@@ -329,10 +329,11 @@ hard_deny contains "resume_pipeline needs a run that can continue in the facts (
 # rows for the tool as input.grants when it asks first. A row covers a call only while everything an
 # approval is checked for still holds for it: the same tool, the same environment, the same code, a giver
 # who is still on the approver list (the environment's group where rules 2 and 4 ask for it), a life that
-# has not ended. Two keys of the data decide how far a row may reach: envs.<env>.remember_approvals turns
-# remembered approvals on for an environment (a missing key is off), and tools.<tool>.remember names the
-# widest choice for a tool (a tool without an entry is asked about every time). Lowering either stops the
-# rows that no longer fit from matching; nothing is deleted.
+# has not ended. One key of the data turns remembered approvals on for an environment and fails closed:
+# envs.<env>.remember_approvals (a missing key is off, and every question offers the one call). On such an
+# environment a question offers every choice for every tool. tools.<tool>.remember narrows that for one tool
+# by naming its widest choice, down to "once"; a value that is not a choice reads as "once". Lowering either
+# key stops the rows that no longer fit from matching; nothing is deleted.
 
 scope_rank := {"once": 0, "run": 1, "workflow": 2, "cluster": 3}
 
@@ -345,7 +346,7 @@ tool_entry := object.get(object.get(data.cdc, "tools", {}), object.get(input, "t
 
 ceiling := c if {
 	remembering
-	c := object.get(tool_entry, "remember", "once")
+	c := object.get(tool_entry, "remember", "cluster")
 	c in object.keys(scope_rank)
 } else := "once"
 

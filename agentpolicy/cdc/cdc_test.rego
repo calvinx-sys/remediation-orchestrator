@@ -452,8 +452,29 @@ test_first_offers_up_to_the_tool_ceiling if {
 	d.max_ttl_hours == 24
 }
 
-test_first_offers_once_for_a_tool_without_a_ceiling if {
+test_first_offers_every_choice_for_a_tool_without_an_entry if {
 	d := cdc.decision with input as object.union(first, {"tool": "stop_pipeline", "code": "stop_pipeline()"}) with data.cdc as mem_data
+	d.answer == "ask"
+	d.offer == ["once", "run", "workflow", "cluster"]
+	d.max_ttl_hours == 24
+}
+
+test_first_offers_every_choice_without_a_tools_section if {
+	d := cdc.decision with input as first with data.cdc as object.remove(mem_data, ["tools"])
+	d.answer == "ask"
+	d.offer == ["once", "run", "workflow", "cluster"]
+}
+
+test_first_offers_once_for_a_tool_the_data_narrows_to_once if {
+	narrowed := object.union(mem_data, {"tools": {"stop_pipeline": {"remember": "once"}}})
+	d := cdc.decision with input as object.union(first, {"tool": "stop_pipeline", "code": "stop_pipeline()"}) with data.cdc as narrowed
+	d.answer == "ask"
+	d.offer == ["once"]
+}
+
+test_first_offers_once_for_a_ceiling_that_is_not_a_choice if {
+	odd := object.union(mem_data, {"tools": {"start_repair": {"remember": "forever"}}})
+	d := cdc.decision with input as with_rows([row]) with data.cdc as odd
 	d.answer == "ask"
 	d.offer == ["once"]
 }

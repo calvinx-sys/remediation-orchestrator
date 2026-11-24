@@ -109,11 +109,11 @@ started by hand through the script API.
   asked. A person who is asked may approve the one call or, when the data offers it, have the approval
   remembered for the rest of the workflow run, for the workflow on the environment, or for the environment; a
   later call that the remembered approval still covers then runs without a question, and the run page and the
-  record name the approval it ran on. The data decides how far that may go: `envs.<env>.remember_approvals`
-  turns it on for an environment and `tools.<tool>.remember` names the widest choice per tool
-  (`agentpolicy/README.md`). The example data lets `ensure_raw_table` and `start_repair` be remembered up to
-  the test rig and `resume_pipeline` up to the workflow; the slot drops, the teardown and the bootstrap have no
-  entry and are asked about every time. `tests/approval_choices_test.star` runs the choices end to end with a
+  record name the approval it ran on. `envs.<env>.remember_approvals` turns it on for an environment; every
+  marked tool then offers every choice, and `tools.<tool>.remember` narrows one tool by naming its widest
+  choice (`agentpolicy/README.md`). The example data turns it on for the test rig and narrows nothing, so the
+  slot drops, the teardown and the bootstrap offer the wider choices as well: narrow them to `once` before an
+  environment that matters turns the key on. `tests/approval_choices_test.star` runs the choices end to end with a
   scripted model (`maestroctl scripts test -repository . tests/`, from this folder).
 - **Workflow code cannot catch an error**, so a read it makes outside a tool must not raise in the states the
   program exists to report. The triage's drift summary uses `lakehouse.cdc_publication_diff(soft = True)`, which

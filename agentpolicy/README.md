@@ -97,12 +97,13 @@ in the approver list (the environment's own group where rules 2 and 4 ask for it
 and a reach that fits: `cluster` for every workflow on the environment, `workflow` for the workflow it was
 given in, `run` for the workflow run it was given in. The narrowest covering row is the one named.
 
-Two keys of the data decide how far a person's choice may reach, and both fail closed:
+One key of the data turns remembered approvals on for an environment, and it fails closed. On an environment
+that has it, a question offers every choice for every tool; two more keys narrow that for one tool:
 
 | Key | Meaning | Missing |
 |---|---|---|
 | `envs.<env>.remember_approvals` | remembered approvals are on for the environment | off: every question offers the one call, and rows are ignored |
-| `tools.<tool>.remember` | the widest choice a question about the tool may offer: `once`, `run`, `workflow` or `cluster` | `once`: the tool is asked about every time |
+| `tools.<tool>.remember` | the widest choice a question about the tool may offer: `once`, `run`, `workflow` or `cluster` | `cluster`: every choice is offered. A value that is not a choice reads as `once` |
 | `tools.<tool>.max_ttl_hours` | the life of a remembered approval for the tool | 24 |
 
 Lowering a key takes effect at the next decision: rows that no longer fit stop matching, and nothing is deleted.
