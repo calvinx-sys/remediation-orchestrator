@@ -353,7 +353,6 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 		{"domain-dismissed", "", pipeline.TouchlessPipelineEntrypointName, []string{"node-domain-dismissed"}},
 		{"domain-cleared", "", pipeline.TouchlessPipelineEntrypointName, []string{"node-domain-cleared"}},
 		{"rack", "rack-a", pipeline.TouchlessPipelineEntrypointName, []string{"node-2", "node-3"}},
-		{"rack", "rack-a", pipeline.TouchlessPipelineV3CanaryEntrypointName, []string{"node-3"}},
 		{"rack", "rack-a", pipeline.TouchlessPipelineSpecEntrypointName, []string{"node-spec"}},
 		{"dismissed", "rack-a", pipeline.TouchlessPipelineEntrypointName, []string{"node-dismissed"}},
 		{"cleared", "rack-b", pipeline.TouchlessPipelineEntrypointName, []string{"node-cleared"}},
@@ -444,10 +443,6 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 			name: "rack-b", rack: "rack-b", open: "0",
 			want:     []string{"node-cleared", "No open actions for this rack.", "1 recent"},
 			unwanted: []string{"Domain actions", "Rack actions", "Domain domain-a", "Rack rack-a", "node-domain-dismissed"},
-		},
-		{
-			name: "canary rack", rack: "rack-a", view: screenTestResultsViewTouchlessV3, open: "1",
-			want: []string{"node-3", "Touchless v3"}, unwanted: []string{"node-2", "node-dismissed", "Notification history"},
 		},
 		{
 			name: "spec rack", rack: "rack-a", view: screenTestResultsView(pipeline.PipelineTouchlessSpecTesting), open: "1",

@@ -607,3 +607,24 @@ func testRenameActivityVersion(t *testing.T, version workflow.Version, want stri
 		t.Fatalf("result = %q, want %q", result, want)
 	}
 }
+
+func TestWithActivityMaximumAttemptsKeepsTheRegisteredPolicy(t *testing.T) {
+	registered := &temporal.RetryPolicy{NonRetryableErrorTypes: []string{"user_timeout"}}
+	options := workflow.ActivityOptions{RetryPolicy: registered}
+	WithActivityMaximumAttempts(3)(&options)
+	if options.RetryPolicy.MaximumAttempts != 3 {
+		t.Fatalf("MaximumAttempts = %d, want 3", options.RetryPolicy.MaximumAttempts)
+	}
+	if got := options.RetryPolicy.NonRetryableErrorTypes; len(got) != 1 || got[0] != "user_timeout" {
+		t.Fatalf("NonRetryableErrorTypes = %v, want the registered types kept", got)
+	}
+	if registered.MaximumAttempts != 0 {
+		t.Fatal("the shared registered policy was mutated")
+	}
+
+	var bare workflow.ActivityOptions
+	WithActivityMaximumAttempts(1)(&bare)
+	if bare.RetryPolicy == nil || bare.RetryPolicy.MaximumAttempts != 1 {
+		t.Fatalf("RetryPolicy = %+v, want a fresh policy with one attempt", bare.RetryPolicy)
+	}
+}

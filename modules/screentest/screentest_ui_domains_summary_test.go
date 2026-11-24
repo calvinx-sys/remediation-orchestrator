@@ -33,7 +33,7 @@ func TestParseScreenTestResultsView(t *testing.T) {
 	}{
 		{value: "", want: screenTestResultsViewTouchless},
 		{value: "touchless", want: screenTestResultsViewTouchless},
-		{value: "touchless-v3", want: screenTestResultsViewTouchlessV3},
+		{value: "touchless-spec-testing", want: screenTestResultsView(pipeline.PipelineTouchlessSpecTesting)},
 		{value: "none", want: screenTestResultsViewManual},
 		{value: "all", wantErr: true},
 		{value: "unknown", wantErr: true},
@@ -67,13 +67,13 @@ func TestRowResultsViewRejectsInvalidPipeline(t *testing.T) {
 }
 
 func TestScreenTestResultsViewSelector(t *testing.T) {
-	req := httptest.NewRequest("GET", "/screen-test/domain/domain-a?tenant=default&pipeline=touchless-v3&show_pre_reset_runs=true&page=2&sort=snst&dir=desc&filter_node=node-a", nil)
-	selector := newScreenTestResultsViewSelector(req, screenTestResultsViewTouchlessV3)
+	req := httptest.NewRequest("GET", "/screen-test/domain/domain-a?tenant=default&pipeline=touchless-spec-testing&show_pre_reset_runs=true&page=2&sort=snst&dir=desc&filter_node=node-a", nil)
+	selector := newScreenTestResultsViewSelector(req, screenTestResultsView(pipeline.PipelineTouchlessSpecTesting))
 	if want := "/screen-test/domain/domain-a?filter_node=node-a&tenant=default"; selector.URL != want {
 		t.Errorf("selector URL = %q, want %q", selector.URL, want)
 	}
 	wantValues := map[string]screenTestResultsView{
-		"Touchless": screenTestResultsViewTouchless, "Touchless v3": screenTestResultsViewTouchlessV3,
+		"Touchless":                screenTestResultsViewTouchless,
 		"Touchless spec (testing)": screenTestResultsView(pipeline.PipelineTouchlessSpecTesting),
 		"Manual / Other":           screenTestResultsViewManual,
 	}
@@ -84,7 +84,7 @@ func TestScreenTestResultsViewSelector(t *testing.T) {
 		if choice.Value != wantValues[choice.Label] {
 			t.Errorf("%s value = %q, want %q", choice.Label, choice.Value, wantValues[choice.Label])
 		}
-		if choice.Selected != (choice.Label == "Touchless v3") {
+		if choice.Selected != (choice.Label == "Touchless spec (testing)") {
 			t.Errorf("%s selected = %v", choice.Label, choice.Selected)
 		}
 	}
@@ -102,7 +102,7 @@ func TestScreenTestResultsViewSelector(t *testing.T) {
 			for _, want := range []string{
 				`aria-label="ScreenTest results view"`,
 				`id="results-view-help"`,
-				`value="touchless-v3" selected`,
+				`value="touchless-spec-testing" selected`,
 				`hx-get="/screen-test/domain/domain-a?filter_node=node-a&amp;tenant=default"`,
 				`&lt;b&gt;Other runs&lt;/b&gt;`,
 			} {
@@ -123,12 +123,12 @@ func TestTopologyHistoryOptionsRunSelection(t *testing.T) {
 		runID string
 		tags  []string
 	}{
-		{"touchless", []string{pipeline.E2ETouchlessPipelineTag, pipeline.MainPipelineTag}},
-		{"v3", []string{pipeline.E2ETouchlessPipelineTag, pipeline.E2EV3CanaryTag}},
-		{"shared", []string{pipeline.E2ETouchlessPipelineTag, pipeline.MainPipelineTag, pipeline.E2EV3CanaryTag}},
-		{"base-only", []string{pipeline.E2ETouchlessPipelineTag}},
-		{"main-only", []string{pipeline.MainPipelineTag}},
-		{"canary-only", []string{pipeline.E2EV3CanaryTag}},
+		{"touchless", []string{pipeline.E2ETouchlessPipelineTag}},
+		// Historic production runs carry an extra "main" tag and must stay in
+		// the production view
+		{"tagged-main", []string{pipeline.E2ETouchlessPipelineTag, "main"}},
+		{"spec", []string{pipeline.E2ETouchlessSpecPipelineTag}},
+		{"shared", []string{pipeline.E2ETouchlessPipelineTag, pipeline.E2ETouchlessSpecPipelineTag}},
 		{"other", []string{"ad-hoc"}},
 		{"manual", nil},
 	} {
@@ -148,9 +148,9 @@ func TestTopologyHistoryOptionsRunSelection(t *testing.T) {
 		view     screenTestResultsView
 		wantRuns []string
 	}{
-		{screenTestResultsViewTouchless, []string{"shared", "touchless"}},
-		{screenTestResultsViewTouchlessV3, []string{"shared", "v3"}},
-		{screenTestResultsViewManual, []string{"base-only", "canary-only", "main-only", "manual", "other"}},
+		{screenTestResultsViewTouchless, []string{"shared", "tagged-main", "touchless"}},
+		{screenTestResultsView(pipeline.PipelineTouchlessSpecTesting), []string{"shared", "spec"}},
+		{screenTestResultsViewManual, []string{"manual", "other"}},
 	} {
 		for _, showPreReset := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/show_pre_reset=%t", tt.view, showPreReset), func(t *testing.T) {
@@ -291,14 +291,14 @@ func TestDomainsSummaryCellFormatters(t *testing.T) {
 		{"domain detail link preserves history view", domainDetailHref("")(map[string]any{"domain": "domain/1", showPreResetRunsParam: true}), "/screen-test/domain/domain%2F1?pipeline=touchless&show_pre_reset_runs=true"},
 		{"domain detail link preserves selected pipeline and history view", domainDetailHref("")(map[string]any{
 			"domain":                     "domain/1",
-			screenTestPipelineQueryParam: string(screenTestResultsViewTouchlessV3),
+			screenTestPipelineQueryParam: string(pipeline.PipelineTouchlessSpecTesting),
 			showPreResetRunsParam:        true,
-		}), "/screen-test/domain/domain%2F1?pipeline=touchless-v3&show_pre_reset_runs=true"},
+		}), "/screen-test/domain/domain%2F1?pipeline=touchless-spec-testing&show_pre_reset_runs=true"},
 		{"domain detail link keeps the rendered tenant", domainDetailHref("tenant-a")(map[string]any{
 			"domain":                     "domain/1",
-			screenTestPipelineQueryParam: string(screenTestResultsViewTouchlessV3),
+			screenTestPipelineQueryParam: string(pipeline.PipelineTouchlessSpecTesting),
 			showPreResetRunsParam:        true,
-		}), "/screen-test/domain/domain%2F1?pipeline=touchless-v3&show_pre_reset_runs=true&tenant=tenant-a"},
+		}), "/screen-test/domain/domain%2F1?pipeline=touchless-spec-testing&show_pre_reset_runs=true&tenant=tenant-a"},
 		{"domain detail link escapes the tenant", domainDetailHref("tenant&one")(map[string]any{"domain": "domain-a"}), "/screen-test/domain/domain-a?pipeline=touchless&tenant=tenant%26one"},
 		{"domain detail link missing", domainDetailHref("default")(map[string]any{}), ""},
 	}
@@ -321,9 +321,9 @@ func TestDomainIndicatorsSeparateUnits(t *testing.T) {
 	cell := domainIndicatorsCell{
 		Notifications:     pipelineNotificationSummary{DomainActions: 1, RackActions: 2},
 		Overrides:         []pipeline.PipelineDomainThresholdOverride{{Phase: pipeline.PhaseMRST, MinNodes: 10}},
-		NotificationsPath: "/screen-test/domain/domain-a?pipeline=touchless-v3&tab=action-notifications",
-		RackActionsPath:   "/screen-test/domain/domain-a?pipeline=touchless-v3&tab=topology-status",
-		OverridesPath:     "/screen-test/domain/domain-a?pipeline=touchless-v3&tab=threshold-overrides",
+		NotificationsPath: "/screen-test/domain/domain-a?pipeline=touchless-spec-testing&tab=action-notifications",
+		RackActionsPath:   "/screen-test/domain/domain-a?pipeline=touchless-spec-testing&tab=topology-status",
+		OverridesPath:     "/screen-test/domain/domain-a?pipeline=touchless-spec-testing&tab=threshold-overrides",
 	}
 	if count := domainIndicatorCount(cell); count != 3 {
 		t.Fatalf("sort count = %d, want 3 open actions", count)
@@ -331,9 +331,9 @@ func TestDomainIndicatorsSeparateUnits(t *testing.T) {
 	html := string(formatDomainIndicatorsCell(cell))
 	for _, want := range []string{
 		`color="yellow-amber"`, `color="blue-cobalt"`, `color="gray-slate"`, "Domain actions: 1", "Rack actions: 2", "MRST · 10",
-		`data-topology-indicator-url="/screen-test/domain/domain-a?pipeline=touchless-v3&amp;tab=action-notifications"`,
-		`data-topology-indicator-url="/screen-test/domain/domain-a?pipeline=touchless-v3&amp;tab=topology-status"`,
-		`data-topology-indicator-url="/screen-test/domain/domain-a?pipeline=touchless-v3&amp;tab=threshold-overrides"`,
+		`data-topology-indicator-url="/screen-test/domain/domain-a?pipeline=touchless-spec-testing&amp;tab=action-notifications"`,
+		`data-topology-indicator-url="/screen-test/domain/domain-a?pipeline=touchless-spec-testing&amp;tab=topology-status"`,
+		`data-topology-indicator-url="/screen-test/domain/domain-a?pipeline=touchless-spec-testing&amp;tab=threshold-overrides"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("indicators missing %q: %s", want, html)
@@ -530,18 +530,12 @@ func TestGetDomainsSummaryData(t *testing.T) {
 
 	t.Run("override indicators follow the selected pipeline", func(t *testing.T) {
 		if _, err := pipeline.CreatePipelineDomainThresholdOverride(ctx, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
-			Scope: pipeline.TouchlessPipelineV3CanaryScope(), DomainName: "dom1",
-			Phases: []pipeline.PhaseType{pipeline.PhaseFastInDomain}, MinNodes: 1, CreatedAt: now,
-		}); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := pipeline.CreatePipelineDomainThresholdOverride(ctx, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
 			Scope: pipeline.TouchlessPipelineSpecScope(), DomainName: "dom1",
 			Phases: []pipeline.PhaseType{pipeline.PhaseMRST}, MinNodes: 2, CreatedAt: now,
 		}); err != nil {
 			t.Fatal(err)
 		}
-		for _, view := range []screenTestResultsView{screenTestResultsViewTouchlessV3, screenTestResultsView(pipeline.PipelineTouchlessSpecTesting), screenTestResultsViewManual} {
+		for _, view := range []screenTestResultsView{screenTestResultsView(pipeline.PipelineTouchlessSpecTesting), screenTestResultsViewManual} {
 			data, err := module.getDomainsSummaryData(ctx, htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{"pipeline": string(view), "domain": "dom1"}})
 			if err != nil || len(data.Rows) != 1 {
 				t.Fatalf("get summary for %s: %+v, %v", view, data, err)
@@ -556,13 +550,8 @@ func TestGetDomainsSummaryData(t *testing.T) {
 					t.Error("manual view contains threshold overrides")
 				}
 			} else {
-				wantScope := pipeline.TouchlessPipelineV3CanaryScope()
-				wantPhase := pipeline.PhaseFastInDomain
-				if view == screenTestResultsView(pipeline.PipelineTouchlessSpecTesting) {
-					wantScope = pipeline.TouchlessPipelineSpecScope()
-					wantPhase = pipeline.PhaseMRST
-				}
-				if len(cell.Overrides) != 1 || cell.Overrides[0].Phase != wantPhase || cell.Overrides[0].EntrypointName != wantScope.EntrypointName {
+				wantScope := pipeline.TouchlessPipelineSpecScope()
+				if len(cell.Overrides) != 1 || cell.Overrides[0].Phase != pipeline.PhaseMRST || cell.Overrides[0].EntrypointName != wantScope.EntrypointName {
 					t.Errorf("%s overrides = %+v, want only its own override", view, cell.Overrides)
 				}
 				if !strings.Contains(cell.OverridesPath, "pipeline="+string(view)) {
@@ -907,15 +896,15 @@ func TestDomainPagesUseHierarchyMembership(t *testing.T) {
 	}
 }
 
-// domainSummaryPhaseColumns unions the touchless-live scope's phases with any
-// v3-canary-only phases, and marks the canary-only columns HiddenByDefault
-// directly on each element (not via a separate boundary index). The canary's
-// FAST_IN_DOMAIN/FAST_CROSS_DOMAIN are anchored after SNST -- where they sit
-// in the canary's own registered order -- rather than appended after every
-// touchless phase, so the columns reflect actual test sequence. Pin the exact
-// shape here so a future registry change has to touch this assertion
-// deliberately.
-func TestDomainSummaryPhaseColumnsUnionsCanaryPhases(t *testing.T) {
+// domainSummaryPhaseColumns unions the touchless-live scope's phases with the
+// spec-only phases, and marks the spec-only columns HiddenByDefault directly
+// on each element (not via a separate boundary index). Each spec-only phase is
+// anchored after its predecessor in the spec's own registered order -- so
+// FAST_IN_DOMAIN/FAST_CROSS_DOMAIN land between MRST and WLST -- rather than
+// appended after every touchless phase, so the columns reflect actual test
+// sequence. Pin the exact shape here so a future registry change has to touch
+// this assertion deliberately
+func TestDomainSummaryPhaseColumnsUnionsSpecPhases(t *testing.T) {
 	columns, err := domainSummaryPhaseColumns()
 	if err != nil {
 		t.Fatalf("domainSummaryPhaseColumns() error = %v", err)
@@ -923,10 +912,10 @@ func TestDomainSummaryPhaseColumnsUnionsCanaryPhases(t *testing.T) {
 	want := []domainSummaryPhaseColumn{
 		{Phase: pipeline.PhaseSNST, HiddenByDefault: false},
 		{Phase: pipeline.PhaseFastInRack, HiddenByDefault: true},
-		{Phase: pipeline.PhaseFastInDomain, HiddenByDefault: true},
-		{Phase: pipeline.PhaseFastCrossDomain, HiddenByDefault: true},
 		{Phase: pipeline.PhaseMNST, HiddenByDefault: false},
 		{Phase: pipeline.PhaseMRST, HiddenByDefault: false},
+		{Phase: pipeline.PhaseFastInDomain, HiddenByDefault: true},
+		{Phase: pipeline.PhaseFastCrossDomain, HiddenByDefault: true},
 		{Phase: pipeline.PhaseWLST, HiddenByDefault: false},
 	}
 	if len(columns) != len(want) {
@@ -939,14 +928,14 @@ func TestDomainSummaryPhaseColumnsUnionsCanaryPhases(t *testing.T) {
 	}
 }
 
-func TestGetDomainsSummaryDataV3ViewRendersFastPhaseEvents(t *testing.T) {
+func TestGetDomainsSummaryDataSpecViewRendersFastPhaseEvents(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 
 	now := time.Now().UTC().Truncate(time.Second)
 	insert := func(t *testing.T, hostname, testKind string, eventType history.EventType, occurredAt time.Time, orchestrationID int64) {
 		t.Helper()
-		insertTaggedTestOrchestration(t, pool, ctx, orchestrationID, occurredAt, E2ETouchlessPipelineTag, pipeline.E2EV3CanaryTag)
+		insertTaggedTestOrchestration(t, pool, ctx, orchestrationID, occurredAt, pipeline.E2ETouchlessSpecPipelineTag)
 		nodeID := "dcn-" + hostname
 		rec := &history.ScreenTestHistory{
 			OccurredAt:       occurredAt,
@@ -979,7 +968,7 @@ func TestGetDomainsSummaryDataV3ViewRendersFastPhaseEvents(t *testing.T) {
 	}
 
 	data, err := module.getDomainsSummaryData(ctx, htmlutil.TableRequest{
-		Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: string(screenTestResultsViewTouchlessV3)},
+		Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: string(pipeline.PipelineTouchlessSpecTesting)},
 	})
 	if err != nil {
 		t.Fatalf("getDomainsSummaryData failed: %v", err)
@@ -1131,59 +1120,59 @@ func TestDomainsSummaryHealth(t *testing.T) {
 		t.Errorf("dom2 prod_ready = %v, want %v", got, prodReadyNotStarted)
 	}
 
-	var canaryScriptRunID int64
-	if canaryScanErr := pool.QueryRow(ctx, `
+	var specScriptRunID int64
+	if specScanErr := pool.QueryRow(ctx, `
 		INSERT INTO script_workflow_runs (tenant_uuid, workflow_id, run_id, script_name, script_sha256, started_at, status, indexed_by_version)
-		VALUES (@tenant_uuid, 'ti-screen-test-domains-summary-canary', 'run-canary', @script_name, 'test', NOW(), 'COMPLETED', 1)
+		VALUES (@tenant_uuid, 'ti-screen-test-domains-summary-spec', 'run-spec', @script_name, 'test', NOW(), 'COMPLETED', 1)
 		RETURNING id
 	`, pgx.NamedArgs{
 		"tenant_uuid": tenant.DefaultTenantUUID,
 		"script_name": pipeline.TouchlessPipelineScriptName,
-	}).Scan(&canaryScriptRunID); canaryScanErr != nil {
-		t.Fatalf("failed to insert canary script workflow run: %v", canaryScanErr)
+	}).Scan(&specScriptRunID); specScanErr != nil {
+		t.Fatalf("failed to insert spec script workflow run: %v", specScanErr)
 	}
-	canaryRun, canaryRunErr := pipeline.GetOrCreatePipelineRun(ctx, pool, pipeline.GetOrCreatePipelineRunArgs{
-		ScriptWorkflowRunID: canaryScriptRunID,
-		Scope:               pipeline.TouchlessPipelineV3CanaryScope(),
+	specRun, specRunErr := pipeline.GetOrCreatePipelineRun(ctx, pool, pipeline.GetOrCreatePipelineRunArgs{
+		ScriptWorkflowRunID: specScriptRunID,
+		Scope:               pipeline.TouchlessPipelineSpecScope(),
 	})
-	if canaryRunErr != nil {
-		t.Fatalf("failed to create canary pipeline run: %v", canaryRunErr)
+	if specRunErr != nil {
+		t.Fatalf("failed to create spec pipeline run: %v", specRunErr)
 	}
-	canaryHostname := hostnames[0]
+	specHostname := hostnames[0]
 	if _, _, applyErr := pipeline.ApplyNodeTransition(ctx, pool,
 		pipeline.NodeTransitionArgs{
-			PipelineRunID:    canaryRun.ID,
-			DatacenterNodeID: "dcn-" + canaryHostname,
-			Hostname:         &canaryHostname,
+			PipelineRunID:    specRun.ID,
+			DatacenterNodeID: "dcn-" + specHostname,
+			Hostname:         &specHostname,
 			TransitionType:   pipeline.NodeTransitionMovedToHealthy,
 			Phase:            pipeline.PhaseNone,
 			ReasonCode:       pipeline.ReasonCodeNone,
 		},
 		pipeline.NodeStateArgs{
-			DatacenterNodeID:   "dcn-" + canaryHostname,
-			Hostname:           &canaryHostname,
+			DatacenterNodeID:   "dcn-" + specHostname,
+			Hostname:           &specHostname,
 			CurrentPhase:       pipeline.PhaseNone,
 			CurrentPhaseStatus: pipeline.PhaseStatusPassed,
 			NextStep:           pipeline.PhaseNone,
 		}); applyErr != nil {
-		t.Fatalf("failed to apply canary pipeline transition: %v", applyErr)
+		t.Fatalf("failed to apply spec pipeline transition: %v", applyErr)
 	}
 
-	canaryData, canaryDataErr := module.getDomainsSummaryData(ctx, htmlutil.TableRequest{
-		Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: string(screenTestResultsViewTouchlessV3)},
+	specData, specDataErr := module.getDomainsSummaryData(ctx, htmlutil.TableRequest{
+		Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: string(pipeline.PipelineTouchlessSpecTesting)},
 	})
-	if canaryDataErr != nil {
-		t.Fatalf("getDomainsSummaryData v3 view failed: %v", canaryDataErr)
+	if specDataErr != nil {
+		t.Fatalf("getDomainsSummaryData spec view failed: %v", specDataErr)
 	}
-	canaryRows := rowByDomain(t, canaryData)
-	if got := canaryRows["dom1"]["prod_ready"]; got != string(pipeline.ProdReadinessReady) {
-		t.Errorf("v3 dom1 prod_ready = %v, want %v", got, pipeline.ProdReadinessReady)
+	specRows := rowByDomain(t, specData)
+	if got := specRows["dom1"]["prod_ready"]; got != string(pipeline.ProdReadinessReady) {
+		t.Errorf("spec dom1 prod_ready = %v, want %v", got, pipeline.ProdReadinessReady)
 	}
-	if got := canaryRows["dom1"]["healthy"]; got != (domainClearedNodesCell{Cleared: 1, Total: 2, Hostlist: canaryHostname}) {
-		t.Errorf("v3 dom1 healthy = %v, want one v3-cleared node", got)
+	if got := specRows["dom1"]["healthy"]; got != (domainClearedNodesCell{Cleared: 1, Total: 2, Hostlist: specHostname}) {
+		t.Errorf("spec dom1 healthy = %v, want one spec-cleared node", got)
 	}
-	if _, exists := canaryRows["dom1"]["notifications"]; !exists {
-		t.Error("v3 dom1 does not expose the explicitly v2-scoped indicators")
+	if _, exists := specRows["dom1"]["notifications"]; !exists {
+		t.Error("spec dom1 does not expose its indicators")
 	}
 
 	t.Run("cleared nodes sort uses the count", func(t *testing.T) {

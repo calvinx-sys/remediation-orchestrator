@@ -122,7 +122,7 @@ func testTouchlessSeamForwardsGateSubsetLaunchArgs(t *testing.T, multitenant boo
 	// This logical ID fits on its own; only the tenant prefix makes it long.
 	nearLimitSuite := strings.Repeat("n", MaxWorkflowIDLength-len("screen-test-pipeline_spec_main-screen.star-"+createEntrypointName("contract")+"--1234567890"))
 	suites := []string{"Custom smoke:1", "full", "Custom smoke:1", longSuite + "a", longSuite + "b", nearLimitSuite}
-	pipelineNames := []string{"pipeline_spec_main", "pipeline_spec_main", "pipeline_main_v3_canary", "pipeline_spec_main", "pipeline_spec_main", "pipeline_spec_main"}
+	pipelineNames := []string{"pipeline_spec_main", "pipeline_spec_main", "pipeline_main_live", "pipeline_spec_main", "pipeline_spec_main", "pipeline_spec_main"}
 	const tenantPrefix = "tenant-a:f9915584-3ed1-4187-a027-0e233613290e:"
 	if multitenant {
 		m.tenantWorkflowExecutor = workflowexec.NewTenantExecutor(workflowexec.ModeMulti)
@@ -196,7 +196,7 @@ func testTouchlessSeamForwardsGateSubsetLaunchArgs(t *testing.T, multitenant boo
 		if multitenant {
 			wantID = tenantPrefix + wantID
 		}
-		wantID = ClampWorkflowID(wantID)
+		wantID = ClampWorkflowID(wantID, MaxWorkflowIDLength)
 		if len(id) > MaxWorkflowIDLength {
 			t.Errorf("attempt %d workflow ID length = %d, want at most %d", i, len(id), MaxWorkflowIDLength)
 		}

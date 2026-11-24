@@ -200,9 +200,9 @@ func TestHandleDomainDetail(t *testing.T) {
 	}
 	overrideID := createdOverride.Overrides[0].ID
 	if _, err := pipeline.CreatePipelineDomainThresholdOverride(ctx, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
-		Scope: pipeline.TouchlessPipelineV3CanaryScope(), DomainName: "dom1",
+		Scope: pipeline.TouchlessPipelineSpecScope(), DomainName: "dom1",
 		Phases: []pipeline.PhaseType{pipeline.PhaseFastInDomain}, MinNodes: 1,
-		OverrideReason: "canary reduced cohort", CreatedAt: now,
+		OverrideReason: "spec fast cohort", CreatedAt: now,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -324,23 +324,23 @@ func TestHandleDomainDetail(t *testing.T) {
 	})
 
 	t.Run("shows only the selected pipeline overrides", func(t *testing.T) {
-		body := domainDetailPageWithQuery(t, module, "dom1", "pipeline=touchless-v3&show_pre_reset_runs=true", http.StatusOK)
+		body := domainDetailPageWithQuery(t, module, "dom1", "pipeline=touchless-spec-testing&show_pre_reset_runs=true", http.StatusOK)
 		for _, want := range []string{
 			`data-threshold-overrides-panel`,
 			`data-topology-notifications-panel`,
 			`Loading notifications…`,
-			`data-pipeline="touchless-v3"`,
+			`data-pipeline="touchless-spec-testing"`,
 			`>FAST_IN_DOMAIN override</nve-tag>`,
-			`canary reduced cohort`,
+			`spec fast cohort`,
 			`href="/screen-test/node/n1"`,
 		} {
 			if !strings.Contains(body, want) {
-				t.Errorf("Touchless v3 page missing shared or propagated content %q", want)
+				t.Errorf("spec page missing shared or propagated content %q", want)
 			}
 		}
 		for _, unwanted := range []string{`approved reduced cohort`, `>MRST override</nve-tag>`} {
 			if strings.Contains(body, unwanted) {
-				t.Errorf("v3 page contains Touchless content %q", unwanted)
+				t.Errorf("spec page contains Touchless content %q", unwanted)
 			}
 		}
 		manual := domainDetailPageWithQuery(t, module, "dom1", "pipeline=none", http.StatusOK)
@@ -382,17 +382,17 @@ func TestHandleDomainDetail(t *testing.T) {
 				t.Errorf("threshold table fragment contains full-page content %q", pageOnly)
 			}
 		}
-		req = httptest.NewRequest(http.MethodGet, "/screen-test/domain/dom1?pipeline=touchless-v3&tab=threshold-overrides", nil).WithContext(requestContext)
+		req = httptest.NewRequest(http.MethodGet, "/screen-test/domain/dom1?pipeline=touchless-spec-testing&tab=threshold-overrides", nil).WithContext(requestContext)
 		req.SetPathValue("domain", "dom1")
 		req.Header.Set("HX-Request", "true")
 		req.Header.Set("HX-Target", "table-content-"+domainThresholdOverridesTableID)
 		rec = httptest.NewRecorder()
 		module.handleDomainDetail(rec, req)
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `>FAST_IN_DOMAIN override</nve-tag>`) || strings.Contains(rec.Body.String(), `>MRST override</nve-tag>`) {
-			t.Fatalf("v3 threshold table did not retain pipeline scope: %d %s", rec.Code, rec.Body.String())
+			t.Fatalf("spec threshold table did not retain pipeline scope: %d %s", rec.Code, rec.Body.String())
 		}
-		if !strings.Contains(rec.Header().Get("HX-Push-Url"), "pipeline=touchless-v3") {
-			t.Error("v3 threshold table refresh URL dropped its pipeline")
+		if !strings.Contains(rec.Header().Get("HX-Push-Url"), "pipeline=touchless-spec-testing") {
+			t.Error("spec threshold table refresh URL dropped its pipeline")
 		}
 		if _, err := pipeline.CreatePipelineDomainThresholdOverride(requestContext, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
 			Scope: pipeline.TouchlessPipelineSpecScope(), DomainName: "dom1",
@@ -402,7 +402,7 @@ func TestHandleDomainDetail(t *testing.T) {
 			t.Fatal(err)
 		}
 		body = domainDetailPageWithQuery(t, module, "dom1", "pipeline=touchless-spec-testing", http.StatusOK)
-		if !strings.Contains(body, "spec reduced cohort") || strings.Contains(body, "approved reduced cohort") || strings.Contains(body, "canary reduced cohort") {
+		if !strings.Contains(body, "spec reduced cohort") || strings.Contains(body, "approved reduced cohort") {
 			t.Fatal("spec detail must show only its own override")
 		}
 		req = httptest.NewRequest(http.MethodGet, "/screen-test/domain/dom1?pipeline=touchless-spec-testing&tab=threshold-overrides&sort=phase&dir=desc&page=1&page_size=1", nil).WithContext(requestContext)
@@ -577,7 +577,7 @@ func TestDomainDetailRejectsMixedRackMembership(t *testing.T) {
 
 // Pipeline selection must flow from the URL through the production table
 // closure, not a separate test-only data accessor.
-func TestHandleDomainDetailV3ViewRendersFastPhaseEvents(t *testing.T) {
+func TestHandleDomainDetailSpecViewRendersFastPhaseEvents(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 
@@ -601,8 +601,8 @@ func TestHandleDomainDetailV3ViewRendersFastPhaseEvents(t *testing.T) {
 		}
 	}
 
-	insert(t, "n1", "screen_test_fast_in_domain_phase", history.EventTypePassed, now.Add(-time.Hour), 1, E2ETouchlessPipelineTag, pipeline.E2EV3CanaryTag)
-	insert(t, "n1", "screen_test_snst_phase", history.EventTypeFailed, now, 2, E2ETouchlessPipelineTag, pipeline.MainPipelineTag)
+	insert(t, "n1", "screen_test_fast_in_domain_phase", history.EventTypePassed, now.Add(-time.Hour), 1, pipeline.E2ETouchlessSpecPipelineTag)
+	insert(t, "n1", "screen_test_snst_phase", history.EventTypeFailed, now, 2, E2ETouchlessPipelineTag)
 
 	hierarchy, err := topology.NewHierarchy([]topology.NodeLocation{
 		{NodeName: "n1", DomainName: "dom1"},
@@ -622,7 +622,7 @@ func TestHandleDomainDetailV3ViewRendersFastPhaseEvents(t *testing.T) {
 		nodeRegistryProvider: registry,
 	}
 
-	body := domainDetailPageForView(t, module, "dom1", screenTestResultsViewTouchlessV3, http.StatusOK, false)
+	body := domainDetailPageForView(t, module, "dom1", screenTestResultsView(pipeline.PipelineTouchlessSpecTesting), http.StatusOK, false)
 	for _, want := range []string{
 		`id="domain-phase-runs-n1-FAST_IN_DOMAIN"`,
 		`1 FAST_IN_DOMAIN run</span>`,
@@ -630,12 +630,12 @@ func TestHandleDomainDetailV3ViewRendersFastPhaseEvents(t *testing.T) {
 		`href="/screen-test/status/wf-orch-1"`,
 	} {
 		if !strings.Contains(body, want) {
-			t.Errorf("v3 page missing %q", want)
+			t.Errorf("spec page missing %q", want)
 		}
 	}
 	for _, unwanted := range []string{`id="domain-phase-runs-n1-SNST"`, `href="/screen-test/status/wf-orch-2"`} {
 		if strings.Contains(body, unwanted) {
-			t.Errorf("v3 page contains Touchless result %q", unwanted)
+			t.Errorf("spec page contains Touchless result %q", unwanted)
 		}
 	}
 }

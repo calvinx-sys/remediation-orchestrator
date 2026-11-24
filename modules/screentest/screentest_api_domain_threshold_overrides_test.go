@@ -141,7 +141,7 @@ func TestDomainThresholdOverridePipelineIsolation(t *testing.T) {
 	module := &Module{logger: slogt.New(t), pool: pool, topologyProvider: &mockTopologyProvider{
 		topology: &topology.Topology{Blocks: []*topology.Block{block}},
 	}}
-	for _, query := range []string{"", "?pipeline=touchless-v3", "?pipeline=touchless-spec-testing"} {
+	for _, query := range []string{"", "?pipeline=touchless-spec-testing"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides"+query,
 			strings.NewReader(`{"domain":"domain-a","phases":["WLST"],"min_nodes":1}`)).WithContext(ctx)
 		rec := httptest.NewRecorder()
@@ -151,7 +151,6 @@ func TestDomainThresholdOverridePipelineIsolation(t *testing.T) {
 		}
 	}
 	mainScope := pipeline.TouchlessPipelineScope()
-	v3Scope := pipeline.TouchlessPipelineV3CanaryScope()
 	specScope := pipeline.TouchlessPipelineSpecScope()
 	getActive := func(scope pipeline.PipelineScope) []pipeline.PipelineDomainThresholdOverride {
 		t.Helper()
@@ -161,46 +160,25 @@ func TestDomainThresholdOverridePipelineIsolation(t *testing.T) {
 		}
 		return result.Overrides
 	}
-	mainOverrides, v3Overrides := getActive(mainScope), getActive(v3Scope)
-	if len(mainOverrides) != 1 || len(v3Overrides) != 1 || mainOverrides[0].ID == v3Overrides[0].ID {
-		t.Fatalf("overrides must coexist: main=%+v v3=%+v", mainOverrides, v3Overrides)
-	}
-	specOverrides := getActive(specScope)
-	if len(specOverrides) != 1 || specOverrides[0].ID == mainOverrides[0].ID || specOverrides[0].ID == v3Overrides[0].ID {
-		t.Fatalf("spec override must coexist independently: %+v", specOverrides)
+	mainOverrides, specOverrides := getActive(mainScope), getActive(specScope)
+	if len(mainOverrides) != 1 || len(specOverrides) != 1 || mainOverrides[0].ID == specOverrides[0].ID {
+		t.Fatalf("overrides must coexist: main=%+v spec=%+v", mainOverrides, specOverrides)
 	}
 	for _, tt := range []struct {
 		pipelineID string
 		wantStatus int
 	}{
 		{"touchless", http.StatusNotFound},
-		{"touchless-spec-testing", http.StatusNotFound},
 		{"none", http.StatusBadRequest},
 		{"unknown", http.StatusBadRequest},
-		{"touchless-v3", http.StatusNoContent},
+		{"touchless-spec-testing", http.StatusNoContent},
 	} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides/1/revoke?pipeline="+tt.pipelineID, nil).WithContext(ctx)
-		req.SetPathValue("overrideID", fmt.Sprint(v3Overrides[0].ID))
-		rec := httptest.NewRecorder()
-		module.handleRevokeDomainThresholdOverride(rec, req)
-		if rec.Code != tt.wantStatus {
-			t.Fatalf("revoke as %s: %d %s, want %d", tt.pipelineID, rec.Code, rec.Body.String(), tt.wantStatus)
-		}
-	}
-	if len(getActive(mainScope)) != 1 || len(getActive(v3Scope)) != 0 {
-		t.Fatal("revoking v3 must leave the main override active")
-	}
-	for _, id := range []string{"touchless", "touchless-v3", "touchless-spec-testing"} {
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides/1/revoke?pipeline="+id, nil).WithContext(ctx)
 		req.SetPathValue("overrideID", fmt.Sprint(specOverrides[0].ID))
 		rec := httptest.NewRecorder()
 		module.handleRevokeDomainThresholdOverride(rec, req)
-		want := http.StatusNotFound
-		if id == "touchless-spec-testing" {
-			want = http.StatusNoContent
-		}
-		if rec.Code != want {
-			t.Fatalf("revoke spec as %s: %d %s, want %d", id, rec.Code, rec.Body.String(), want)
+		if rec.Code != tt.wantStatus {
+			t.Fatalf("revoke spec as %s: %d %s, want %d", tt.pipelineID, rec.Code, rec.Body.String(), tt.wantStatus)
 		}
 	}
 	if len(getActive(mainScope)) != 1 || len(getActive(specScope)) != 0 {

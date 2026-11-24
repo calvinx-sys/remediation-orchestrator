@@ -10,13 +10,13 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 )
 
-// 272 adds agent_run_outcomes: every run paired with the next run of its label on its target, and a
+// 276 adds agent_run_outcomes: every run paired with the next run of its label on its target, and a
 // judgement. Four readings on one target, with an approved action between the second and the third:
 // the first changed with no action, the second changed after the action, the third held, the fourth
 // is open; the action's own row carries the reading that followed it.
-func TestMigrateTo272_AgentRunOutcomesPairsReadingsAndActions(t *testing.T) {
+func TestMigrateTo276_AgentRunOutcomesPairsReadingsAndActions(t *testing.T) {
 	pool := dbtest.NewMaestroTestDBNoMigrate(t)
-	schematest.MigrateTo(t, pool, 272)
+	schematest.MigrateTo(t, pool, 276)
 	if _, err := pool.Exec(t.Context(), `
 		INSERT INTO agent_runs (tenant_uuid, workflow_id, run_id, agent_label, initial_prompt, status, final_choice, started_at, debug_metadata, indexed_by_version)
 		VALUES

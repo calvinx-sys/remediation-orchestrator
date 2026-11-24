@@ -94,15 +94,16 @@ through group membership and verify the mappings before broader access.
    GRANT CONNECT ON DATABASE maestro TO maestro;
    ```
 
-2. Install the `pgcrypto`, `citext`, and `btree_gist`
+2. Install the `pgcrypto`, `citext`, `btree_gist`, and `btree_gin`
    [extensions](https://www.postgresql.org/docs/current/contrib.html). All
-   three ship with standard PostgreSQL distributions, so this is three
+   four ship with standard PostgreSQL distributions, so this is four
    statements run as an administrator connected to the new database:
 
    ```sql
    CREATE EXTENSION IF NOT EXISTS pgcrypto;
    CREATE EXTENSION IF NOT EXISTS citext;
    CREATE EXTENSION IF NOT EXISTS btree_gist;
+   CREATE EXTENSION IF NOT EXISTS btree_gin;
    ```
 
    Pre-installing them as an administrator means the `maestro` role never
@@ -121,12 +122,12 @@ through group membership and verify the mappings before broader access.
    with periodic base backups is standard PostgreSQL practice for
    point-in-time recovery.
 
-**Pass condition:** the `maestro` role connects and the three extensions are
+**Pass condition:** the `maestro` role connects and the four extensions are
 present:
 
 ```sql
 SELECT extname FROM pg_extension
-WHERE extname IN ('pgcrypto', 'citext', 'btree_gist');
+WHERE extname IN ('pgcrypto', 'citext', 'btree_gist', 'btree_gin');
 ```
 
 ## 2. Provision Temporal
@@ -134,13 +135,13 @@ WHERE extname IN ('pgcrypto', 'citext', 'btree_gist');
 1. Create a dedicated namespace and choose its workflow-retention period.
 2. Create these namespace-scoped custom search attributes as `Keyword` values:
 
-| Attribute | Type |
-| --- | --- |
-| `CreatedBy` | `Keyword` |
-| `ScriptWorkflowName` | `Keyword` |
-| `Hostname` | `Keyword` |
-| `ClusterID` | `Keyword` |
-| `TenantUUID` | `Keyword` |
+   | Attribute | Type |
+   | --- | --- |
+   | `CreatedBy` | `Keyword` |
+   | `ScriptWorkflowName` | `Keyword` |
+   | `Hostname` | `Keyword` |
+   | `ClusterID` | `Keyword` |
+   | `TenantUUID` | `Keyword` |
 
 Both are one-time operations performed with the
 [Temporal CLI](https://docs.temporal.io/cli) by an operator with namespace
@@ -164,7 +165,11 @@ API in the selected namespace.
 
 ## 3. Set the runtime environment
 
-Tenant and module configuration belongs to the multitenancy onboarding flow;
+Module configuration for the default tenant lives in a TOML file set by
+`--config` or `MAESTRO_CONFIG_FILE` (default `config_files/local_config.toml`);
+`--config` wins when both are set. On every start, a nonempty file replaces the
+default tenant's configuration, including edits made in the UI. If the file is
+absent or empty, the configuration stored in the database stays active.
 
 Set these environment variables:
 
@@ -177,6 +182,17 @@ Set these environment variables:
 | `MAESTRO_HOST` | External hostname, plus port if non-standard; no URL scheme |
 
 **Pass condition:** environment and secret inputs resolve.
+
+### Log-level rules
+
+NRO reads log-level rules from the default tenant's TOML at startup. Use
+`[loglevels.path_levels]` to match complete segments of a source file path, such as
+`modules/ssh`. Use `[loglevels.function_levels]` to match a prefix of a fully
+qualified Go function name. Restart NRO to apply changes.
+
+A matching function rule takes precedence over a path rule. Within each table, the
+longest matching key wins. When neither table matches, NRO uses the logger's
+default level.
 
 <a id="4-start-and-expose-maestro"></a>
 
@@ -292,8 +308,10 @@ Authorization-related variables:
 | `MAESTRO_AUTHORIZATION_PROVIDER` | `none` (default, allow-all) or `rbac` (built-in RBAC) |
 | `MAESTRO_SITE_ADMIN_GROUPS` | Comma-separated OIDC groups that receive `site:admin` when RBAC is enabled |
 
-`MAESTRO_AUTHORIZATION_PROVIDER` defaults to `none` (allow-all). Set it to
-`rbac` to enable built-in authorization. When `rbac` is enabled, set
+`MAESTRO_AUTHORIZATION_PROVIDER` defaults to `none` (allow-all); an empty
+value is treated like `none`. Set it to `rbac` to enable built-in
+authorization. Any other value, including a different case such as `RBAC`,
+stops startup with an error. When `rbac` is enabled, set
 `MAESTRO_SITE_ADMIN_GROUPS`: an empty list leaves every `site:admin` route
 (tenant onboarding and lifecycle) behind a permanently empty allow-list, and
 Remediation Orchestrator logs a warning at startup. Access is granted only where a tenant

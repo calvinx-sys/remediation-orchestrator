@@ -24,7 +24,7 @@ Remediation Orchestrator manages automated diagnostic and remediation workflows 
 
 ## Working Agreements
 
-- Use Bazel for builds and tests. Check `MODULE.bazel`, `BUILD.bazel` files, `.bazelrc`, and `.bazel/*.bazelrc` for configuration. Commands below run from the standalone repository root; in the primary monorepo, use its root Bazel workspace and corresponding targets.
+- Use Bazel for builds and tests. Check `MODULE.bazel`, `BUILD.bazel` files, `.bazelrc`, and `.bazel/*.bazelrc` for configuration. Commands below run from this repository root; consuming workspaces use their own Bazel root and external-module targets.
 - GitHub CI workflows are defined in `.github/workflows/`. Follow [CONTRIBUTING.md](CONTRIBUTING.md) for the current contribution status, fork workflow, signed commits, DCO sign-off, and pull-request CI.
 - This file and the `.claude/`, `.cursor/` and `.agents/` agent files are generated. Edit `.rules-source/` and run `bazel run //.rules-source:generate-rules`.
 - Commit messages and PR titles must follow Conventional Commits.
@@ -38,6 +38,28 @@ Remediation Orchestrator manages automated diagnostic and remediation workflows 
 Bug fixes, documentation, tests, and improvements to the runtime and public integrations are welcome. Keep changes focused on the requested work and update relevant tests and documentation. For a new module, API change, or other substantial work, follow the maintainer discussion process in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Keep deployment-specific scripts and private integrations out of this repository. Do not submit AI-generated security policies, legal text, or license text. Report vulnerabilities privately using [SECURITY.md](SECURITY.md).
+
+### Module lifecycle and prerequisites
+
+Modules and named families inherit the Experimental project default. Record
+only lifecycle exceptions and module guidance in
+`docs/internal/modulecatalog/metadata.json`. Registrations supply the complete
+inventory. Keep prerequisites and limitations explicit even when lifecycle is
+inherited. Use Experimental, Stable, or Deprecated for lifecycle values. Document
+prerequisites separately. Keep `Doc()` focused on the callable API. Shared metadata
+supplies notices for the catalog and generated reference pages. Document required
+external services, tools, credentials, and access. Explain why a module is
+deprecated and whether removal is scheduled. Document any available replacements
+or plans to retain the implementation as a reference.
+
+After changing registrations or metadata, regenerate `MODULES.md` with
+`bazel run //docs/cmd/genstarlarkreference -- -catalog-only -out-catalog=MODULES.md`,
+refresh Fern with `bazel run //docs:sync`, and run
+`bazel test //docs/internal/modulecatalog/... //docs/internal/starlarkreference/... //docs/internal/fernreference/...`.
+Every registered name and family appears in the catalog, including extensions
+without metadata. Missing lifecycle overrides inherit Experimental. Unknown
+values fail validation. Exact registrations never inherit a matching family's
+override.
 
 ### Starlark workflow development
 
@@ -75,7 +97,7 @@ cutoff := time.Now().Add(-time.Minute)
 
 ## Open Source Readiness
 
-This repository contains a generated snapshot of the primary source tree. Changes made directly here can be replaced by the next projection. See [CONTRIBUTING.md](CONTRIBUTING.md) for the current contribution status.
+Remediation Orchestrator is maintained in this GitHub repository. Submit shared code changes through the fork and pull-request process in [CONTRIBUTING.md](CONTRIBUTING.md). Consuming workspaces track approved revisions independently.
 
 ### Assume Every Change Is Public
 

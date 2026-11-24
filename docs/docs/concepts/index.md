@@ -21,7 +21,7 @@ def wait_for_provider(hostname):
 register_workflow(wait_for_provider)
 ```
 
-Temporal durably records workflow progress, so the workflow can continue through Remediation Orchestrator restarts, deployments, and worker downtime. See [Starlark / Temporal](./starlark-temporal.md) for the runtime model.
+Temporal durably records workflow progress, so the workflow can continue through Remediation Orchestrator restarts, deployments, and worker downtime. See [Starlark and Temporal](./starlark-temporal.md) for the runtime model.
 
 The core abstractions start at workflows, regardless of whether a workflow drains a node, creates a ticket, runs validation, populates inventory, or responds to an operator action.
 
@@ -95,9 +95,7 @@ There is a trade-off. Moving behavior into Go modules improves reuse, typing, ob
 
 ## Pages And Operator Views
 
-Pages such as `monitor` are operator experiences built on top of Remediation Orchestrator data and related systems. They can be useful views over nodes, workflow history, SLURM state, tickets, and timelines.
-
-Core docs should treat these pages as views. Each page should be explainable in terms of workflows, workflow runs, modules, and external state.
+Pages in the Remediation Orchestrator web UI, such as **Nodes in Break/Fix** (`/monitor`) and **History Events** (`/history`), are operator views. They display what workflows and modules have recorded about nodes, workflow runs, and external systems such as Slurm and ticketing tools. When a page shows an unexpected state, trace it to the workflow run or module that produced the data. Some pages also offer workflow actions, such as canceling or restarting a run.
 
 <a id="reading-a-maestro-workflow"></a>
 

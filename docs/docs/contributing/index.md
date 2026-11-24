@@ -22,7 +22,7 @@ The most important directories:
 Follow `LOCAL_DEVELOPMENT.md` for the full local setup: required tools, Docker runtime options, and running the local stack. The short version:
 
 1. Install **Bazelisk** (`brew install bazelisk`), a **Docker** runtime, **Go**, and **Node.js** (`nvm install` picks up the version in `.nvmrc`).
-2. Start Remediation Orchestrator's local stack. **Postgres** and **Temporal** are the required backing systems; the compose file also runs **Grafana** (traces/metrics) and **RustFS** (object storage for the optional `objectstore` module):
+2. Start Remediation Orchestrator's local stack. **PostgreSQL** and **Temporal** are the required backing systems; the compose file also runs **Grafana** (traces/metrics) and **RustFS** (object storage for the optional `objectstore` module):
 
 ```bash
 docker compose -f ./docker-compose.yml up
@@ -68,7 +68,7 @@ Follow `MODULE_DEVELOPMENT.md` for the full walkthrough. The shape of the work:
 1. Create `modules/<name>/` with a config struct that implements `Validate()`.
 2. Define Temporal activities and register them with `temporalutil.RegisterActivity`.
 3. Implement the `scriptrt.Module` interface to expose Starlark bindings.
-4. Register the module so Remediation Orchestrator can load it. In an `init.go` in its package, call `modules.RegisterConstruct` with the module's name and a constructor that builds it from its config. Step 6 of `MODULE_DEVELOPMENT.md` shows the call. Onboarding knows the module only once you also call `modules.RegisterModuleDescriptor` with its config parser and form, as `modules/ssh/init.go` does.
+4. Register the module so Remediation Orchestrator can load it. In an `init.go` in its package, call `modules.RegisterConstruct` with the module's name and a constructor that builds it from its config. Step 6 of `MODULE_DEVELOPMENT.md` shows the call. Onboarding offers the module only once you also call `modules.RegisterModuleDescriptor`. Its `ParseConfig` can stay nil, and onboarding then decodes into the constructor's config through its toml tags. Put the form in a `ConfigDescriptor` method on the config, as `modules/firebird/config.go` does, or generate that method from a `//moduleforms:title` directive by running `bazel run //tools/moduleforms` and then `bazel run //tools/gazelle`.
 
 Prefer moving reusable, cross-environment behavior into Go modules and keeping environment-specific policy in Starlark. See the [Architecture](/docs/concepts/architecture) and [Concepts](/docs/concepts) pages for that trade-off.
 

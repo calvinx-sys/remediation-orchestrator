@@ -1,9 +1,9 @@
 # Code scanning
 
 The CodeQL workflow analyzes Go and JavaScript/TypeScript, including TSX, using
-CodeQL's default security queries. It uploads results to GitHub code scanning.
-Repository-owned steps prepare generated Go sources and report results for
-copied PR branches.
+CodeQL's default security queries. Branch scans upload results to GitHub code
+scanning. Repository-owned steps prepare generated Go sources and report
+results for copied PR branches.
 
 ## Query suite and planned coverage
 
@@ -38,6 +38,12 @@ Managed runners use `copy-pr-bot` branches for approved PR commits. Draft PRs
 are scanned once copied by the bot. Each default-branch commit keeps its scan;
 newer commits cancel obsolete scans of other branches.
 
+Merge-queue runs still extract code and execute all queries, but do not upload
+SARIF results. GitHub can delete the temporary queue branch as soon as the PR
+merges, before a scan finishes, causing an otherwise successful scan's upload
+to fail with `ref not found`. Copied PR branch scans and the subsequent `main`
+push scan publish findings against their own refs and commits.
+
 Go extraction uses `go build -mod=readonly ./...` on Linux after generating
 protobuf sources and embedded data with Bazel. The preparation step discovers
 `go_proto_library` targets and Go libraries' and binaries' `embedsrcs`, including
@@ -71,9 +77,9 @@ as complete coverage of generated JavaScript.
 
 ## Findings and PR feedback
 
-The two language checks fail on preparation, extraction, analysis, or upload
-errors. The Go step also checks the pinned CLI's tracing log for an interrupted
-extractor: a successful compiler alone does not prove extraction succeeded.
+The two language checks fail on preparation, extraction, analysis, or enabled
+upload errors. The Go step also checks the pinned CLI's tracing log for an
+interrupted extractor: a successful compiler alone does not prove extraction succeeded.
 Findings themselves do not fail these jobs. A successful job means the
 analysis completed, not that the repository has no vulnerabilities.
 
@@ -106,7 +112,8 @@ Run the workflow on a trusted test branch and verify:
    and the mapped original PR report. Remove the test change afterward.
 4. A failing preparation or extraction step produces a failing analysis check
    and an incomplete-results PR report.
-5. Main pushes and a merge-queue entry upload results successfully.
+5. Main pushes upload results successfully. A merge-queue entry completes both
+   language analyses without uploading, even if its temporary ref is deleted.
 
 Keep the existing required checks until this verification passes. Additional
 scanners can complement CodeQL once their exact-commit targeting, authentication,

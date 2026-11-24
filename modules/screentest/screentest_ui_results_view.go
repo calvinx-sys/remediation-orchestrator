@@ -24,9 +24,8 @@ const (
 type screenTestResultsView pipeline.PipelineID
 
 const (
-	screenTestResultsViewTouchless   screenTestResultsView = screenTestResultsView(pipeline.PipelineTouchless)
-	screenTestResultsViewTouchlessV3 screenTestResultsView = screenTestResultsView(pipeline.PipelineTouchlessV3)
-	screenTestResultsViewManual      screenTestResultsView = "none"
+	screenTestResultsViewTouchless screenTestResultsView = screenTestResultsView(pipeline.PipelineTouchless)
+	screenTestResultsViewManual    screenTestResultsView = "none"
 
 	defaultScreenTestResultsView = screenTestResultsViewTouchless
 )

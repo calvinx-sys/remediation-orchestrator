@@ -4,17 +4,47 @@
 package config
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
+	"slices"
 	"strconv"
+	"strings"
 	"time"
 
+	"github.com/BurntSushi/toml"
+
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/rbac"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalstorage"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 )
+
+// Accepted values for Config.AuthorizationProvider. The empty string behaves like AuthorizationProviderNone.
+// The option's allowed list in newConfigOptions decides what is accepted.
+const (
+	AuthorizationProviderNone = "none"
+	AuthorizationProviderRBAC = "rbac"
+)
+
+// InvalidOptionError reports a configuration value outside the option's accepted set. The value can
+// come from the flag, the environment variable or the default, so the error names both inputs.
+type InvalidOptionError struct {
+	Flag    string
+	Env     string
+	Value   string
+	Allowed []string
+}
+
+func (e *InvalidOptionError) Error() string {
+	return fmt.Sprintf("invalid value %q for -%s (%s): must be one of %q", e.Value, e.Flag, e.Env, e.Allowed)
+}
 
 type Config struct {
 	ConfigFile                      string
+	SiteConfigFile                  string
+	SiteRoleMapping                 *rbac.RoleMapping
 	TemporalURI                     string
 	TemporalNamespace               string // Temporal namespace; empty means SDK default ("default")
 	TemporalAPIKey                  string // Temporal API key; empty uses unauthenticated local/self-hosted Temporal
@@ -88,7 +118,7 @@ type Config struct {
 	EnableOnboardingUI              bool          // Flag to enable the tenant onboarding UI at /onboarding
 	EnableDynamicModules            bool          // Enable dynamic module loading via TOML config
 	AmplitudeAPIKey                 string        // Amplitude analytics API key; empty disables tracking
-	AuthorizationProvider           string        // Authorization provider to use; default is "none" (no authorization), other option is "rbac"
+	AuthorizationProvider           string        // Authorization provider: "none" (default) or "" disables authorization, "rbac" enables built-in RBAC
 	SiteAdminGroups                 string        // Comma-separated OIDC groups allowed to administer tenants across the deployment
 	TenantReaperStaleAfterDays      int           // Days a tenant may sit in configuring with no updates before the reaper soft-deletes it
 	TenantReaperIntervalHours       int           // How often, in hours, the onboarding reaper runs
@@ -99,13 +129,14 @@ type Config struct {
 }
 
 // configOption represents a generic configuration option that can be set via flag or environment variable
-type configOption[T any] struct {
+type configOption[T comparable] struct {
 	destination   *T
 	defaultValue  T
 	description   string
 	flagName      string
 	envName       string
 	parseEnvValue func(string) (T, error) // Optional override for the legacy environment parser.
+	allowed       []T                     // Optional closed set; the resolved value must be one of these.
 }
 
 type configOptions struct {
@@ -156,7 +187,18 @@ func (options configOptions) processEnvVars(fs *flag.FlagSet) error {
 	if err := processEnvVars(options.float64Options, explicitFlags); err != nil {
 		return err
 	}
-	return processEnvVars(options.durationOptions, explicitFlags)
+	if err := processEnvVars(options.durationOptions, explicitFlags); err != nil {
+		return err
+	}
+	// Validated only after every override is applied, so a rejected value still leaves the rest
+	// of the config, such as the log settings, loaded.
+	return errors.Join(
+		validateAllowed(options.stringOptions),
+		validateAllowed(options.boolOptions),
+		validateAllowed(options.intOptions),
+		validateAllowed(options.float64Options),
+		validateAllowed(options.durationOptions),
+	)
 }
 
 // NewConfigFromFlagSet creates a config and registers all config flags on fs.
@@ -166,9 +208,26 @@ func NewConfigFromFlagSet(fs *flag.FlagSet) *Config {
 	return &c
 }
 
-// FinalizeConfigFromFlagsAndEnv applies environment variables after command-line flags are parsed.
+// FinalizeConfigFromFlagsAndEnv applies environment variables after command-line flags are parsed,
+// rejects values outside an option's allowed set and loads site policy before commands can change
+// the database.
 func FinalizeConfigFromFlagsAndEnv(c *Config, fs *flag.FlagSet) error {
-	return newConfigOptions(c).processEnvVars(fs)
+	if err := newConfigOptions(c).processEnvVars(fs); err != nil {
+		return err
+	}
+	if c.AuthorizationProvider == AuthorizationProviderRBAC && c.SiteConfigFile != "" {
+		path := c.SiteConfigFile
+		// Serving startup changes to the workspace directory under bazel run.
+		if workspaceDir := os.Getenv("BUILD_WORKSPACE_DIRECTORY"); workspaceDir != "" && !filepath.IsAbs(path) {
+			path = filepath.Join(workspaceDir, path)
+		}
+		mapping, err := loadSiteRoleMappingFile(path)
+		if err != nil {
+			return fmt.Errorf("configure site RBAC: %w", err)
+		}
+		c.SiteRoleMapping = mapping
+	}
+	return nil
 }
 
 func newConfigOptions(c *Config) configOptions {
@@ -413,10 +472,11 @@ func newConfigOptions(c *Config) configOptions {
 		},
 		{
 			destination:  &c.AuthorizationProvider,
-			defaultValue: "none",
-			description:  "authorization provider: \"none\" (allow all) or \"rbac\" (built-in RBAC)",
+			defaultValue: AuthorizationProviderNone,
+			description:  fmt.Sprintf("authorization provider: %q (allow all) or %q (built-in RBAC)", AuthorizationProviderNone, AuthorizationProviderRBAC),
 			flagName:     "authorization-provider",
 			envName:      "MAESTRO_AUTHORIZATION_PROVIDER",
+			allowed:      []string{AuthorizationProviderNone, AuthorizationProviderRBAC, ""},
 		},
 		{
 			destination:  &c.SiteAdminGroups,
@@ -424,6 +484,13 @@ func newConfigOptions(c *Config) configOptions {
 			description:  "comma-separated OIDC groups allowed to administer tenants across the deployment; set when authorization-provider is rbac",
 			flagName:     "site-admin-groups",
 			envName:      "MAESTRO_SITE_ADMIN_GROUPS",
+		},
+		{
+			destination:  &c.SiteConfigFile,
+			defaultValue: "",
+			description:  "path to site-wide role-mapping TOML loaded at startup; requires RBAC authorization",
+			flagName:     "site-config",
+			envName:      "MAESTRO_SITE_CONFIG_FILE",
 		},
 		{
 			destination:  &c.KubernetesAuthIssuer,
@@ -758,7 +825,7 @@ func newConfigOptions(c *Config) configOptions {
 }
 
 // processEnvVars handles environment variable overrides for configuration options
-func processEnvVars[T any](options []configOption[T], explicitFlags map[string]bool) error {
+func processEnvVars[T comparable](options []configOption[T], explicitFlags map[string]bool) error {
 	for _, opt := range options {
 		if explicitFlags[opt.flagName] {
 			continue
@@ -798,6 +865,94 @@ func processEnvVars[T any](options []configOption[T], explicitFlags map[string]b
 				}
 				*dest = val
 			}
+		}
+	}
+	return nil
+}
+
+type siteConfig struct {
+	RBAC tenant.RBACConfig `toml:"rbac"`
+}
+
+// siteConfigKeys lists exact key names, because the TOML decoder falls back to
+// case-insensitive matching and would let Role and role fill the same field.
+var siteConfigKeys = map[string]bool{
+	"rbac": true, "default_role": true, "group_mappings": true, "role_mappings": true, "client_mappings": true,
+	"group": true, "claim_role": true, "client_id": true, "role": true,
+}
+
+// loadSiteRoleMappingFile rejects invalid policy at startup rather than silently
+// falling through to tenant defaults when a deployment intended to deny access.
+func loadSiteRoleMappingFile(path string) (*rbac.RoleMapping, error) {
+	var c siteConfig
+	metadata, err := toml.DecodeFile(path, &c)
+	if err != nil {
+		return nil, fmt.Errorf("read site config %q: %w", path, err)
+	}
+	if unknown := metadata.Undecoded(); len(unknown) > 0 {
+		return nil, fmt.Errorf("site config %q: unknown field %s", path, unknown[0])
+	}
+	for _, key := range metadata.Keys() {
+		for _, part := range key {
+			if !siteConfigKeys[part] {
+				return nil, fmt.Errorf("site config %q: field %s must use lowercase names exactly", path, key)
+			}
+		}
+	}
+	if err := validateSiteRBAC(c.RBAC); err != nil {
+		return nil, fmt.Errorf("site config %q: %w", path, err)
+	}
+	mapping, problems := tenant.RoleMappingFromRBACConfig(&c.RBAC)
+	if len(problems) > 0 {
+		return nil, fmt.Errorf("site config %q: invalid RBAC roles: %s", path, strings.Join(rbac.ProblemStrings(problems), "; "))
+	}
+	return mapping, nil
+}
+
+// validateSiteRBAC keeps defaults tenant-owned and rejects ambiguous keys.
+func validateSiteRBAC(c tenant.RBACConfig) error {
+	if c.DefaultRole != "" {
+		return errors.New("rbac.default_role is tenant-owned and cannot be set in the site config")
+	}
+	if err := validateKeys(c.GroupMappings, func(m tenant.GroupMapping) string { return m.Group }, "group_mappings"); err != nil {
+		return err
+	}
+	if err := validateKeys(c.ClaimRoleMappings, func(m tenant.ClaimRoleMapping) string { return m.ClaimRole }, "role_mappings"); err != nil {
+		return err
+	}
+	return validateKeys(c.ClientMappings, func(m tenant.ClientMapping) string { return m.ClientID }, "client_mappings")
+}
+
+func validateKeys[T any](entries []T, key func(T) string, field string) error {
+	seen := make(map[string]bool, len(entries))
+	for _, entry := range entries {
+		value := key(entry)
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("rbac.%s: mapping key must not be empty", field)
+		}
+		if seen[value] {
+			return fmt.Errorf("rbac.%s: duplicate mapping key %q", field, value)
+		}
+		seen[value] = true
+	}
+	return nil
+}
+
+// validateAllowed rejects the first option whose resolved value is outside its allowed set.
+func validateAllowed[T comparable](options []configOption[T]) error {
+	for _, opt := range options {
+		if opt.allowed == nil || slices.Contains(opt.allowed, *opt.destination) {
+			continue
+		}
+		allowed := make([]string, len(opt.allowed))
+		for i, value := range opt.allowed {
+			allowed[i] = fmt.Sprint(value)
+		}
+		return &InvalidOptionError{
+			Flag:    opt.flagName,
+			Env:     opt.envName,
+			Value:   fmt.Sprint(*opt.destination),
+			Allowed: allowed,
 		}
 	}
 	return nil

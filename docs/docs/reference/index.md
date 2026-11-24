@@ -4,8 +4,13 @@ sidebar_position: 1
 
 # Reference
 
-API documentation for Remediation Orchestrator's module system, Starlark built-ins, and CLI commands.
+Reference documentation for Remediation Orchestrator's Starlark globals, modules,
+and types, and for provider-specific module APIs.
 
-- [Starlark reference](./starlark)
-
-- [OCI termination evidence](./oci-termination.md)
+- [FAQ](./faq.md) for common workflow, configuration, and troubleshooting questions.
+- [OCI termination evidence](./oci-termination.md): the OCI Compute and Support
+  module APIs for reading provider evidence and observing instance termination.
+- [Starlark reference](./starlark): the globals, modules, and types that Remediation
+  Orchestrator adds to workflow scripts.
+- [REST API](/docs/reference/api/nvidia-remediation-orchestration-server-api): the HTTP
+  endpoints that Remediation Orchestrator exposes, with their parameters and responses.

@@ -378,7 +378,7 @@ func TestActivitiesBatchApplyNodeTransitionRejectsPhaseFromAnotherScope(t *testi
 		Nodes:      []BatchNodeTransitionNode{{Hostname: "dcn-act-cross-scope-host"}},
 	})
 	if err == nil {
-		t.Fatal("BatchApplyNodeTransition should reject a canary-only phase on a live-scope run")
+		t.Fatal("BatchApplyNodeTransition should reject a spec-only phase on a live-scope run")
 	}
 	assertNonRetryable(t, err)
 	if !strings.Contains(err.Error(), string(PhaseFastInDomain)) {

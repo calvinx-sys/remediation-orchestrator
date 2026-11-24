@@ -1,0 +1,78 @@
+---
+title: "kubernetes.PodDetail"
+---
+
+{/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */}
+
+import { StarlarkMember } from "../../../../components/StarlarkMember";
+
+Details about any pod, including its labels
+
+## Members
+
+- [conditions](#conditions)
+- [created_at](#created_at)
+- [deletion_timestamp](#deletion_timestamp)
+- [image](#image)
+- [labels](#labels)
+- [name](#name)
+- [namespace](#namespace)
+- [node_name](#node_name)
+- [phase](#phase)
+
+## conditions
+
+<StarlarkMember signature="kubernetes.PodDetail.conditions" type="dict[string:string]">
+Pod condition statuses by type, e.g. \{"Ready": "True"\}. A Running pod with a failing readiness probe has Ready "False".
+</StarlarkMember>
+
+## created_at
+
+<StarlarkMember signature="kubernetes.PodDetail.created_at" type="time">
+Pod creation timestamp.
+</StarlarkMember>
+
+## deletion_timestamp
+
+<StarlarkMember signature="kubernetes.PodDetail.deletion_timestamp" type="time">
+Deletion time when the pod is terminating, None otherwise. A terminating pod keeps phase Running until its containers stop.
+</StarlarkMember>
+
+## image
+
+<StarlarkMember signature="kubernetes.PodDetail.image" type="string">
+Container image.
+</StarlarkMember>
+
+## labels
+
+<StarlarkMember signature="kubernetes.PodDetail.labels" type="dict[string:string]">
+The pod's labels.
+</StarlarkMember>
+
+## name
+
+<StarlarkMember signature="kubernetes.PodDetail.name" type="string">
+Pod name.
+</StarlarkMember>
+
+## namespace
+
+<StarlarkMember signature="kubernetes.PodDetail.namespace" type="string">
+Pod namespace.
+</StarlarkMember>
+
+## node_name
+
+<StarlarkMember signature="kubernetes.PodDetail.node_name" type="string">
+Node the pod is running on.
+</StarlarkMember>
+
+## phase
+
+<StarlarkMember signature="kubernetes.PodDetail.phase" type="string">
+Pod phase (Pending, Running, Succeeded, Failed).
+</StarlarkMember>

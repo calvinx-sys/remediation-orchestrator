@@ -10,12 +10,12 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 )
 
-// 273 adds the remembered approvals: one row per approval a person gave for more than one call, with a
+// 277 adds the remembered approvals: one row per approval a person gave for more than one call, with a
 // reach of run, workflow or cluster, written once per approval; and on the tool-call row the choice a
 // person made and the remembered approval a call ran on.
-func TestMigrateTo273_RememberedApprovalsAreOneRowPerApproval(t *testing.T) {
+func TestMigrateTo277_RememberedApprovalsAreOneRowPerApproval(t *testing.T) {
 	pool := dbtest.NewMaestroTestDBNoMigrate(t)
-	schematest.MigrateTo(t, pool, 273)
+	schematest.MigrateTo(t, pool, 277)
 
 	const insert = `
 		INSERT INTO agent_approval_grants (tenant_uuid, scope, tool_name, cluster, workflow_name, code_hash, granted_by, expires_at,

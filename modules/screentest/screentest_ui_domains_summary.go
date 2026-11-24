@@ -65,7 +65,7 @@ func domainSummaryPhaseColumnsForView(view screenTestResultsView) ([]domainSumma
 // hidden by default. Phases from any other registered pipeline are merged
 // in -- each one is inserted immediately after the nearest phase from its own
 // scope's list that has already been placed, so a scope's internal
-// sequencing (e.g. the v3 canary's FAST_IN_DOMAIN/FAST_CROSS_DOMAIN running
+// sequencing (e.g. the spec pipeline's FAST_IN_DOMAIN/FAST_CROSS_DOMAIN running
 // before WLST) survives the merge instead of collapsing to "append at the
 // end". A phase with no placed predecessor yet in its own scope's walk is
 // appended -- best effort, since nothing anchors its position. Deriving the

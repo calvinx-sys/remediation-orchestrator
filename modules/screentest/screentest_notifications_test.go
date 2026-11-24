@@ -469,12 +469,12 @@ func TestBuildPipelineNotificationMessagePipelineLinks(t *testing.T) {
 func TestNotificationTenantURL(t *testing.T) {
 	tenantUUID := uuid.NewString()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenantUUID)
-	link := "https://maestro.example/screen-test/domain/domain-01?pipeline=touchless-v3&tab=action-notifications&tenant=stale#details"
+	link := "https://maestro.example/screen-test/domain/domain-01?pipeline=touchless-spec-testing&tab=action-notifications&tenant=stale#details"
 	got, err := notificationTenantURL(ctx, link)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "https://maestro.example/screen-test/domain/domain-01?pipeline=touchless-v3&tab=action-notifications&tenant=" + tenantUUID + "#details"
+	want := "https://maestro.example/screen-test/domain/domain-01?pipeline=touchless-spec-testing&tab=action-notifications&tenant=" + tenantUUID + "#details"
 	if got != want {
 		t.Errorf("notification link = %q, want %q", got, want)
 	}

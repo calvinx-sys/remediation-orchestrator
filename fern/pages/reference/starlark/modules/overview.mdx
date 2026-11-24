@@ -1,0 +1,57 @@
+---
+title: "Modules"
+---
+
+{/*
+ * SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+ * SPDX-License-Identifier: Apache-2.0
+ */}
+
+Modules available to Remediation Orchestrator workflow scripts.
+
+## Core Modules
+
+- [json](./json.mdx): JSON encoding and decoding functions.
+- [math](./math.mdx): Mathematical functions and constants.
+- [time](./time.mdx): Time-related functions and constants.
+
+## Remediation Orchestrator Modules
+
+- [agent](./agent.mdx): This module provides Agentic breakfix capabilities.
+- [archive](./archive.mdx): This module provides functionality for creating and extracting file archives.
+- [childworkflow](./childworkflow.mdx): Launch child workflows. Returns a handle that can be awaited directly via get() or used as an event source with patterns.select().
+- [command](./command.mdx): This module provides utilities for executing remote commands.
+- [cycletracker](./cycletracker.mdx): A module for tracking cycles.
+- [domains](./domains.mdx): Domain-level operations for managing groups of nodes that share infrastructure (e.g., NVSwitch domains).
+- [featureflags](./featureflags.mdx): This module provides functionality for managing feature flags.
+- [globals](./globals.mdx): Globals module allows setting and getting global variables within a workflow context. This is useful for storing state that is shared across multiple functions in a workflow which includes the failure & cancel handlers.
+- [history](./history.mdx): This module is used to record node history.
+- [http](./http.mdx): http performs HTTP requests from the Remediation Orchestrator worker. Header `{secret:NAME}` placeholders resolve inside the activity. GET and POST accept explicit secret names for a URL base, GET query fields, and POST JSON body fields. Ordinary URL, query, and body text stays literal; poll_json supports header placeholders. Set `auth` to a configured OAuth2 client-credentials profile to attach a bearer token minted inside the activity.
+- [insights](./insights.mdx): The insights module runs on a schedule to produce insights from the Slurm and History data.
+- [jira](./jira.mdx): Jira module
+- [kubernetes](./kubernetes.mdx): This module provides functionality for interacting with Kubernetes clusters.
+- [llm](./llm.mdx): Send messages to an LLM through a configured chat-completions endpoint.
+- [logging](./logging.mdx): Emit structured script logs through the session logger. Custom fields are emitted as top-level slog attributes. Workflow logs use Temporal's replay-aware logger without scheduling activities.
+- [messaging](./messaging.mdx): messaging module
+- [metrics](./metrics.mdx): This module provides utilities for recording workflow metrics.
+- [monitor](./monitor.mdx): Monitor provides an on-call interface for cluster and node health. It does not expose Starlark functions.
+- [nexus](./nexus.mdx): Call Temporal Nexus operations served by a process outside Remediation Orchestrator. Tenant configuration enables services; the runtime discovers their operations in the background. Each call records its observed interface; a discovery flush invalidates metadata for subsequent lookups. A run can have at most 30 calls in flight, the Temporal server's default limit; a call beyond that fails, so a script fanning out wider must bound its own concurrency. Canceled calls keep their slot until the operation closes. Cancellation allows up to one second for the operation to close before returning.
+- [noderegistry](./noderegistry.mdx): This module provides functionality for interacting with the node registry.
+- [objectstore](./objectstore.mdx): This module provides utilities for interacting with object storage.
+- [patterns](./patterns.mdx): Provides common patterns for flow control and data types.
+	Each pattern defines a mapping from a control case to a handler for that case. Patterns may be nested and, will cihild patterns will be provided with details about the case that was selected by the parent.
+	Cases may be functions, which receive a precursor object detailing any previous selections. The returned value is used for selection purposes.
+	Each handler is a function that receives a single value, the precursor, that provides information about the case that was chosen. The return value for the handler is pattern specific. See each pattern's documentation for additional details.
+
+- [runbooks](./runbooks.mdx): Host remediation and diagnostic suites using operator-installed tools. Functions accept a cluster_config describing the selected operation and return its diagnostic or remediation results.
+- [screentest](./screentest.mdx): The screentest module provides multi-rack screen testing orchestration capabilities
+- [screentest_results](./screentest_results.mdx): Screentest results parsing and storage module
+- [signalstore](./signalstore.mdx): Provides access to durable storage of workflow signals
+- [slack](./slack.mdx): This module provides functionality for interacting with Slack.
+- [slurm](./slurm.mdx): This module provides functionality for interacting with slurm.
+- [ssh](./ssh.mdx): This module provides functionality for executing commands over SSH. It supports authentication via ssh-agent, private key (with optional passphrase), or password. Host key verification can be done using a known_hosts file or disabled (not recommended for untrusted networks).
+- [stringutils](./stringutils.mdx): This module provides utilities for string manipulation.
+- [teleport](./teleport.mdx): This module lists the nodes registered in a Teleport cluster.
+
+When knowledge graph sync is enabled, each sync treats the discovered nodes as the complete set of Teleport facts for the tenant. Nodes that are no longer discovered, including every node when discovery returns none, are closed and remain queryable as history. Facts from other systems and other tenants are not changed. The sync runs every 5 minutes.
+- [temporal](./temporal.mdx): This module provides functionality for interacting with Temporal.

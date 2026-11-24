@@ -5,9 +5,12 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -163,31 +166,186 @@ func TestMaintenanceRequestCreateDeleteLifecycle(t *testing.T) {
 		t.Fatalf("created healthEvent = %#v, want object", spec["healthEvent"])
 	}
 	healthEvent["version"] = int64(1) // Kubernetes decodes JSON integer fields as int64.
-	if _, err := client.Resource(gvr).Update(t.Context(), created, metav1.UpdateOptions{}); err != nil {
-		t.Fatalf("update MaintenanceRequest with Kubernetes numeric representation: %v", err)
+	created.SetUID("existing-request-uid")
+	created.SetResourceVersion("7")
+	if _, updateErr := client.Resource(gvr).Update(t.Context(), created, metav1.UpdateOptions{}); updateErr != nil {
+		t.Fatalf("update MaintenanceRequest with Kubernetes numeric representation: %v", updateErr)
 	}
 
-	if _, err := createMaintenanceRequestWithClient(t.Context(), client, args); err != nil {
-		t.Fatalf("idempotent create error = %v", err)
+	before := created.DeepCopy()
+	result, err = createMaintenanceRequestWithClient(t.Context(), client, args)
+	if err != nil || result == nil || result.Name != args.Name || result.UID != "existing-request-uid" {
+		t.Fatalf("idempotent create result = %+v, error = %v", result, err)
+	}
+	after, err := client.Resource(gvr).Get(t.Context(), args.Name, metav1.GetOptions{})
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("idempotent creation changed request: before=%+v after=%+v error=%v", before, after, err)
 	}
 
-	conflicting := args
-	conflicting.HealthEvent = map[string]any{
-		"nodeName":  "worker-01",
-		"checkName": "different-maintenance",
-	}
-	if _, err := createMaintenanceRequestWithClient(t.Context(), client, conflicting); err == nil || !strings.Contains(err.Error(), "different spec") {
-		t.Fatalf("conflicting create error = %v, want different spec", err)
+	for _, conflict := range []string{"health event", "start time"} {
+		t.Run(conflict, func(t *testing.T) {
+			conflicting := args
+			if conflict == "health event" {
+				conflicting.HealthEvent = map[string]any{"nodeName": "worker-01", "checkName": "different-maintenance"}
+			} else {
+				conflicting.StartTime = "2026-10-03T03:00:00Z"
+			}
+			result, err := createMaintenanceRequestWithClient(t.Context(), client, conflicting)
+			if result != nil || err == nil || !strings.Contains(err.Error(), "different spec") {
+				t.Fatalf("conflicting create result = %+v, error = %v, want nil result and different spec", result, err)
+			}
+			after, err := client.Resource(gvr).Get(t.Context(), args.Name, metav1.GetOptions{})
+			if err != nil || !reflect.DeepEqual(before, after) {
+				t.Fatalf("conflicting creation changed request: before=%+v after=%+v error=%v", before, after, err)
+			}
+		})
 	}
 
-	if _, err := deleteMaintenanceRequestWithClient(t.Context(), client, deleteMaintenanceRequestArgs{Name: args.Name}); err != nil {
+	deleteArgs := deleteMaintenanceRequestArgs{Name: args.Name, ExpectedUID: string(before.GetUID()), ExpectedResourceVersion: before.GetResourceVersion()}
+	if result, err := deleteMaintenanceRequestWithClient(t.Context(), client, deleteArgs); err != nil || result == nil || !result.Deleted {
 		t.Fatalf("deleteMaintenanceRequestWithClient() error = %v", err)
 	}
 	if _, err := client.Resource(gvr).Get(t.Context(), args.Name, metav1.GetOptions{}); !k8serrors.IsNotFound(err) {
 		t.Fatalf("get after delete error = %v, want not found", err)
 	}
-	if _, err := deleteMaintenanceRequestWithClient(t.Context(), client, deleteMaintenanceRequestArgs{Name: args.Name}); err != nil {
+	if result, err := deleteMaintenanceRequestWithClient(t.Context(), client, deleteArgs); err != nil || result == nil || !result.Deleted {
 		t.Fatalf("idempotent delete error = %v", err)
+	}
+}
+
+func TestDeleteMaintenanceRequestPreconditions(t *testing.T) {
+	const originalUID, inspectedVersion = "original-uid", "7"
+	gvr := DefaultMaintenanceRequestGVR().GroupVersionResource
+	for _, tt := range []struct {
+		name, currentUID, currentVersion string
+	}{
+		{name: "matching request", currentUID: originalUID, currentVersion: inspectedVersion},
+		{name: "replacement request", currentUID: "replacement-uid", currentVersion: "8"},
+		{name: "updated request", currentUID: originalUID, currentVersion: "8"},
+		{name: "already absent"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodDelete || r.URL.Path != "/apis/nvsentinel.dgxc.nvidia.com/v1/maintenancerequests/request" {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				var opts metav1.DeleteOptions
+				if err := json.NewDecoder(r.Body).Decode(&opts); err != nil {
+					t.Errorf("decode delete options: %v", err)
+					http.Error(w, "invalid delete options", http.StatusBadRequest)
+					return
+				}
+				p := opts.Preconditions
+				if p == nil || p.UID == nil || string(*p.UID) != originalUID || p.ResourceVersion == nil || *p.ResourceVersion != inspectedVersion {
+					t.Errorf("delete preconditions = %+v, want original UID and inspected resource version", p)
+					http.Error(w, "missing delete preconditions", http.StatusBadRequest)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				switch {
+				case tt.currentUID == "":
+					w.WriteHeader(http.StatusNotFound)
+					_ = json.NewEncoder(w).Encode(k8serrors.NewNotFound(gvr.GroupResource(), "request").ErrStatus)
+				case string(*p.UID) != tt.currentUID || *p.ResourceVersion != tt.currentVersion:
+					w.WriteHeader(http.StatusConflict)
+					_ = json.NewEncoder(w).Encode(k8serrors.NewConflict(gvr.GroupResource(), "request", errors.New("precondition failed")).ErrStatus)
+				default:
+					_ = json.NewEncoder(w).Encode(metav1.Status{Status: metav1.StatusSuccess})
+				}
+			}))
+			t.Cleanup(server.Close)
+			a := NewActivities(writeTestKubeconfig(t, server.URL))
+			result, err := a.deleteMaintenanceRequest(t.Context(), deleteMaintenanceRequestArgs{
+				ClusterName: "test", Name: "request", ExpectedUID: originalUID, ExpectedResourceVersion: inspectedVersion,
+			})
+			if tt.currentUID == "" || (tt.currentUID == originalUID && tt.currentVersion == inspectedVersion) {
+				if err != nil || result == nil || !result.Deleted {
+					t.Fatalf("delete result = %+v, error = %v, want success", result, err)
+				}
+				return
+			}
+			var appErr *temporal.ApplicationError
+			if result != nil || !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != nonRetryableErrorTypeCRIdentity {
+				t.Fatalf("delete result = %+v, error = %v, want non-retryable identity error", result, err)
+			}
+		})
+	}
+}
+
+func TestDeleteMaintenanceRequestRejectsMissingPreconditions(t *testing.T) {
+	for _, args := range []deleteMaintenanceRequestArgs{
+		{Name: "request"},
+		{Name: "request", ExpectedUID: "original-uid"},
+		{Name: "request", ExpectedResourceVersion: "7"},
+	} {
+		result, err := (&Activities{}).deleteMaintenanceRequest(t.Context(), args)
+		var appErr *temporal.ApplicationError
+		if result != nil || !errors.As(err, &appErr) || !appErr.NonRetryable() || appErr.Type() != nonRetryableErrorTypeInvalidArgs {
+			t.Fatalf("delete with args %+v = %+v, %v, want non-retryable input error before client setup", args, result, err)
+		}
+	}
+}
+
+func TestMaintenanceRequestAPIErrorsPreserveState(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		verb        string
+		exists      bool
+		wantActions []string
+	}{
+		{name: "create", verb: "create", wantActions: []string{"create"}},
+		{name: "create with existing request", verb: "create", exists: true, wantActions: []string{"create"}},
+		{name: "get after already exists", verb: "get", exists: true, wantActions: []string{"create", "get"}},
+		{name: "delete", verb: "delete", exists: true, wantActions: []string{"delete"}},
+	} {
+		for _, apiErr := range []error{errors.New("API unavailable"), context.Canceled, context.DeadlineExceeded} {
+			t.Run(tt.name+"/"+apiErr.Error(), func(t *testing.T) {
+				args := validMaintenanceRequestArgs()
+				existing, err := maintenanceRequestObject(args.Name, args.HealthEvent, args.StartTime)
+				if err != nil {
+					t.Fatal(err)
+				}
+				existing.SetUID("existing-request-uid")
+				existing.SetResourceVersion("7")
+				objects := []runtime.Object{}
+				if tt.exists {
+					objects = append(objects, existing)
+				}
+				client := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), objects...)
+				client.PrependReactor(tt.verb, "maintenancerequests", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, apiErr })
+				if tt.verb == "delete" {
+					result, deleteErr := deleteMaintenanceRequestWithClient(t.Context(), client, deleteMaintenanceRequestArgs{
+						Name: args.Name, ExpectedUID: string(existing.GetUID()), ExpectedResourceVersion: existing.GetResourceVersion(),
+					})
+					if result != nil || !errors.Is(deleteErr, apiErr) {
+						t.Fatalf("delete result = %+v, error = %v, want nil result and %v", result, deleteErr, apiErr)
+					}
+				} else {
+					result, createErr := createMaintenanceRequestWithClient(t.Context(), client, args)
+					if result != nil || !errors.Is(createErr, apiErr) {
+						t.Fatalf("create result = %+v, error = %v, want nil result and %v", result, createErr, apiErr)
+					}
+				}
+				var verbs []string
+				for _, action := range client.Actions() {
+					verbs = append(verbs, action.GetVerb())
+				}
+				if !reflect.DeepEqual(verbs, tt.wantActions) {
+					t.Errorf("API operations = %v, want %v", verbs, tt.wantActions)
+				}
+				// Read the tracker directly so the injected retrieval error cannot hide a mutation.
+				retained, err := client.Tracker().Get(DefaultMaintenanceRequestGVR().GroupVersionResource, "", args.Name)
+				if tt.exists {
+					if err != nil || !reflect.DeepEqual(existing, retained) {
+						t.Errorf("failed operation changed request: before=%+v after=%+v error=%v", existing, retained, err)
+					}
+				} else if !k8serrors.IsNotFound(err) {
+					t.Errorf("failed creation left a request: %+v, error=%v", retained, err)
+				}
+			})
+		}
 	}
 }
 

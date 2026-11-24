@@ -149,10 +149,9 @@ const (
 	PhaseMNST PhaseType = "MNST"
 	PhaseMRST PhaseType = "MRST"
 	PhaseWLST PhaseType = "WLST"
-	// PhaseFastInDomain and PhaseFastCrossDomain are the v3 canary's fast phases.
-	// They occupy the positions the live pipeline runs as MNST and MRST, and are
-	// separate constants rather than aliases so the operator surfaces can name what
-	// actually ran.
+	// PhaseFastInDomain and PhaseFastCrossDomain are the fast suites. They are
+	// separate constants rather than aliases of MNST and MRST so the operator
+	// surfaces can name what actually ran
 	PhaseFastInDomain    PhaseType = "FAST_IN_DOMAIN"
 	PhaseFastCrossDomain PhaseType = "FAST_CROSS_DOMAIN"
 	PhaseFastInRack      PhaseType = "FAST_IN_RACK"

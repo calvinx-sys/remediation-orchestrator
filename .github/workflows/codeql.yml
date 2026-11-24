@@ -116,6 +116,9 @@ jobs:
         uses: github/codeql-action/analyze@24c54180a607b1449ed407dd24f251e4e9147c8d # v4.38.3
         with:
           category: /language:${{ matrix.language }}
+          # Queue refs can disappear after merging while analysis is still running.
+          # Branch pushes publish findings; queue runs still execute all queries.
+          upload: ${{ github.event_name == 'merge_group' && 'never' || 'always' }}
           wait-for-processing: true
 
   pr-report:

@@ -2479,14 +2479,7 @@ func executeActivityOptions(activityTimeout time.Duration, maximumAttempts int) 
 		})
 	}
 	if maximumAttempts > 0 {
-		options = append(options, func(activityOptions *workflow.ActivityOptions) {
-			policy := temporal.RetryPolicy{}
-			if activityOptions.RetryPolicy != nil {
-				policy = *activityOptions.RetryPolicy
-			}
-			policy.MaximumAttempts = int32(maximumAttempts)
-			activityOptions.RetryPolicy = &policy
-		})
+		options = append(options, temporalutil.WithActivityMaximumAttempts(int32(maximumAttempts)))
 	}
 	return options
 }

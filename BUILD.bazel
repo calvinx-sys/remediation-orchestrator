@@ -5,7 +5,7 @@ load("@aspect_bazel_lib//lib:yq.bzl", "yq")
 load("@aspect_rules_js//js:defs.bzl", "js_library")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_config")
 load("@npm//:defs.bzl", "npm_link_all_packages")
-load("@nro_helm//bazel:defs.bzl", "nro_charts_with_image_bundle", "nro_oci_attest", "nro_oci_publish")
+load("@nro_helm//bazel:defs.bzl", "nro_charts_with_image_bundle", "nro_helm_oci", "nro_helm_package", "nro_oci_attest", "nro_oci_bundle", "nro_oci_publish")
 load("@rules_go//go:def.bzl", "go_library")
 
 # gazelle:prefix github.com/dsx-ai-factory/remediation-orchestrator
@@ -62,7 +62,10 @@ go_library(
     visibility = ["//visibility:public"],
 )
 
-exports_files(["replay-cache.lock.json"])
+exports_files([
+    "replay-cache.lock.json",
+    "MODULES.md",
+])
 
 exports_files(
     ["logo.svg"],
@@ -112,11 +115,38 @@ nro_oci_publish(
     visibility = ["//visibility:public"],
 )
 
+# The relay chart runs the Agent image, not the server image above.
+nro_helm_package(
+    name = "relay_agent_chart_with_image_package",
+    srcs = ["@nro_helm//charts:remediation_orchestrator_relay_agent_package_srcs"],
+    chart_root = "charts/remediation-orchestrator-relay-agent",
+    image = "//cmd/agent:agent.image.index",
+    tags = ["manual"],
+)
+
+nro_helm_oci(
+    name = "relay_agent_chart_with_image_oci",
+    chart = ":relay_agent_chart_with_image_package",
+    tags = ["manual"],
+)
+
+nro_oci_bundle(
+    name = "relay_agent_chart_with_image_bundle",
+    charts = [":relay_agent_chart_with_image_oci"],
+    image = "//cmd/agent:agent.image.index",
+    image_acquisition = "local-build-target",
+    tags = [
+        "manual",
+        "no-remote-cache",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 npm_link_all_packages(name = "node_modules")
 
 filegroup(
     name = "github_files",
-    srcs = glob([".github/**"]),
+    srcs = glob([".github/**"]) + ["//.github/guardwords:publication_checkers"],
     visibility = ["//visibility:public"],
 )
 
@@ -124,6 +154,7 @@ exports_files([
     ".bazelversion",
     ".github/scripts/codeql_report.js",
     ".github/scripts/release.py",
+    ".github/workflows/release.yml",
     ".nvmrc",
     "CONTRIBUTING.md",
     "LICENSE",

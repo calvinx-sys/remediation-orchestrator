@@ -6,11 +6,6 @@
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
 [![CI on main](https://github.com/dsx-ai-factory/remediation-orchestrator/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/dsx-ai-factory/remediation-orchestrator/actions/workflows/ci.yml?query=branch%3Amain)
 
-**Status:** This repository is being prepared for the Apache-2.0 distribution of
-Remediation Orchestrator. It currently contains a generated snapshot of the primary
-source tree. Changes made directly here can be replaced by the next projection.
-This snapshot does not announce public availability or production support.
-
 NVIDIA Remediation Orchestrator (NRO) is a repair, remediation, and maintenance engine for GPU
 infrastructure. It runs the automation that starts when a node is marked faulty
 or flagged for maintenance: diagnose the issue, take a remediation step, and
@@ -18,6 +13,19 @@ either return the node to service or hand it off through a ticket.
 
 NRO is intended for platform engineers, infrastructure operators, and cluster
 administrators who automate GPU node diagnostics, repairs, and maintenance.
+
+[Documentation](https://docs.nvidia.com/remediation-orchestrator) ·
+[Quickstart](#local-quickstart) · [Module catalog](MODULES.md) ·
+[Contributing](CONTRIBUTING.md)
+
+**Experimental:** NRO is intended for evaluation. Interfaces, configuration,
+and behavior may change incompatibly unless a module documents stronger guarantees.
+The [module catalog](MODULES.md) lists their lifecycles.
+Modules inherit the Experimental lifecycle by default. Check prerequisites before use.
+
+This repository is the primary source for NRO. Contributions follow the
+[fork and pull request process](CONTRIBUTING.md).
+See [SUPPORT.md](SUPPORT.md) for the evaluation support scope.
 
 Commands and configuration retain the historical `maestro` name, including
 `//cmd/maestro` and `MAESTRO_*` environment variables.
@@ -170,6 +178,13 @@ cd helm
 bazelisk test //...
 ```
 
+The [shared documentation sources](docs/) continue to publish through
+Docusaurus on GitHub Pages during the Fern transition. `bazel run //docs:sync`
+exports the operator guides and public API references into the committed Fern
+site. See [Fern publishing](.github/FERN.md) for authenticated staging and
+release-gated production publishing. Developer Helm manuals remain available
+through Docusaurus and their canonical source files.
+
 The [Docusaurus site sources](docs/) publish the Helm landing page, the guides under
 `helm/docs/`, the root design, Bazel and validation guides, and both chart READMEs
 under `/docs/deployment/helm/`, with the landing page at
@@ -205,7 +220,7 @@ register_workflow(run_diagnostic_command)
 This example requires the `command` module and a configured executor with
 access to the target node. To use it, save it as `diagnostic.star` in your script
 folder, configure the required modules and credentials, and start NRO with
-that configuration and folder. The credential-free quickstart configuration
+that configuration and folder. The credential-free `local_demo` configuration
 does not enable remote command execution.
 
 Once loaded, invoke it with a node ID from your deployment:
@@ -327,8 +342,12 @@ The current implementation and local setup have the following constraints:
 
 ## Module catalog
 
+The generated [module catalog](MODULES.md) lists every registered module and
+named family with its lifecycle. Registration names can differ from Go package
+names. Follow its Fern links for module summaries, prerequisites and setup.
+
 Modules provide building blocks for repair, remediation, and maintenance.
-The following groups are a navigation aid, with examples from this snapshot:
+The following groups are a navigation aid, with examples from the catalog:
 
 | Area | Example modules |
 | --- | --- |
@@ -342,12 +361,10 @@ The following groups are a navigation aid, with examples from this snapshot:
 | Fleet reliability | `recidivism`, `providerrecidivism`, `claim` |
 | Diagnosis support | `agent`, `llm`, `nico` |
 
-The [modules](modules/) directory holds every module in this snapshot.
-
-A module is included only after its source, dependencies, and external
-interfaces are suitable for the public projection. Inclusion does not enable
-a module automatically. Integrations may require additional configuration,
-credentials, or services. Documentation coverage varies by module.
+Browse the implementations in the [modules](modules/) directory. Enable and
+configure the modules your workflows need; inclusion in the repository does
+not enable a module in your deployment. Check the catalog for each module's
+lifecycle and prerequisites, including required credentials and services.
 
 Two starting points for exploring the module interfaces:
 
@@ -443,6 +460,8 @@ licensed API module. Review the API module's license again when updating its pin
 NOTICE AND DISCLAIMER: This software automatically retrieves, accesses or interacts with external materials. Those retrieved materials are not distributed with this software and are governed solely by separate terms, conditions and licenses. You are solely responsible for finding, reviewing and complying with all applicable terms, conditions, and licenses, and for verifying the security, integrity and suitability of any retrieved materials for your specific use case. This software is provided "AS IS", without warranty of any kind. The author makes no representations or warranties regarding any retrieved materials, and assumes no liability for any losses, damages, liabilities or legal consequences from your use or inability to use this software or any retrieved materials. Use this software and the retrieved materials at your own risk.
 
 ## Reporting issues
+
+See [SUPPORT.md](SUPPORT.md) for the support scope and request routes.
 
 For general usage or evaluation questions, use
 [GitHub Discussions](https://github.com/dsx-ai-factory/remediation-orchestrator/discussions).

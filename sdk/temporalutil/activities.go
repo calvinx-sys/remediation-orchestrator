@@ -181,6 +181,19 @@ func WithActivityScheduleToCloseTimeout(timeout time.Duration) ActivityOption {
 	}
 }
 
+// WithActivityMaximumAttempts caps retries. It copies the current policy so the
+// registered non-retryable error types survive the override.
+func WithActivityMaximumAttempts(maximumAttempts int32) ActivityOption {
+	return func(options *workflow.ActivityOptions) {
+		policy := temporal.RetryPolicy{}
+		if options.RetryPolicy != nil {
+			policy = *options.RetryPolicy
+		}
+		policy.MaximumAttempts = maximumAttempts
+		options.RetryPolicy = &policy
+	}
+}
+
 // ActivityOption is a function that modifies workflow.ActivityOptions
 type ActivityOption func(*workflow.ActivityOptions)
 

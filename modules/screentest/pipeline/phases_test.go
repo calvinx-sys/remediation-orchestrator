@@ -30,10 +30,10 @@ func TestRegisteredPhasesAreScopeSpecific(t *testing.T) {
 // A phase registered on one scope must be rejected on another. Without this the
 // registry is a global allowlist wearing a scope-shaped signature.
 func TestPhaseValidOnOneScopeIsRejectedOnAnother(t *testing.T) {
-	canary := TouchlessPipelineV3CanaryScope()
+	spec := TouchlessPipelineSpecScope()
 
-	if err := ValidatePhaseForScope(canary, PhaseFastInDomain); err != nil {
-		t.Fatalf("FAST_IN_DOMAIN should be valid on the v3 canary scope: %v", err)
+	if err := ValidatePhaseForScope(spec, PhaseFastInDomain); err != nil {
+		t.Fatalf("FAST_IN_DOMAIN should be valid on the spec scope: %v", err)
 	}
 
 	err := ValidatePhaseForScope(TouchlessPipelineScope(), PhaseFastInDomain)
@@ -90,23 +90,6 @@ func TestEveryRegisteredPhaseCarriesAScopeLevel(t *testing.T) {
 			if phase.Label == "" {
 				t.Errorf("%s phase %s has no display label", pipeline.ID, phase.Name)
 			}
-		}
-	}
-}
-
-func TestBothFastPhasesRegisteredOnCanaryScope(t *testing.T) {
-	phases, err := RegisteredPhases(TouchlessPipelineV3CanaryScope())
-	if err != nil {
-		t.Fatalf("RegisteredPhases(canary): %v", err)
-	}
-
-	seen := map[PhaseType]bool{}
-	for _, phase := range phases {
-		seen[phase.Name] = true
-	}
-	for _, want := range []PhaseType{PhaseFastInDomain, PhaseFastCrossDomain} {
-		if !seen[want] {
-			t.Errorf("canary scope is missing %s", want)
 		}
 	}
 }

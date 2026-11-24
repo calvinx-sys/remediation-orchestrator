@@ -51,11 +51,11 @@ func rackDetailPageWithQuery(t *testing.T, module *Module, domain, rack, rawQuer
 func TestFormatRackIndicatorsCell(t *testing.T) {
 	html := string(formatDomainIndicatorsCell(domainIndicatorsCell{
 		Notifications:   pipelineNotificationSummary{RackActions: 2},
-		RackActionsPath: "/screen-test/domain/domain-a/rack/rack-a?pipeline=touchless-v3&show_pre_reset_runs=true&tab=action-notifications",
+		RackActionsPath: "/screen-test/domain/domain-a/rack/rack-a?pipeline=touchless-spec-testing&show_pre_reset_runs=true&tab=action-notifications",
 	}))
 	for _, want := range []string{
 		`color="blue-cobalt"`, `name="exclamation-triangle"`, "Rack actions: 2",
-		`data-topology-indicator-url="/screen-test/domain/domain-a/rack/rack-a?pipeline=touchless-v3&amp;show_pre_reset_runs=true&amp;tab=action-notifications"`,
+		`data-topology-indicator-url="/screen-test/domain/domain-a/rack/rack-a?pipeline=touchless-spec-testing&amp;show_pre_reset_runs=true&amp;tab=action-notifications"`,
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("rack indicators missing %q: %s", want, html)
@@ -251,7 +251,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 	nodeID := "dcn-" + hostname
 	occurredAt := time.Now().UTC().Truncate(time.Second)
 	for _, orchestrationID := range []int64{1, 2} {
-		insertTaggedTestOrchestration(t, pool, ctx, orchestrationID, occurredAt, E2ETouchlessPipelineTag, pipeline.E2EV3CanaryTag)
+		insertTaggedTestOrchestration(t, pool, ctx, orchestrationID, occurredAt, pipeline.E2ETouchlessSpecPipelineTag)
 	}
 	if insertErr := history.Insert(ctx, pool, &history.ScreenTestHistory{
 		OccurredAt:       occurredAt,
@@ -285,7 +285,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		Channel:         "test-channel",
 		Status:          "NEEDS_ACTION",
 		ScriptName:      pipeline.TouchlessPipelineScriptName,
-		EntrypointName:  pipeline.TouchlessPipelineV3CanaryEntrypointName,
+		EntrypointName:  pipeline.TouchlessPipelineSpecEntrypointName,
 		NotificationKey: "rack-a-action",
 		PipelineRunID:   1,
 		DomainName:      "domain-a",
@@ -305,7 +305,8 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 	}
 
 	racks := hierarchy.Root().Child(topology.ScopeTypeDomain, "domain-a").ChildrenOfType(topology.ScopeTypeRack)
-	data, err := module.getDomainRacksData(ctx, "domain-a", racks, screenTestResultsViewTouchlessV3, htmlutil.TableRequest{
+	specView := screenTestResultsView(pipeline.PipelineTouchlessSpecTesting)
+	data, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{},
 	})
 	if err != nil {
@@ -348,7 +349,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		}
 	}
 
-	filtered, err := module.getDomainRacksData(ctx, "domain-a", racks, screenTestResultsViewTouchlessV3, htmlutil.TableRequest{
+	filtered, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{"rack": "rack-b"},
 	})
 	if err != nil {
@@ -358,21 +359,21 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		t.Errorf("filtered Rack rows = %#v, want only rack-b", filtered.Rows)
 	}
 
-	touchlessScope := pipeline.TouchlessPipelineV3CanaryScope()
+	specScope := pipeline.TouchlessPipelineSpecScope()
 	if _, resetErr := pool.Exec(ctx, `
 		INSERT INTO screentest_pipeline_resets
 			(tenant_uuid, script_name, entrypoint_name, datacenter_node_id, created_by, reset_at)
 		VALUES ($1, $2, $3, $4, 'test', $5)`,
 		tenant.DefaultTenantUUID,
-		touchlessScope.ScriptName,
-		touchlessScope.EntrypointName,
+		specScope.ScriptName,
+		specScope.EntrypointName,
 		nodeID,
 		occurredAt.Add(time.Minute),
 	); resetErr != nil {
 		t.Fatalf("insert pipeline reset: %v", resetErr)
 	}
 
-	resetAware, err := module.getDomainRacksData(ctx, "domain-a", racks, screenTestResultsViewTouchlessV3, htmlutil.TableRequest{
+	resetAware, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{"rack": "rack-a"},
 	})
 	if err != nil {
@@ -382,7 +383,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		t.Errorf("reset-aware rack SNST = %s, want %s", got, phaseCellNone)
 	}
 
-	withPreReset, err := module.getDomainRacksData(ctx, "domain-a", racks, screenTestResultsViewTouchlessV3, htmlutil.TableRequest{
+	withPreReset, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{
 			"rack":                "rack-a",
 			showPreResetRunsParam: "true",
@@ -395,7 +396,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		t.Errorf("pre-reset rack SNST = %s, want %s", got, phaseCellPart)
 	}
 
-	sorted, err := module.getDomainRacksData(ctx, "domain-a", racks, screenTestResultsViewTouchlessV3, htmlutil.TableRequest{
+	sorted, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "notifications", SortDir: htmlutil.SortDesc, Filters: map[string]string{},
 	})
 	if err != nil {

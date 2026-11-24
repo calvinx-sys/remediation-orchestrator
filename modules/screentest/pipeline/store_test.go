@@ -3941,7 +3941,7 @@ func TestNodeLastTransitionProdReadiness(t *testing.T) {
 	}
 }
 
-// A phase valid on the canary scope must be rejected when applied to a run created
+// A phase valid on the spec scope must be rejected when applied to a run created
 // under the live scope. The negative case is the test that matters -- a gate only
 // ever fed valid input is indistinguishable from no gate.
 func TestApplyNodeTransitionRejectsPhaseFromAnotherPipelineScope(t *testing.T) {
@@ -3957,7 +3957,7 @@ func TestApplyNodeTransitionRejectsPhaseFromAnotherPipelineScope(t *testing.T) {
 
 	_, _, err := ApplyNodeTransition(ctx, pool, transitionArgs, stateArgs)
 	if err == nil {
-		t.Fatal("ApplyNodeTransition should reject a canary-only phase on a live-scope run")
+		t.Fatal("ApplyNodeTransition should reject a spec-only phase on a live-scope run")
 	}
 	if !strings.Contains(err.Error(), string(PhaseFastInDomain)) {
 		t.Errorf("error %q should name the rejected phase", err)
@@ -3967,21 +3967,21 @@ func TestApplyNodeTransitionRejectsPhaseFromAnotherPipelineScope(t *testing.T) {
 	}
 }
 
-// The companion positive case: the same phase applied to a canary-scope run succeeds.
+// The companion positive case: the same phase applied to a spec-scope run succeeds.
 func TestApplyNodeTransitionAcceptsPhaseRegisteredForTheRunScope(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 
 	tenantUUID := uuid.New()
 	ctx := ctxWithTenant(t, tenantUUID)
-	canaryRun := createPipelineRunWithIdentity(t, ctx, pool, tenantUUID, "cross-scope-phase-accept",
-		testPipelineScriptName, TouchlessPipelineV3CanaryEntrypointName)
+	specRun := createPipelineRunWithIdentity(t, ctx, pool, tenantUUID, "cross-scope-phase-accept",
+		testPipelineScriptName, TouchlessPipelineSpecEntrypointName)
 	nodeID := "dcn-cross-scope-phase-accept"
 
-	transitionArgs := baseTransitionArgs(canaryRun.ID, nodeID, NodeTransitionPhaseStarted, PhaseFastInDomain)
+	transitionArgs := baseTransitionArgs(specRun.ID, nodeID, NodeTransitionPhaseStarted, PhaseFastInDomain)
 	stateArgs := baseStateArgs(nodeID, PhaseFastInDomain, PhaseStatusInProgress, PhaseFastInDomain)
 
 	if _, _, err := ApplyNodeTransition(ctx, pool, transitionArgs, stateArgs); err != nil {
-		t.Fatalf("ApplyNodeTransition should accept FAST_IN_DOMAIN on the canary-scope run: %v", err)
+		t.Fatalf("ApplyNodeTransition should accept FAST_IN_DOMAIN on the spec-scope run: %v", err)
 	}
 }
 
@@ -4021,7 +4021,7 @@ func TestCreatePipelineDomainThresholdOverrideRejectsPhaseFromAnotherScope(t *te
 		CreatedAt:      time.Date(2026, 7, 10, 11, 0, 0, 0, time.UTC),
 	})
 	if err == nil {
-		t.Fatal("CreatePipelineDomainThresholdOverride should reject a canary-only phase on a live-scope override")
+		t.Fatal("CreatePipelineDomainThresholdOverride should reject a spec-only phase on a live-scope override")
 	}
 	if !strings.Contains(err.Error(), string(PhaseFastInDomain)) {
 		t.Errorf("error %q should name the rejected phase", err)

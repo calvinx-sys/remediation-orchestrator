@@ -15,7 +15,6 @@ import (
 func TestValidateThresholdOverridePhasesNormalizesInPlace(t *testing.T) {
 	tests := []struct {
 		name       string
-		canary     bool
 		spec       bool
 		phases     []pipeline.PhaseType
 		wantErr    string
@@ -42,22 +41,17 @@ func TestValidateThresholdOverridePhasesNormalizesInPlace(t *testing.T) {
 			wantErr: `phase "MNST" is duplicated`,
 		},
 		{
-			name: "canary fast phases", canary: true,
+			name: "spec fast phases", spec: true,
 			phases:     []pipeline.PhaseType{"fast_in_domain", " fast_cross_domain ", "wlst"},
 			wantPhases: []pipeline.PhaseType{pipeline.PhaseFastInDomain, pipeline.PhaseFastCrossDomain, pipeline.PhaseWLST},
 		},
-		{name: "canary rejects main phase", canary: true, phases: []pipeline.PhaseType{pipeline.PhaseMNST}, wantErr: `phase "MNST" does not support`},
-		{name: "main rejects canary phase", phases: []pipeline.PhaseType{pipeline.PhaseFastInDomain}, wantErr: `phase "FAST_IN_DOMAIN" does not support`},
-		{name: "canary rejects snst", canary: true, phases: []pipeline.PhaseType{pipeline.PhaseSNST}, wantErr: `phase "SNST" does not support`},
+		{name: "main rejects spec phase", phases: []pipeline.PhaseType{pipeline.PhaseFastInDomain}, wantErr: `phase "FAST_IN_DOMAIN" does not support`},
 		{name: "spec domain phases", spec: true, phases: []pipeline.PhaseType{"mnst", "mrst", "wlst"}, wantPhases: []pipeline.PhaseType{pipeline.PhaseMNST, pipeline.PhaseMRST, pipeline.PhaseWLST}},
 		{name: "spec rejects snst", spec: true, phases: []pipeline.PhaseType{pipeline.PhaseSNST}, wantErr: `phase "SNST" does not support`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			scope := pipeline.TouchlessPipelineScope()
-			if tt.canary {
-				scope = pipeline.TouchlessPipelineV3CanaryScope()
-			}
 			if tt.spec {
 				scope = pipeline.TouchlessPipelineSpecScope()
 			}

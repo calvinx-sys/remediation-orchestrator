@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/history"
-	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenantcontext"
 )
@@ -77,7 +76,7 @@ func insertTaggedTestScreentestRun(t *testing.T, pool *pgxpool.Pool, ctx context
 
 func insertMainTestOrchestration(t *testing.T, pool *pgxpool.Pool, ctx context.Context, orchestrationID int64, occurredAt time.Time) {
 	t.Helper()
-	insertTaggedTestOrchestration(t, pool, ctx, orchestrationID, occurredAt, E2ETouchlessPipelineTag, pipeline.MainPipelineTag)
+	insertTaggedTestOrchestration(t, pool, ctx, orchestrationID, occurredAt, E2ETouchlessPipelineTag)
 }
 
 func insertTaggedTestOrchestration(t *testing.T, pool *pgxpool.Pool, ctx context.Context, orchestrationID int64, occurredAt time.Time, tags ...string) {

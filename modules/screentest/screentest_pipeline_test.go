@@ -29,6 +29,8 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/identity"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenantcontext"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/worker"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
 )
@@ -163,25 +165,25 @@ def main():
     if current.node_id_filter != "gpu-rack-b140-T[01-18]":
         fail("unexpected active filter: {}".format(current.node_id_filter))
 
-    canary_appended = screentest.append_e2e_eligible_nodes_filter(
+    spec_appended = screentest.append_e2e_eligible_nodes_filter(
         "gpu-rack-b200-T[01-18]",
-        reason = "add v3 canary racks",
-        pipeline_entrypoint_name = "pipeline_main_v3_canary",
+        reason = "add spec racks",
+        pipeline_entrypoint_name = "pipeline_spec_main",
     )
-    if canary_appended.reason != "add v3 canary racks":
-        fail("unexpected canary append reason: {}".format(canary_appended.reason))
+    if spec_appended.reason != "add spec racks":
+        fail("unexpected spec append reason: {}".format(spec_appended.reason))
 
-    canary_replaced = screentest.set_e2e_eligible_nodes_filter(
+    spec_replaced = screentest.set_e2e_eligible_nodes_filter(
         "gpu-rack-b201-T[01-18]",
-        reason = "replace v3 canary racks",
-        pipeline_entrypoint_name = "pipeline_main_v3_canary",
+        reason = "replace spec racks",
+        pipeline_entrypoint_name = "pipeline_spec_main",
     )
-    if canary_replaced.current_node_id_filter != "gpu-rack-b201-T[01-18]":
-        fail("unexpected canary set current filter: {}".format(canary_replaced.current_node_id_filter))
+    if spec_replaced.current_node_id_filter != "gpu-rack-b201-T[01-18]":
+        fail("unexpected spec set current filter: {}".format(spec_replaced.current_node_id_filter))
 
-    canary_current = screentest.get_e2e_eligible_nodes_filter(pipeline_entrypoint_name = "pipeline_main_v3_canary")
-    if canary_current.node_id_filter != "gpu-rack-b140-T[01-18]":
-        fail("unexpected canary active filter: {}".format(canary_current.node_id_filter))
+    spec_current = screentest.get_e2e_eligible_nodes_filter(pipeline_entrypoint_name = "pipeline_spec_main")
+    if spec_current.node_id_filter != "gpu-rack-b140-T[01-18]":
+        fail("unexpected spec active filter: {}".format(spec_current.node_id_filter))
 	`})
 	if err != nil {
 		t.Fatalf("load script: %v", err)
@@ -215,8 +217,8 @@ def main():
 	if gotAppendArgs[0].Reason != "add racks" {
 		t.Fatalf("append reason = %q, want add racks", gotAppendArgs[0].Reason)
 	}
-	if gotAppendArgs[1].Scope != pipeline.TouchlessPipelineV3CanaryScope() {
-		t.Fatalf("canary append scope = %#v, want %#v", gotAppendArgs[1].Scope, pipeline.TouchlessPipelineV3CanaryScope())
+	if gotAppendArgs[1].Scope != pipeline.TouchlessPipelineSpecScope() {
+		t.Fatalf("spec append scope = %#v, want %#v", gotAppendArgs[1].Scope, pipeline.TouchlessPipelineSpecScope())
 	}
 	if setCalls != 4 {
 		t.Fatalf("set activity calls = %d, want 4", setCalls)
@@ -236,8 +238,8 @@ def main():
 	if gotSetArgs[2].NodeIDFilter != pipeline.PipelineEligibleNodesFilterAllObserved {
 		t.Fatalf("all observed node_id_filter = %q, want %q", gotSetArgs[2].NodeIDFilter, pipeline.PipelineEligibleNodesFilterAllObserved)
 	}
-	if gotSetArgs[3].Scope != pipeline.TouchlessPipelineV3CanaryScope() {
-		t.Fatalf("canary set scope = %#v, want %#v", gotSetArgs[3].Scope, pipeline.TouchlessPipelineV3CanaryScope())
+	if gotSetArgs[3].Scope != pipeline.TouchlessPipelineSpecScope() {
+		t.Fatalf("spec set scope = %#v, want %#v", gotSetArgs[3].Scope, pipeline.TouchlessPipelineSpecScope())
 	}
 	if getCalls != 2 {
 		t.Fatalf("get activity calls = %d, want 2", getCalls)
@@ -245,8 +247,8 @@ def main():
 	if gotGetArgs[0].Scope != pipeline.TouchlessPipelineScope() {
 		t.Fatalf("get scope = %#v, want %#v", gotGetArgs[0].Scope, pipeline.TouchlessPipelineScope())
 	}
-	if gotGetArgs[1].Scope != pipeline.TouchlessPipelineV3CanaryScope() {
-		t.Fatalf("canary get scope = %#v, want %#v", gotGetArgs[1].Scope, pipeline.TouchlessPipelineV3CanaryScope())
+	if gotGetArgs[1].Scope != pipeline.TouchlessPipelineSpecScope() {
+		t.Fatalf("spec get scope = %#v, want %#v", gotGetArgs[1].Scope, pipeline.TouchlessPipelineSpecScope())
 	}
 }
 
@@ -301,7 +303,7 @@ func TestPipelineDomainThresholdOverrideStarlarkHelpers(t *testing.T) {
 		getCalls++
 		gotGetArgs = append(gotGetArgs, args)
 		overrideID := int64(101)
-		if args.Scope == pipeline.TouchlessPipelineV3CanaryScope() {
+		if args.Scope == pipeline.TouchlessPipelineSpecScope() {
 			overrideID = 201
 		}
 		return &pipeline.GetActivePipelineDomainThresholdOverridesResult{
@@ -413,23 +415,23 @@ def main():
     if used.overrides[0].used_at != "2026-07-14T11:45:00Z":
         fail("unexpected used_at: {}".format(used.overrides[0].used_at))
 
-    canary_created = screentest.create_e2e_domain_threshold_override(
+    spec_created = screentest.create_e2e_domain_threshold_override(
         "gpu-rack-b200",
         ["MNST", "MRST"],
         12,
-        override_reason = "v3 canary threshold",
-        pipeline_entrypoint_name = "pipeline_main_v3_canary",
+        override_reason = "spec threshold",
+        pipeline_entrypoint_name = "pipeline_spec_main",
     )
-    if len(canary_created.overrides) != 2:
-        fail("unexpected canary created override count: {}".format(len(canary_created.overrides)))
+    if len(spec_created.overrides) != 2:
+        fail("unexpected spec created override count: {}".format(len(spec_created.overrides)))
 
-    canary_active = screentest.get_active_e2e_domain_threshold_overrides(pipeline_entrypoint_name = "pipeline_main_v3_canary")
-    if len(canary_active.overrides) != 1:
-        fail("unexpected canary active override count: {}".format(len(canary_active.overrides)))
+    spec_active = screentest.get_active_e2e_domain_threshold_overrides(pipeline_entrypoint_name = "pipeline_spec_main")
+    if len(spec_active.overrides) != 1:
+        fail("unexpected spec active override count: {}".format(len(spec_active.overrides)))
 
-    canary_used = screentest.mark_e2e_domain_threshold_overrides_used([canary_active.overrides[0].id], pipeline_entrypoint_name = "pipeline_main_v3_canary")
-    if len(canary_used.overrides) != 1:
-        fail("unexpected canary used override count: {}".format(len(canary_used.overrides)))
+    spec_used = screentest.mark_e2e_domain_threshold_overrides_used([spec_active.overrides[0].id], pipeline_entrypoint_name = "pipeline_spec_main")
+    if len(spec_used.overrides) != 1:
+        fail("unexpected spec used override count: {}".format(len(spec_used.overrides)))
 `})
 	if err != nil {
 		t.Fatalf("load script: %v", err)
@@ -466,8 +468,8 @@ def main():
 	if gotCreateArgs[0].MinNodes != 15 {
 		t.Fatalf("create min_nodes = %d, want 15", gotCreateArgs[0].MinNodes)
 	}
-	if gotCreateArgs[1].Scope != pipeline.TouchlessPipelineV3CanaryScope() {
-		t.Fatalf("canary create scope = %#v, want %#v", gotCreateArgs[1].Scope, pipeline.TouchlessPipelineV3CanaryScope())
+	if gotCreateArgs[1].Scope != pipeline.TouchlessPipelineSpecScope() {
+		t.Fatalf("spec create scope = %#v, want %#v", gotCreateArgs[1].Scope, pipeline.TouchlessPipelineSpecScope())
 	}
 	if getCalls != 2 {
 		t.Fatalf("get activity calls = %d, want 2", getCalls)
@@ -475,8 +477,8 @@ def main():
 	if gotGetArgs[0].Scope != pipeline.TouchlessPipelineScope() {
 		t.Fatalf("get scope = %#v, want %#v", gotGetArgs[0].Scope, pipeline.TouchlessPipelineScope())
 	}
-	if gotGetArgs[1].Scope != pipeline.TouchlessPipelineV3CanaryScope() {
-		t.Fatalf("canary get scope = %#v, want %#v", gotGetArgs[1].Scope, pipeline.TouchlessPipelineV3CanaryScope())
+	if gotGetArgs[1].Scope != pipeline.TouchlessPipelineSpecScope() {
+		t.Fatalf("spec get scope = %#v, want %#v", gotGetArgs[1].Scope, pipeline.TouchlessPipelineSpecScope())
 	}
 	if markCalls != 2 {
 		t.Fatalf("mark-used activity calls = %d, want 2", markCalls)
@@ -487,11 +489,11 @@ def main():
 	if !slices.Equal(gotMarkArgs[0].OverrideIDs, []int64{101}) {
 		t.Fatalf("mark-used override_ids = %#v, want [101]", gotMarkArgs[0].OverrideIDs)
 	}
-	if gotMarkArgs[1].Scope != pipeline.TouchlessPipelineV3CanaryScope() {
-		t.Fatalf("canary mark-used scope = %#v, want %#v", gotMarkArgs[1].Scope, pipeline.TouchlessPipelineV3CanaryScope())
+	if gotMarkArgs[1].Scope != pipeline.TouchlessPipelineSpecScope() {
+		t.Fatalf("spec mark-used scope = %#v, want %#v", gotMarkArgs[1].Scope, pipeline.TouchlessPipelineSpecScope())
 	}
 	if !slices.Equal(gotMarkArgs[1].OverrideIDs, []int64{201}) {
-		t.Fatalf("canary mark-used override_ids = %#v, want [201]", gotMarkArgs[1].OverrideIDs)
+		t.Fatalf("spec mark-used override_ids = %#v, want [201]", gotMarkArgs[1].OverrideIDs)
 	}
 }
 
@@ -545,6 +547,28 @@ func TestPipelineActivityValidationErrorsAreNonRetryable(t *testing.T) {
 	assertNonRetryableApplicationError(t, err)
 	if !strings.Contains(err.Error(), `phase "SNST" does not support domain threshold overrides`) {
 		t.Fatalf("error = %q, want unsupported SNST phase", err)
+	}
+}
+
+func TestSetPipelineEligibleNodesFilterWithoutSlurm(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.NewMaestroTestDB(t)
+	sta := &screentestActivities{module: &Module{pool: pool}}
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
+	ctx = identity.WithIdentity(ctx, identity.ForUser("user@fixture.example.com", ""))
+
+	result, err := sta.setPipelineEligibleNodesFilter(ctx, pipeline.SetPipelineEligibleNodesFilterArgs{
+		Scope:        pipeline.TouchlessPipelineScope(),
+		NodeIDFilter: "gpu-node-a1",
+	})
+	if err != nil {
+		t.Fatalf("set filter without a Slurm provider: %v", err)
+	}
+	if result.CurrentNodeIDFilter != "gpu-node-a1" {
+		t.Fatalf("current filter = %q, want gpu-node-a1", result.CurrentNodeIDFilter)
+	}
+	if len(result.Warnings) != 0 {
+		t.Fatalf("warnings = %v, want none without a Slurm provider", result.Warnings)
 	}
 }
 

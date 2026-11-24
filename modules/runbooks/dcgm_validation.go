@@ -4,7 +4,6 @@
 package runbooks
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -35,8 +34,6 @@ type DcgmValidationResult struct {
 	Results   *report.Report
 	StartedAt time.Time
 	Evidence  *DCGMExecutionEvidence
-	// Publication needs producer bytes; keep them out of historical result payloads.
-	wfrunReport json.RawMessage
 }
 
 // DCGMExecutionEvidence retains bounded process metadata from the terminal
@@ -65,11 +62,10 @@ type dcgmOuterRetryPolicy struct {
 }
 
 func dcgmValidationImpl(ctx workflow.Context, m *Module, args *DcgmValidationArgs) (result *DcgmValidationResult, err error) {
-	version := workflow.GetVersion(ctx, "runbooks-dcgm-direct-ssh", workflow.DefaultVersion, 3)
+	version := workflow.GetVersion(ctx, "runbooks-dcgm-direct-ssh", workflow.DefaultVersion, 4)
 	if version == 3 && args.publishResults {
-		// Missing evidence must escape non-fail-fast validation, including when
-		// runner selection or wfrun preparation fails before publication begins.
-		// Preserve historical error handling and existing publication failures.
+		// Version 3 histories returned every failure that was not a publication
+		// failure as a missing result. Keep that error for their replay.
 		defer func() {
 			var publicationErr *dcgmPublicationError
 			var unavailableErr *dcgmResultUnavailableError
@@ -97,33 +93,22 @@ func dcgmValidationImpl(ctx workflow.Context, m *Module, args *DcgmValidationArg
 		if !directSSHEnabled {
 			return dcgmValidationLegacyImpl(ctx, m, args)
 		}
-	case 2:
-		// Preserve SSH without a flag lookup for existing version-two histories.
+	case 2, 4:
 	case 3:
-		useWfrun, err := m.featureFlags.IsEnabled(ctx, dcgmWfrunFeatureFlag)
+		// Version 3 looked up the removed wfrun opt-in before it selected SSH.
+		// Keep the lookup so that its histories replay, and ignore the value.
+		_, err := m.featureFlags.IsEnabled(ctx, dcgmWfrunFeatureFlag)
 		if temporal.IsCanceledError(err) {
 			return nil, err
 		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if err != nil {
-			workflow.GetLogger(ctx).Warn(
-				"Failed to check DCGM wfrun feature flag; using SSH",
-				"feature_flag", dcgmWfrunFeatureFlag,
-				"error", err,
-			)
-		} else if useWfrun {
-			if args.publishResults {
-				return dcgmValidationWithPublication(ctx, m, args, true)
-			}
-			return dcgmValidationLegacyImpl(ctx, m, args)
-		}
 	default:
 		return nil, fmt.Errorf("unsupported DCGM execution version %d", version)
 	}
 	if args.publishResults && workflow.GetVersion(ctx, "runbooks-dcgm-result-publication", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
-		return dcgmValidationWithPublication(ctx, m, args, false)
+		return dcgmValidationWithPublicationImpl(ctx, m, args)
 	}
 	return dcgmValidationDirectSSHImpl(ctx, m, args)
 }
@@ -185,7 +170,7 @@ func dcgmValidationLegacyImpl(ctx workflow.Context, m *Module, args *DcgmValidat
 	}
 
 	return &DcgmValidationResult{
-		Results: wfrunResult.resultsReport, wfrunReport: wfrunResult.rawResultsReport,
+		Results: wfrunResult.resultsReport,
 	}, nil
 }
 

@@ -94,9 +94,8 @@ func NormalizePhaseToken(raw string) PhaseType {
 
 func registeredPhasesByScope() map[PipelineScope][]RegisteredPhase {
 	return map[PipelineScope][]RegisteredPhase{
-		TouchlessPipelineScope():         livePipelinePhases(),
-		TouchlessPipelineV3CanaryScope(): v3CanaryPipelinePhases(),
-		TouchlessPipelineSpecScope():     specPipelinePhases(),
+		TouchlessPipelineScope():     livePipelinePhases(),
+		TouchlessPipelineSpecScope(): specPipelinePhases(),
 	}
 }
 
@@ -119,41 +118,6 @@ func livePipelinePhases() []RegisteredPhase {
 		{
 			Name:                 PhaseMRST,
 			Label:                "MRST",
-			ColorToken:           "teal-cyan",
-			ScopeLevel:           ScopeLevelDomain,
-			ReservationConfigKey: "MRST_WLST_RESERVATION",
-		},
-		{
-			Name:                 PhaseWLST,
-			Label:                "WLST",
-			ColorToken:           "green-grass",
-			ScopeLevel:           ScopeLevelDomain,
-			ReservationConfigKey: "MRST_WLST_RESERVATION",
-		},
-	}
-}
-
-// v3CanaryPipelinePhases mirrors the live pipeline's phase order with SNST/WLST
-// unchanged and MNST/MRST replaced by the canary's fast phases.
-func v3CanaryPipelinePhases() []RegisteredPhase {
-	return []RegisteredPhase{
-		{
-			Name:                 PhaseSNST,
-			Label:                "SNST",
-			ColorToken:           "blue-cobalt",
-			ScopeLevel:           ScopeLevelDomain,
-			ReservationConfigKey: "SNST_MNST_RESERVATION",
-		},
-		{
-			Name:                 PhaseFastInDomain,
-			Label:                "FAST_IN_DOMAIN",
-			ColorToken:           "purple-violet",
-			ScopeLevel:           ScopeLevelDomain,
-			ReservationConfigKey: "SNST_MNST_RESERVATION",
-		},
-		{
-			Name:                 PhaseFastCrossDomain,
-			Label:                "FAST_CROSS_DOMAIN",
 			ColorToken:           "teal-cyan",
 			ScopeLevel:           ScopeLevelDomain,
 			ReservationConfigKey: "MRST_WLST_RESERVATION",
