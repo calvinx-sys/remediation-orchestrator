@@ -72,6 +72,7 @@ export type PipelineOverviewStats = {
 
 export type PipelineGraphView = {
     pipeline: string // pipeline variant, e.g.: 'touchless', 'sniff'
+    pipelineName: string // registry name; the log links select it, or the log lands on the first registered pipeline
     phases: PhaseNode[]
     edges: PhaseEdge[]
     handoffs: HandoffNode[]

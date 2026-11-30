@@ -32,6 +32,7 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/objectstore"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/history"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline/pipelinetest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/results"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/results/parser"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/slurm"
@@ -156,6 +157,11 @@ func TestHandleTouchlessPipelineStateSummary(t *testing.T) {
 	if got.Pipeline != "touchless" {
 		t.Fatalf("pipeline = %q, want touchless", got.Pipeline)
 	}
+	// the page's log links select this name; without it they land on
+	// whichever registered pipeline sorts first
+	if got.PipelineName != pipeline.E2ETouchlessPipelineTag {
+		t.Fatalf("pipelineName = %q, want %q", got.PipelineName, pipeline.E2ETouchlessPipelineTag)
+	}
 	if got.UpdatedAt == "" {
 		t.Fatal("updatedAt is empty")
 	}
@@ -227,6 +233,7 @@ func TestTouchlessPipelineLogHidesRetiredDomains(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenantUUID := uuid.New()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenantUUID.String())
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, nil)
 	pipelineRun := createTouchlessPipelineRunForUITest(t, ctx, pool, tenantUUID)
 
 	record := func(nodeID, hostname, domainName string) {
@@ -349,6 +356,7 @@ func TestTouchlessPipelineLogProviderFiltersAndGroups(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenantUUID := uuid.New()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenantUUID.String())
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, nil)
 	pipelineRun := createTouchlessPipelineRunForUITest(t, ctx, pool, tenantUUID)
 
 	record := func(nodeID, hostname, domainName string, transitionType pipeline.NodeTransitionType, phase pipeline.PhaseType, reasonCode pipeline.ReasonCodeType, reason string) {
@@ -6137,6 +6145,11 @@ func TestHandleMetricCompareData_RejectsOversized(t *testing.T) {
 
 func createTouchlessPipelineRunForUITest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tenantUUID uuid.UUID) *pipeline.PipelineRun {
 	t.Helper()
+	return createPipelineRunForUITest(t, ctx, pool, tenantUUID, pipeline.TouchlessPipelineScope())
+}
+
+func createPipelineRunForUITest(t *testing.T, ctx context.Context, pool *pgxpool.Pool, tenantUUID uuid.UUID, scope pipeline.PipelineScope) *pipeline.PipelineRun {
+	t.Helper()
 
 	var scriptWorkflowRunID int64
 	if err := pool.QueryRow(ctx, `
@@ -6148,16 +6161,16 @@ func createTouchlessPipelineRunForUITest(t *testing.T, ctx context.Context, pool
 		RETURNING id
 	`, pgx.NamedArgs{
 		"tenant_uuid": tenantUUID,
-		"workflow_id": "wf-touchless-state-summary-" + tenantUUID.String(),
-		"run_id":      "run-touchless-state-summary-" + tenantUUID.String(),
-		"script_name": pipeline.TouchlessPipelineScriptName,
+		"workflow_id": "wf-" + scope.EntrypointName + "-" + tenantUUID.String(),
+		"run_id":      "run-" + scope.EntrypointName + "-" + tenantUUID.String(),
+		"script_name": scope.ScriptName,
 	}).Scan(&scriptWorkflowRunID); err != nil {
 		t.Fatalf("insert script_workflow_runs: %v", err)
 	}
 
 	run, err := pipeline.GetOrCreatePipelineRun(ctx, pool, pipeline.GetOrCreatePipelineRunArgs{
 		ScriptWorkflowRunID: scriptWorkflowRunID,
-		Scope:               pipeline.TouchlessPipelineScope(),
+		Scope:               scope,
 	})
 	if err != nil {
 		t.Fatalf("GetOrCreatePipelineRun: %v", err)

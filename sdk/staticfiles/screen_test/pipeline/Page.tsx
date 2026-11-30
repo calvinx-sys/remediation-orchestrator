@@ -10,8 +10,11 @@ type PageProps = {
     overviewStats: PipelineOverviewStats | null
 }
 
-function touchlessLogParams(): URLSearchParams {
+// touchlessLogParams names the page's own pipeline, since the log otherwise lands on the first
+// registered pipeline, which need not be this one
+function touchlessLogParams(pipelineName: string): URLSearchParams {
     const params = new URLSearchParams()
+    params.set('pipeline', pipelineName)
     const tenant = new URLSearchParams(window.location.search).get('tenant')
     if (tenant) {
         params.set('tenant', tenant)
@@ -19,8 +22,11 @@ function touchlessLogParams(): URLSearchParams {
     return params
 }
 
-function touchlessLogHrefForHostname(hostname: string): string {
-    const params = touchlessLogParams()
+function touchlessLogHrefForHostname(
+    pipelineName: string,
+    hostname: string
+): string {
+    const params = touchlessLogParams(pipelineName)
     params.set('filter_hostname', hostname)
     params.set('group_by', 'domain_name')
     return `/screen-test/pipeline/touchless/log?${params.toString()}`
@@ -31,8 +37,8 @@ function touchlessLogHrefForHostname(hostname: string): string {
 // only has to point at the filter, not enumerate a hostname list itself. domain_status=active
 // is explicit (not left as the default) because the tile's count is itself already restricted
 // to active-domain nodes -- stating it here documents that invariant instead of relying on it.
-function touchlessLogHrefForMissing(): string {
-    const params = touchlessLogParams()
+function touchlessLogHrefForMissing(pipelineName: string): string {
+    const params = touchlessLogParams(pipelineName)
     params.set('filter_is_missing', 'true')
     params.set('filter_domain_status', 'active')
     params.set('latest_only', 'true')
@@ -44,7 +50,7 @@ export function Page({ graph, overviewStats }: PageProps) {
     // ready/running/failed -- one combined link off the overview tile, not one per tank.
     const missingLogHref =
         (overviewStats?.missingCount ?? 0) > 0
-            ? touchlessLogHrefForMissing()
+            ? touchlessLogHrefForMissing(graph.pipelineName)
             : undefined
 
     return (
@@ -60,7 +66,9 @@ export function Page({ graph, overviewStats }: PageProps) {
             />
             <PipelineCanvas
                 graph={graph}
-                nodeHrefFromHostname={touchlessLogHrefForHostname}
+                nodeHrefFromHostname={(hostname) =>
+                    touchlessLogHrefForHostname(graph.pipelineName, hostname)
+                }
             />
         </>
     )

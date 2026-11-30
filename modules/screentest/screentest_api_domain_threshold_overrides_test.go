@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/neilotoole/slogt"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
@@ -77,7 +76,7 @@ func TestHandleCreateDomainThresholdOverride(t *testing.T) {
 
 	// SNST too: any phase in the spec may take an override
 	body := `{"domain":"dom1","phases":["SNST","MNST","MRST","WLST"],"min_nodes":1,"override_reason":"approved reduced cohort"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides", bytes.NewBufferString(body)).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides?pipeline="+pipeline.E2ETouchlessPipelineTag, bytes.NewBufferString(body)).WithContext(ctx)
 	rec := httptest.NewRecorder()
 	module.handleCreateDomainThresholdOverride(rec, req)
 	if rec.Code != http.StatusCreated {
@@ -119,7 +118,7 @@ func TestHandleCreateDomainThresholdOverrideNormalizesPhaseCase(t *testing.T) {
 	}
 
 	body := `{"domain":"dom1","phases":["mnst"," Mrst "],"min_nodes":1,"override_reason":"lowercase phase check"}`
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides", bytes.NewBufferString(body)).WithContext(ctx)
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides?pipeline="+pipeline.E2ETouchlessPipelineTag, bytes.NewBufferString(body)).WithContext(ctx)
 	rec := httptest.NewRecorder()
 	module.handleCreateDomainThresholdOverride(rec, req)
 	if rec.Code != http.StatusCreated {
@@ -160,7 +159,7 @@ func TestDomainThresholdOverridePipelineIsolation(t *testing.T) {
 	module := &Module{logger: slogt.New(t), pool: pool, topologyProvider: &mockTopologyProvider{
 		topology: &topology.Topology{Blocks: []*topology.Block{block}},
 	}}
-	for _, query := range []string{"", "?pipeline=e2e_touchless_spec_pipeline"} {
+	for _, query := range []string{"?pipeline=" + pipeline.E2ETouchlessPipelineTag, "?pipeline=e2e_touchless_spec_pipeline"} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides"+query,
 			strings.NewReader(`{"domain":"domain-a","phases":["WLST"],"min_nodes":1}`)).WithContext(ctx)
 		rec := httptest.NewRecorder()
@@ -214,71 +213,57 @@ func TestDomainThresholdOverridePipelineIsolation(t *testing.T) {
 	}
 }
 
-// a write naming no pipeline lands on the touchless pipeline even when another
-// pipeline sorts first, and is refused when the touchless pipeline is not
-// registered, never redirected to the first registered pipeline
-func TestCreateDomainThresholdOverrideWithoutPipelineTargetsTouchless(t *testing.T) {
+// a write that names no registered pipeline is refused with the pipelines it
+// could name, never landed on a default, so it cannot gate a pipeline the
+// caller did not choose
+func TestDomainThresholdOverrideRequiresRegisteredPipeline(t *testing.T) {
 	t.Parallel()
-	// sorts ahead of the touchless pipeline's name
-	const otherName = "aaa_first"
-	setup := func(t *testing.T, registerTouchless bool) (*Module, context.Context, *pgxpool.Pool) {
-		t.Helper()
-		pool := dbtest.NewMaestroTestDB(t)
-		ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{
-			SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID},
-		})
-		wlst := []pipeline.SpecPhase{{Name: pipeline.PhaseWLST, ScopeLevel: pipeline.ScopeLevelDomain}}
-		pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineSpecScope(), otherName, wlst)
-		if registerTouchless {
-			pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, wlst)
-		}
-		block := topology.NewBlock(0, "domain-a", "", []string{"node-a", "node-b"})
-		block.DomainName = "domain-a"
-		module := &Module{logger: slogt.New(t), pool: pool, topologyProvider: &mockTopologyProvider{
-			topology: &topology.Topology{Blocks: []*topology.Block{block}},
-		}}
-		return module, ctx, pool
+	const (
+		listed = "threshold overrides require a pipeline; registered pipelines:\n  - " + liveResultsView + "\n  - " + specResultsView + "\n"
+		none   = "threshold overrides require a pipeline; no pipelines are registered\n"
+	)
+	tests := []struct {
+		name     string
+		seed     bool
+		query    string
+		wantBody string
+	}{
+		{name: "missing pipeline", seed: true, query: "", wantBody: listed},
+		{name: "unknown pipeline", seed: true, query: "?pipeline=unknown", wantBody: listed},
+		{name: "manual view", seed: true, query: "?pipeline=" + screenTestResultsViewManual, wantBody: listed},
+		{name: "none registered", query: "", wantBody: none},
+		{name: "none registered naming one", query: "?pipeline=" + liveResultsView, wantBody: none},
 	}
-	create := func(t *testing.T, module *Module, ctx context.Context) *httptest.ResponseRecorder {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides",
-			strings.NewReader(`{"domain":"domain-a","phases":["WLST"],"min_nodes":1}`)).WithContext(ctx)
-		rec := httptest.NewRecorder()
-		module.handleCreateDomainThresholdOverride(rec, req)
-		return rec
-	}
-	activeCount := func(t *testing.T, ctx context.Context, pool *pgxpool.Pool, scope pipeline.PipelineScope) int {
-		t.Helper()
-		result, err := pipeline.GetActivePipelineDomainThresholdOverrides(ctx, pool, pipeline.GetActivePipelineDomainThresholdOverridesArgs{Scope: scope})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return len(result.Overrides)
-	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			pool := dbtest.NewMaestroTestDB(t)
+			ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
+			if tt.seed {
+				seedTouchlessPipelines(t, ctx, pool)
+			}
+			block := topology.NewBlock(0, "domain-a", "", []string{"node-a", "node-b"})
+			block.DomainName = "domain-a"
+			module := &Module{logger: slogt.New(t), pool: pool, topologyProvider: &mockTopologyProvider{
+				topology: &topology.Topology{Blocks: []*topology.Block{block}},
+			}}
 
-	t.Run("touchless registered", func(t *testing.T) {
-		t.Parallel()
-		module, ctx, pool := setup(t, true)
-		if rec := create(t, module, ctx); rec.Code != http.StatusCreated {
-			t.Fatalf("create: %d %s, want 201", rec.Code, rec.Body.String())
-		}
-		if got := activeCount(t, ctx, pool, pipeline.TouchlessPipelineScope()); got != 1 {
-			t.Errorf("touchless overrides = %d, want 1", got)
-		}
-		if got := activeCount(t, ctx, pool, pipeline.TouchlessPipelineSpecScope()); got != 0 {
-			t.Errorf("%s overrides = %d, want 0", otherName, got)
-		}
-	})
-	t.Run("touchless not registered", func(t *testing.T) {
-		t.Parallel()
-		module, ctx, pool := setup(t, false)
-		if rec := create(t, module, ctx); rec.Code != http.StatusBadRequest {
-			t.Fatalf("create: %d %s, want 400", rec.Code, rec.Body.String())
-		}
-		if got := activeCount(t, ctx, pool, pipeline.TouchlessPipelineSpecScope()); got != 0 {
-			t.Errorf("%s overrides = %d, want 0", otherName, got)
-		}
-	})
+			createRec := httptest.NewRecorder()
+			module.handleCreateDomainThresholdOverride(createRec, httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides"+tt.query,
+				strings.NewReader(`{"domain":"domain-a","phases":["WLST"],"min_nodes":1}`)).WithContext(ctx))
+			revokeReq := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides/1/revoke"+tt.query, nil).WithContext(ctx)
+			revokeReq.SetPathValue("overrideID", "1")
+			revokeRec := httptest.NewRecorder()
+			module.handleRevokeDomainThresholdOverride(revokeRec, revokeReq)
+
+			for handler, rec := range map[string]*httptest.ResponseRecorder{"create": createRec, "revoke": revokeRec} {
+				if rec.Code != http.StatusBadRequest || rec.Body.String() != tt.wantBody {
+					t.Errorf("%s response = %d %q, want 400 %q", handler, rec.Code, rec.Body.String(), tt.wantBody)
+				}
+			}
+		})
+	}
 }
 
 func TestHandleCreateDomainThresholdOverrideRejectsInvalidRequest(t *testing.T) {
@@ -318,7 +303,7 @@ func TestHandleCreateDomainThresholdOverrideRejectsInvalidRequest(t *testing.T) 
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides", strings.NewReader(tt.body)).WithContext(ctx)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides?pipeline="+pipeline.E2ETouchlessPipelineTag, strings.NewReader(tt.body)).WithContext(ctx)
 			rec := httptest.NewRecorder()
 			module.handleCreateDomainThresholdOverride(rec, req)
 			if rec.Code != tt.wantStatus || !strings.Contains(rec.Body.String(), tt.wantBody) {
@@ -353,7 +338,7 @@ func TestHandleRevokeDomainThresholdOverride(t *testing.T) {
 	}
 	overrideID := created.Overrides[0].ID
 
-	endpoint := fmt.Sprintf("/api/v1/screen-test/domain-threshold-overrides/%d/revoke", overrideID)
+	endpoint := fmt.Sprintf("/api/v1/screen-test/domain-threshold-overrides/%d/revoke?pipeline=%s", overrideID, pipeline.E2ETouchlessPipelineTag)
 	req := httptest.NewRequest(http.MethodPost, endpoint, nil).WithContext(ctx)
 	req.SetPathValue("overrideID", fmt.Sprintf("%d", overrideID))
 	rec := httptest.NewRecorder()
@@ -396,29 +381,12 @@ func TestHandleRevokeDomainThresholdOverride(t *testing.T) {
 	}
 }
 
-// an unregistered scope is the caller's mistake, so revoke answers it as the
-// create handler does rather than as a server fault
-func TestHandleRevokeDomainThresholdOverrideRejectsUnregisteredScope(t *testing.T) {
-	t.Parallel()
-	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{
-		SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID},
-	})
-	module := &Module{logger: slogt.New(t), pool: dbtest.NewMaestroTestDB(t)}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides/1/revoke", nil).WithContext(ctx)
-	req.SetPathValue("overrideID", "1")
-	rec := httptest.NewRecorder()
-	module.handleRevokeDomainThresholdOverride(rec, req)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unregistered pipeline scope") {
-		t.Errorf("response = %d %q, want 400 naming the unregistered scope", rec.Code, rec.Body.String())
-	}
-}
-
 func TestHandleRevokeDomainThresholdOverrideRejectsInvalidID(t *testing.T) {
 	module := &Module{logger: slogt.New(t), pool: newTouchlessTestDB(t)}
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 	for _, overrideID := range []string{"not-a-number", "0"} {
 		t.Run(overrideID, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides/revoke", nil).WithContext(ctx)
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/screen-test/domain-threshold-overrides/revoke?pipeline="+liveResultsView, nil).WithContext(ctx)
 			req.SetPathValue("overrideID", overrideID)
 			rec := httptest.NewRecorder()
 			module.handleRevokeDomainThresholdOverride(rec, req)

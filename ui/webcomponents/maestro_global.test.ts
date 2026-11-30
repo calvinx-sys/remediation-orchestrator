@@ -201,3 +201,17 @@ describe('displayModal', () => {
         expect(dialog.isConnected).toBe(false)
     })
 })
+
+describe('displayError', () => {
+    beforeEach(() => {
+        document.body.innerHTML = '<div id="global-notifications" hidden></div>'
+        init()
+    })
+
+    test('keeps the line breaks of a multi-line error', () => {
+        window.maestro.displayError({ title: 'Failed', error: new Error('first line\n  - second line') })
+        const body = document.querySelector<HTMLElement>('#global-notifications nve-notification p')!
+        expect(body.textContent).toBe('first line\n  - second line')
+        expect(body.style.whiteSpace).toBe('pre-line')
+    })
+})

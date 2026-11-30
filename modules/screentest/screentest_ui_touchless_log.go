@@ -179,6 +179,11 @@ func touchlessLogLatestOnlyFromContext(ctx context.Context) bool {
 }
 
 func (m *Module) handleTouchlessPipelineLog(w http.ResponseWriter, r *http.Request) {
+	// resolved here only so an unknown pipeline is refused before the page
+	// renders; the table resolves it again per data request
+	if _, ok := m.screenTestResultsViewFromRequest(w, r); !ok {
+		return
+	}
 	table, err := m.createTouchlessPipelineLogTable()
 	if err != nil {
 		m.logger.Error("failed to create touchless log table", "error", err)
@@ -213,7 +218,8 @@ func (m *Module) createTouchlessPipelineLogTable() (*htmlutil.Table, error) {
 			{ID: "domain_status", Header: "Domain Status", Field: "DomainStatus", Filterable: true, FilterType: "select", EnumOptions: touchlessLogDomainStatusOptions, DefaultFilterValue: touchlessLogDomainStatusActive, FilterDescription: "default: active — recent activity or node still in the cluster; hostname/domain searches ignore this", HiddenByDefault: true, Width: "120px", MinWidth: "120px"},
 			{ID: "is_missing", Header: "Missing", Field: "IsMissing", Filterable: true, FilterType: "select", EnumOptions: touchlessLogIsMissingOptions, FilterDescription: "left its live slurm reservation without the pipeline observing the move", HiddenByDefault: true, Width: "100px", MinWidth: "100px"},
 		},
-		DefaultSort: &htmlutil.SortOption{Column: "transition_at", Direction: htmlutil.SortDesc},
+		DefaultSort:       &htmlutil.SortOption{Column: "transition_at", Direction: htmlutil.SortDesc},
+		ExtraFilterParams: []string{screenTestPipelineQueryParam},
 		FieldFormatters: map[string]htmlutil.FieldFormatter{
 			"transition_at":   touchlessLogTime,
 			"phase":           func(value any) template.HTML { return touchlessLogBadge(value, touchlessLogPhaseMetadata) },
@@ -256,8 +262,24 @@ func touchlessLogBadge(value any, metadataByValue map[string]touchlessLogEnumMet
 	))
 }
 
+// pipelineScope is the scope of the pipeline whose transitions the request
+// asks for, by the same rule the results views resolve theirs. The manual view
+// has none: only a pipeline records transitions
+func (p *touchlessLogProvider) pipelineScope(ctx context.Context, req htmlutil.TableRequest) (pipeline.PipelineScope, bool, error) {
+	view, err := p.module.screenTestResultsViewFromTableRequest(ctx, req)
+	if err != nil {
+		return pipeline.PipelineScope{}, false, err
+	}
+	scope, ok := view.pipelineScope()
+	return scope, ok, nil
+}
+
 func (p *touchlessLogProvider) GetData(ctx context.Context, req htmlutil.TableRequest) (htmlutil.TableData, error) {
-	parts, err := touchlessLogSQL(ctx, req, p.module)
+	scope, ok, err := p.pipelineScope(ctx, req)
+	if err != nil || !ok {
+		return htmlutil.TableData{}, err
+	}
+	parts, err := touchlessLogSQL(ctx, req, p.module, scope)
 	if err != nil {
 		return htmlutil.TableData{}, err
 	}
@@ -288,7 +310,11 @@ func (p *touchlessLogProvider) GetGroupedData(ctx context.Context, req htmlutil.
 		return htmlutil.GroupedTableData{}, fmt.Errorf("touchless log group_by is required")
 	}
 
-	parts, err := touchlessLogSQL(ctx, req, p.module)
+	scope, ok, err := p.pipelineScope(ctx, req)
+	if err != nil || !ok {
+		return htmlutil.GroupedTableData{}, err
+	}
+	parts, err := touchlessLogSQL(ctx, req, p.module, scope)
 	if err != nil {
 		return htmlutil.GroupedTableData{}, err
 	}
@@ -319,12 +345,11 @@ func (p *touchlessLogProvider) GetGroupedData(ctx context.Context, req htmlutil.
 	return htmlutil.GroupedTableData{GroupSummaries: summaries, Rows: tableRows}, nil
 }
 
-func touchlessLogSQL(ctx context.Context, req htmlutil.TableRequest, module *Module) (touchlessLogSQLParts, error) {
+func touchlessLogSQL(ctx context.Context, req htmlutil.TableRequest, module *Module, scope pipeline.PipelineScope) (touchlessLogSQLParts, error) {
 	if err := req.ValidateRegexFilters("domain_name", "reason", "pipeline_run_id"); err != nil {
 		return touchlessLogSQLParts{}, err
 	}
 
-	scope := pipeline.TouchlessPipelineScope()
 	args := pgx.NamedArgs{
 		"tenant_uuid":     tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID),
 		"script_name":     scope.ScriptName,
@@ -336,11 +361,19 @@ func touchlessLogSQL(ctx context.Context, req htmlutil.TableRequest, module *Mod
 		"t.entrypoint_name = @entrypoint_name",
 	}
 
+	// The reservations are the touchless pipeline's own. Checked against them, a
+	// node of another pipeline would read as missing from a reservation it was
+	// never meant to sit in, so another pipeline's nodes are never missing here
+	var reservations pipeline.PhaseReservations
+	if scope == pipeline.TouchlessPipelineScope() {
+		reservations = module.touchlessPhaseReservations(ctx)
+	}
+
 	// is_missing is computed live off the same reconciliation the pipeline page's Missing tile
 	// uses (pipeline.GetPhaseActivityInfo), rather than the caller enumerating a capped,
 	// combined hostname list -- the log page owns the concept and always reflects the current
 	// set, flattened across every tracked phase.
-	phaseInfo, missingErr := pipeline.GetPhaseActivityInfo(ctx, module.pool, scope, module.touchlessPhaseReservations(ctx))
+	phaseInfo, missingErr := pipeline.GetPhaseActivityInfo(ctx, module.pool, scope, reservations)
 	if missingErr != nil {
 		return touchlessLogSQLParts{}, fmt.Errorf("get phase activity info: %w", missingErr)
 	}

@@ -8,6 +8,7 @@ package screentest
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -39,23 +40,44 @@ type revokeDomainThresholdOverrideConflictResponse struct {
 }
 
 // thresholdOverrideScopeFromRequest answers the request itself when it names
-// no registered pipeline. A request naming none writes to the touchless
-// pipeline, the default the Starlark bindings use, never to whichever
-// pipeline the views land on, since that one moves as pipelines register.
-// The store refuses the write when the touchless pipeline is not registered
+// no registered pipeline. The caller must name one: an override changes which
+// cohorts a pipeline launches, so landing on a default the way the views do
+// would write to a pipeline the caller never chose
 func (m *Module) thresholdOverrideScopeFromRequest(w http.ResponseWriter, r *http.Request) (pipeline.PipelineScope, bool) {
-	if r.URL.Query().Get(screenTestPipelineQueryParam) == "" {
-		return pipeline.TouchlessPipelineScope(), true
+	ctx := r.Context()
+	var view screenTestResultsView
+	var err error
+	if name := r.URL.Query().Get(screenTestPipelineQueryParam); name == "" {
+		view.registered, err = pipeline.ListPipelineRegistrations(ctx, m.pool)
+	} else if view, err = m.resolveScreenTestResultsView(ctx, name); errors.Is(err, errUnknownResultsView) {
+		err = nil
 	}
-	view, ok := m.screenTestResultsViewFromRequest(w, r)
-	if !ok {
+	if err != nil {
+		slog.ErrorContext(ctx, "failed to resolve pipeline for threshold override", "error", err)
+		http.Error(w, "failed to read registered pipelines", http.StatusInternalServerError)
 		return pipeline.PipelineScope{}, false
 	}
-	scope, ok := view.pipelineScope()
-	if !ok {
-		http.Error(w, "threshold overrides require a pipeline", http.StatusBadRequest)
+	if scope, ok := view.pipelineScope(); ok {
+		return scope, true
 	}
-	return scope, ok
+	http.Error(w, thresholdOverridePipelineRequired(view.registered), http.StatusBadRequest)
+	return pipeline.PipelineScope{}, false
+}
+
+// thresholdOverridePipelineRequired is the one refusal for a request that
+// names no registered pipeline, listing what the caller can name instead.
+// registered arrives sorted by name from the registry, the order the views'
+// selector offers them in
+func thresholdOverridePipelineRequired(registered []pipeline.PipelineRegistration) string {
+	if len(registered) == 0 {
+		return "threshold overrides require a pipeline; no pipelines are registered"
+	}
+	var message strings.Builder
+	message.WriteString("threshold overrides require a pipeline; registered pipelines:")
+	for _, registration := range registered {
+		message.WriteString("\n  - " + registration.Name)
+	}
+	return message.String()
 }
 
 func (m *Module) handleCreateDomainThresholdOverride(w http.ResponseWriter, r *http.Request) {

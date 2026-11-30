@@ -88,6 +88,7 @@ func (m *Module) handleTouchlessPipelineGraph(w http.ResponseWriter, r *http.Req
 
 type touchlessPipelineStateSummaryResponse struct {
 	Pipeline       string                    `json:"pipeline"`
+	PipelineName   string                    `json:"pipelineName"` // registry name the log links select, or the log lands on the first registered
 	Phases         []touchlessPhaseNode      `json:"phases"`
 	Edges          []touchlessPhaseEdge      `json:"edges"`
 	Handoffs       []touchlessHandoffNode    `json:"handoffs"`
@@ -292,6 +293,7 @@ func (m *Module) handleTouchlessPipelineStateSummary(w http.ResponseWriter, r *h
 	pipelineName, phases, edges, handoffsTopology := m.touchlessPipelineTopology(r.Context())
 	resp := touchlessPipelineStateSummaryResponse{
 		Pipeline:       pipelineName,
+		PipelineName:   pipeline.E2ETouchlessPipelineTag,
 		Phases:         phases,
 		Edges:          edges,
 		Handoffs:       handoffsTopology,

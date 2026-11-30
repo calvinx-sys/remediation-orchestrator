@@ -4,13 +4,17 @@
 package screentest
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/neilotoole/slogt"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline/pipelinetest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/htmlutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenantcontext"
@@ -45,7 +49,7 @@ func TestTouchlessLogSQL_HostnameFilterMatchesAny(t *testing.T) {
 
 	parts, err := touchlessLogSQL(ctx, htmlutil.TableRequest{
 		Filters: map[string]string{"hostname": "host-a, host-b"},
-	}, &Module{pool: pool})
+	}, &Module{pool: pool}, pipeline.TouchlessPipelineScope())
 	if err != nil {
 		t.Fatalf("touchlessLogSQL: %v", err)
 	}
@@ -70,7 +74,7 @@ func TestTouchlessLogSQL_LatestOnlyOverridesOrder(t *testing.T) {
 	parts, err := touchlessLogSQL(ctx, htmlutil.TableRequest{
 		SortColumn: "phase",
 		GroupBy:    "domain_name",
-	}, &Module{pool: pool})
+	}, &Module{pool: pool}, pipeline.TouchlessPipelineScope())
 	if err != nil {
 		t.Fatalf("touchlessLogSQL: %v", err)
 	}
@@ -90,6 +94,7 @@ func TestTouchlessLogGetData_LatestOnlyCollapsesToOneRowPerHostname(t *testing.T
 	pool := dbtest.NewMaestroTestDB(t)
 	tenantUUID := uuid.New()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenantUUID.String())
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, nil)
 	pipelineRun := createTouchlessPipelineRunForUITest(t, ctx, pool, tenantUUID)
 
 	applyTouchlessTransitionForUITestWithHostname(t, ctx, pool, pipelineRun.ID, "dcn-many", "many-transitions-host",
@@ -143,6 +148,7 @@ func TestTouchlessLogGetData_IsMissingColumnAndFilter(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenantUUID := uuid.New()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenantUUID.String())
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, nil)
 	pipelineRun := createTouchlessPipelineRunForUITest(t, ctx, pool, tenantUUID)
 
 	registerNode := func(datacenterNodeID, hostname string) {
@@ -224,6 +230,73 @@ func TestTouchlessLogGetData_IsMissingColumnAndFilter(t *testing.T) {
 		}
 		if row["hostname"] != "stale-host" {
 			t.Fatalf("hostname = %v, want stale-host", row["hostname"])
+		}
+	})
+}
+
+// the log shows the transitions of the pipeline the request names, landing on
+// the first registered pipeline as the results views do, and none in the
+// manual view since only a pipeline records transitions
+func TestTouchlessLogHonoursPipeline(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.NewMaestroTestDB(t)
+	tenantUUID := uuid.New()
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenantUUID.String())
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, nil)
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineSpecScope(), pipeline.E2ETouchlessSpecPipelineTag, nil)
+	touchlessRun := createTouchlessPipelineRunForUITest(t, ctx, pool, tenantUUID)
+	specRun := createPipelineRunForUITest(t, ctx, pool, tenantUUID, pipeline.TouchlessPipelineSpecScope())
+	applyTouchlessTransitionForUITestWithHostname(t, ctx, pool, touchlessRun.ID, "dcn-touchless", "touchless-host",
+		pipeline.NodeTransitionPhaseStarted, pipeline.PhaseSNST, pipeline.PhaseStatusInProgress, pipeline.PhaseSNST)
+	applyTouchlessTransitionForUITestWithHostname(t, ctx, pool, specRun.ID, "dcn-spec", "spec-host",
+		pipeline.NodeTransitionPhaseStarted, pipeline.PhaseSNST, pipeline.PhaseStatusInProgress, pipeline.PhaseSNST)
+	module := &Module{logger: slogt.New(t), pool: pool}
+	provider := &touchlessLogProvider{module: module}
+
+	tests := []struct {
+		name          string
+		pipeline      string
+		wantHostnames []string
+	}{
+		// e2e_touchless_pipeline sorts ahead of e2e_touchless_spec_pipeline
+		{name: "omitted lands on the first registered", pipeline: "", wantHostnames: []string{"touchless-host"}},
+		{name: "named pipeline", pipeline: pipeline.E2ETouchlessSpecPipelineTag, wantHostnames: []string{"spec-host"}},
+		{name: "manual view", pipeline: screenTestResultsViewManual, wantHostnames: []string{}},
+	}
+	for _, tt := range tests {
+		tt := tt
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			req := htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: tt.pipeline}}
+			data, err := provider.GetData(ctx, req)
+			if err != nil {
+				t.Fatalf("GetData: %v", err)
+			}
+			gotHostnames := []string{}
+			for _, row := range data.Rows {
+				gotHostnames = append(gotHostnames, row.(map[string]any)["hostname"].(string))
+			}
+			if data.TotalItems != len(tt.wantHostnames) || !reflect.DeepEqual(gotHostnames, tt.wantHostnames) {
+				t.Errorf("rows = %v (total %d), want %v", gotHostnames, data.TotalItems, tt.wantHostnames)
+			}
+
+			req.GroupBy = "domain_name"
+			grouped, err := provider.GetGroupedData(ctx, req)
+			if err != nil {
+				t.Fatalf("GetGroupedData: %v", err)
+			}
+			if len(grouped.Rows) != len(tt.wantHostnames) {
+				t.Errorf("grouped rows = %d, want %d", len(grouped.Rows), len(tt.wantHostnames))
+			}
+		})
+	}
+
+	t.Run("unknown pipeline is refused", func(t *testing.T) {
+		t.Parallel()
+		rec := httptest.NewRecorder()
+		module.handleTouchlessPipelineLog(rec, httptest.NewRequest(http.MethodGet, touchlessLogBasePath+"?pipeline=unknown", nil).WithContext(ctx))
+		if rec.Code != http.StatusBadRequest {
+			t.Errorf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 		}
 	})
 }

@@ -161,6 +161,8 @@ function displayNotification({
     if (description || link) {
         const bodyEl = document.createElement('p')
         bodyEl.setAttribute('nve-text', 'body')
+        // server errors can span lines, such as a list of valid values
+        bodyEl.style.whiteSpace = 'pre-line'
         if (description) {
             bodyEl.textContent = description
         }
