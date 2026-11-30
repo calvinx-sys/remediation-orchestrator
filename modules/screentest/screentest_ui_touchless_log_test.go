@@ -300,3 +300,38 @@ func TestTouchlessLogHonoursPipeline(t *testing.T) {
 		}
 	})
 }
+
+func TestTouchlessLogPageOffersRegisteredPipelines(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.NewMaestroTestDB(t)
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.New().String())
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, nil)
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineSpecScope(), pipeline.E2ETouchlessSpecPipelineTag, nil)
+	module := &Module{logger: slogt.New(t), pool: pool}
+
+	rec := httptest.NewRecorder()
+	module.handleTouchlessPipelineLog(rec, httptest.NewRequest(http.MethodGet, touchlessLogBasePath+"?pipeline="+pipeline.E2ETouchlessSpecPipelineTag+"&latest_only=true&hostname=host-a&page=2", nil).WithContext(ctx))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	body := strings.Join(strings.Fields(rec.Body.String()), " ")
+	for _, want := range []string{
+		`aria-label="ScreenTest results view"`,
+		`value="` + pipeline.E2ETouchlessPipelineTag + `" >`,
+		`value="` + pipeline.E2ETouchlessSpecPipelineTag + `" selected`,
+		"Showing " + pipeline.E2ETouchlessSpecPipelineTag + " pipeline transitions.",
+		`hx-get="` + touchlessLogBasePath + `?hostname=host-a&amp;latest_only=true"`,
+	} {
+		if count := strings.Count(body, want); count != 1 {
+			t.Errorf("page contains %q %d times, want once", want, count)
+		}
+	}
+	// the selector and its help only, so unrelated page text cannot match
+	_, selector, _ := strings.Cut(body, `data-testid="screen-test-results-view"`)
+	selector, _, _ = strings.Cut(selector, "</section>")
+	for _, unwanted := range []string{`value="` + screenTestResultsViewManual + `"`, "Manual / Other", "runs", "resets"} {
+		if strings.Contains(selector, unwanted) {
+			t.Errorf("selector contains %q, want no manual view or run wording", unwanted)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html/template"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -179,9 +180,10 @@ func touchlessLogLatestOnlyFromContext(ctx context.Context) bool {
 }
 
 func (m *Module) handleTouchlessPipelineLog(w http.ResponseWriter, r *http.Request) {
-	// resolved here only so an unknown pipeline is refused before the page
-	// renders; the table resolves it again per data request
-	if _, ok := m.screenTestResultsViewFromRequest(w, r); !ok {
+	// resolved here to refuse an unknown pipeline before the page renders and
+	// to build the selector; the table resolves it again per data request
+	resultsView, ok := m.screenTestResultsViewFromRequest(w, r)
+	if !ok {
 		return
 	}
 	table, err := m.createTouchlessPipelineLogTable()
@@ -197,9 +199,30 @@ func (m *Module) handleTouchlessPipelineLog(w http.ResponseWriter, r *http.Reque
 			"Title":           "Touchless Log",
 			"PageDescription": "Pipeline transition history",
 			"Table":           tableHTML,
+			"ResultsView":     newTouchlessLogViewSelector(r, resultsView),
 		})
 	}
-	table.CreateHandler(pageRenderer)(w, r)
+	m.serveScreenTestResultsPage(w, r, table, pageRenderer)
+}
+
+// newTouchlessLogViewSelector is the results view selector worded for
+// transitions. It leaves out the manual view, which never has any because only
+// a pipeline records transitions, and a pipeline's transitions have no resets
+// to hide
+func newTouchlessLogViewSelector(r *http.Request, view screenTestResultsView) screenTestResultsViewSelector {
+	selector := newScreenTestResultsViewSelector(r, view)
+	selector.Choices = slices.DeleteFunc(selector.Choices, func(choice screenTestResultsViewChoice) bool {
+		return choice.Value == screenTestResultsViewManual
+	})
+	for i := range selector.Choices {
+		selector.Choices[i].Help = fmt.Sprintf("Node transitions the %s pipeline recorded.", selector.Choices[i].Value)
+	}
+	selector.Description = "Only a pipeline records transitions; choose one."
+	if view.selected != nil {
+		selector.Description = fmt.Sprintf("Showing %s pipeline transitions.", view.selected.Name)
+	}
+	selector.SupportsResetHistory = false
+	return selector
 }
 
 func (m *Module) createTouchlessPipelineLogTable() (*htmlutil.Table, error) {

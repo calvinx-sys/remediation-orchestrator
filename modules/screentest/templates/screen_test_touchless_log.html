@@ -2,12 +2,28 @@
 <!-- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved. -->
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-<section nve-layout="column gap:lg align:horizontal-stretch">
+<section
+    id="screen-test-results-page"
+    nve-layout="column gap:lg align:horizontal-stretch"
+>
     <nve-breadcrumb>
         <nve-button container="flat"><a href="/screen-test">Screen Tests</a></nve-button>
         <nve-button container="flat"><a href="/screen-test/pipeline/touchless">Touchless Pipeline</a></nve-button>
         <span>Touchless Log</span>
     </nve-breadcrumb>
+
+    {{if .ResultsView.Choices}}
+    <section
+        data-testid="screen-test-results-view"
+        nve-layout="row gap:md align:vertical-center align:space-between align:wrap"
+    >
+        <div nve-layout="column gap:xs">
+            <h2 nve-text="heading sm medium">Pipeline</h2>
+            <p nve-text="body sm muted">{{.ResultsView.Description}}</p>
+        </div>
+        {{.ResultsView.Render}}
+    </section>
+    {{end}}
 
     {{.Table}}
 </section>
