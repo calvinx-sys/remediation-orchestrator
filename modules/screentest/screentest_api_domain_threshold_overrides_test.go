@@ -213,26 +213,21 @@ func TestDomainThresholdOverridePipelineIsolation(t *testing.T) {
 	}
 }
 
-// a write that names no registered pipeline is refused with the pipelines it
-// could name, never landed on a default, so it cannot gate a pipeline the
-// caller did not choose
+// a write that names no registered pipeline is refused, never landed on a
+// default, so it cannot gate a pipeline the caller did not choose
 func TestDomainThresholdOverrideRequiresRegisteredPipeline(t *testing.T) {
 	t.Parallel()
-	const (
-		listed = "threshold overrides require a pipeline; registered pipelines:\n  - " + liveResultsView + "\n  - " + specResultsView + "\n"
-		none   = "threshold overrides require a pipeline; no pipelines are registered\n"
-	)
+	const wantBody = "threshold overrides require a registered pipeline\n"
 	tests := []struct {
-		name     string
-		seed     bool
-		query    string
-		wantBody string
+		name  string
+		seed  bool
+		query string
 	}{
-		{name: "missing pipeline", seed: true, query: "", wantBody: listed},
-		{name: "unknown pipeline", seed: true, query: "?pipeline=unknown", wantBody: listed},
-		{name: "manual view", seed: true, query: "?pipeline=" + screenTestResultsViewManual, wantBody: listed},
-		{name: "none registered", query: "", wantBody: none},
-		{name: "none registered naming one", query: "?pipeline=" + liveResultsView, wantBody: none},
+		{name: "missing pipeline", seed: true, query: ""},
+		{name: "unknown pipeline", seed: true, query: "?pipeline=unknown"},
+		{name: "manual view", seed: true, query: "?pipeline=" + screenTestResultsViewManual},
+		{name: "none registered", query: ""},
+		{name: "none registered naming one", query: "?pipeline=" + liveResultsView},
 	}
 	for _, tt := range tests {
 		tt := tt
@@ -258,8 +253,8 @@ func TestDomainThresholdOverrideRequiresRegisteredPipeline(t *testing.T) {
 			module.handleRevokeDomainThresholdOverride(revokeRec, revokeReq)
 
 			for handler, rec := range map[string]*httptest.ResponseRecorder{"create": createRec, "revoke": revokeRec} {
-				if rec.Code != http.StatusBadRequest || rec.Body.String() != tt.wantBody {
-					t.Errorf("%s response = %d %q, want 400 %q", handler, rec.Code, rec.Body.String(), tt.wantBody)
+				if rec.Code != http.StatusBadRequest || rec.Body.String() != wantBody {
+					t.Errorf("%s response = %d %q, want 400 %q", handler, rec.Code, rec.Body.String(), wantBody)
 				}
 			}
 		})

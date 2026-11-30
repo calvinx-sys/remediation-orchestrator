@@ -45,39 +45,19 @@ type revokeDomainThresholdOverrideConflictResponse struct {
 // would write to a pipeline the caller never chose
 func (m *Module) thresholdOverrideScopeFromRequest(w http.ResponseWriter, r *http.Request) (pipeline.PipelineScope, bool) {
 	ctx := r.Context()
-	var view screenTestResultsView
-	var err error
-	if name := r.URL.Query().Get(screenTestPipelineQueryParam); name == "" {
-		view.registered, err = pipeline.ListPipelineRegistrations(ctx, m.pool)
-	} else if view, err = m.resolveScreenTestResultsView(ctx, name); errors.Is(err, errUnknownResultsView) {
-		err = nil
+	if name := r.URL.Query().Get(screenTestPipelineQueryParam); name != "" {
+		view, err := m.resolveScreenTestResultsView(ctx, name)
+		if err != nil && !errors.Is(err, errUnknownResultsView) {
+			slog.ErrorContext(ctx, "failed to resolve pipeline for threshold override", "error", err)
+			http.Error(w, "failed to read registered pipelines", http.StatusInternalServerError)
+			return pipeline.PipelineScope{}, false
+		}
+		if scope, ok := view.pipelineScope(); ok {
+			return scope, true
+		}
 	}
-	if err != nil {
-		slog.ErrorContext(ctx, "failed to resolve pipeline for threshold override", "error", err)
-		http.Error(w, "failed to read registered pipelines", http.StatusInternalServerError)
-		return pipeline.PipelineScope{}, false
-	}
-	if scope, ok := view.pipelineScope(); ok {
-		return scope, true
-	}
-	http.Error(w, thresholdOverridePipelineRequired(view.registered), http.StatusBadRequest)
+	http.Error(w, "threshold overrides require a registered pipeline", http.StatusBadRequest)
 	return pipeline.PipelineScope{}, false
-}
-
-// thresholdOverridePipelineRequired is the one refusal for a request that
-// names no registered pipeline, listing what the caller can name instead.
-// registered arrives sorted by name from the registry, the order the views'
-// selector offers them in
-func thresholdOverridePipelineRequired(registered []pipeline.PipelineRegistration) string {
-	if len(registered) == 0 {
-		return "threshold overrides require a pipeline; no pipelines are registered"
-	}
-	var message strings.Builder
-	message.WriteString("threshold overrides require a pipeline; registered pipelines:")
-	for _, registration := range registered {
-		message.WriteString("\n  - " + registration.Name)
-	}
-	return message.String()
 }
 
 func (m *Module) handleCreateDomainThresholdOverride(w http.ResponseWriter, r *http.Request) {

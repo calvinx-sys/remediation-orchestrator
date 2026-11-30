@@ -77,9 +77,7 @@ func (s screenTestResultsViewSelector) Render() (template.HTML, error) {
 // resolveScreenTestResultsView resolves a pipeline query value against the
 // tenant's registry. An omitted value opens the first pipeline, or the manual
 // view for a tenant that has none, so such a tenant's pages render without
-// pipeline columns instead of failing. An unknown value still returns the
-// registered pipelines beside errUnknownResultsView, so a caller can list them
-// in its refusal without reading the registry again
+// pipeline columns instead of failing
 func (m *Module) resolveScreenTestResultsView(ctx context.Context, value string) (screenTestResultsView, error) {
 	registered, err := pipeline.ListPipelineRegistrations(ctx, m.pool)
 	if err != nil {
@@ -95,7 +93,7 @@ func (m *Module) resolveScreenTestResultsView(ctx context.Context, value string)
 	if view.Name != screenTestResultsViewManual {
 		i := slices.IndexFunc(registered, func(r pipeline.PipelineRegistration) bool { return r.Name == view.Name })
 		if i < 0 {
-			return screenTestResultsView{registered: registered}, fmt.Errorf("%w %q", errUnknownResultsView, value)
+			return screenTestResultsView{}, fmt.Errorf("%w %q", errUnknownResultsView, value)
 		}
 		view.selected = &registered[i]
 	}
