@@ -306,7 +306,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 
 	racks := hierarchy.Root().Child(topology.ScopeTypeDomain, "domain-a").ChildrenOfType(topology.ScopeTypeRack)
 	specView := resolvedTestView(t, ctx, module, specResultsView)
-	data, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
+	data, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, specView.specColumns, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{},
 	})
 	if err != nil {
@@ -349,7 +349,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		}
 	}
 
-	filtered, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
+	filtered, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, specView.specColumns, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{"rack": "rack-b"},
 	})
 	if err != nil {
@@ -373,7 +373,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		t.Fatalf("insert pipeline reset: %v", resetErr)
 	}
 
-	resetAware, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
+	resetAware, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, specView.specColumns, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{"rack": "rack-a"},
 	})
 	if err != nil {
@@ -383,7 +383,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		t.Errorf("reset-aware rack SNST = %s, want %s", got, phaseCellNone)
 	}
 
-	withPreReset, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
+	withPreReset, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, specView.specColumns, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "rack", Filters: map[string]string{
 			"rack":                "rack-a",
 			showPreResetRunsParam: "true",
@@ -396,7 +396,7 @@ func TestGetDomainRacksDataRollsUpContainedNodeState(t *testing.T) {
 		t.Errorf("pre-reset rack SNST = %s, want %s", got, phaseCellPart)
 	}
 
-	sorted, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, htmlutil.TableRequest{
+	sorted, err := module.getDomainRacksData(ctx, "domain-a", racks, specView, specView.specColumns, htmlutil.TableRequest{
 		Page: 1, PageSize: 50, SortColumn: "notifications", SortDir: htmlutil.SortDesc, Filters: map[string]string{},
 	})
 	if err != nil {

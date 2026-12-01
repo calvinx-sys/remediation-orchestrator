@@ -904,6 +904,43 @@ func GetHostnameLastActivities(ctx context.Context, db pgConn, options HistoryQu
 	return activities, nil
 }
 
+// GetPhaseNamesByFirstSeen returns every phase_name the matching node-level
+// history records, oldest first by when it was first recorded and then by
+// name. Results pages without a spec use them as their phase columns
+func GetPhaseNamesByFirstSeen(ctx context.Context, db pgConn, options HistoryQueryOptions) ([]string, error) {
+	if err := validateHistoryQueryOptions(options); err != nil {
+		return nil, err
+	}
+	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
+
+	args := pgx.NamedArgs{"tenant_uuid": tenantUUID}
+	var resetJoin, resetWhere string
+	if options.ApplyResets {
+		resetJoin, resetWhere = pipelineResetFilter(args, options.ResetScopes)
+	}
+	query := `
+		SELECT history.phase_name
+		FROM screentest_history AS history` + resetJoin + `
+		WHERE history.tenant_uuid = @tenant_uuid
+		  AND history.datacenter_node_id IS NOT NULL
+		  AND history.phase_name <> ''`
+	query = appendTagFilter(query, args, options)
+	query += resetWhere
+	query += `
+		GROUP BY history.phase_name
+		ORDER BY MIN(history.occurred_at), history.phase_name`
+
+	rows, err := db.Query(ctx, query, args)
+	if err != nil {
+		return nil, fmt.Errorf("failed to query screentest phase names: %w", err)
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("failed to collect screentest phase names: %w", err)
+	}
+	return names, nil
+}
+
 // GetLatestHistoryEventsByRun returns the latest hostname-level event for each
 // node that participated in a specific orchestration workflow run.
 func GetLatestHistoryEventsByRun(ctx context.Context, db pgConn, runID string) (map[string]*ScreenTestHistory, error) {

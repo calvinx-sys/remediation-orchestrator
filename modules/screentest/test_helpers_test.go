@@ -149,19 +149,31 @@ var (
 )
 
 // seedTouchlessPipelines registers testRegistrations with the phases their
-// specs run
+// specs run, each phase running the suite named by its test kind
 func seedTouchlessPipelines(t testing.TB, ctx context.Context, pool *pgxpool.Pool) {
 	t.Helper()
-	domain := func(name pipeline.PhaseType) pipeline.SpecPhase {
-		return pipeline.SpecPhase{Name: name, ScopeLevel: pipeline.ScopeLevelDomain}
+	phase := func(name pipeline.PhaseType, level pipeline.ScopeLevel, testKind string) pipeline.SpecPhase {
+		return pipeline.SpecPhase{Name: name, ScopeLevel: level, Runs: []pipeline.SpecRun{{TestKind: testKind}}}
+	}
+	domain := func(name pipeline.PhaseType, testKind string) pipeline.SpecPhase {
+		return phase(name, pipeline.ScopeLevelDomain, testKind)
 	}
 	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, liveTestScope, liveResultsView, []pipeline.SpecPhase{
-		domain(pipeline.PhaseSNST), domain(pipeline.PhaseMNST), domain(pipeline.PhaseMRST), domain(pipeline.PhaseWLST),
+		domain(pipeline.PhaseSNST, "screen_test_snst_phase"),
+		domain(pipeline.PhaseMNST, "screen_test_mnst_phase"),
+		domain(pipeline.PhaseMRST, "screen_test_multi_rack_screen_test"),
+		{Name: pipeline.PhaseWLST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: []pipeline.SpecRun{
+			{TestKind: "screen_test_wlst_phase"}, {TestKind: "screen_test_workload_screen_test_example_a_only"},
+		}},
 	})
 	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, specTestScope, specResultsView, []pipeline.SpecPhase{
-		domain(pipeline.PhaseSNST),
-		{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack},
-		domain(pipeline.PhaseMNST), domain(pipeline.PhaseMRST), domain(pipeline.PhaseFastInDomain), domain(pipeline.PhaseFastCrossDomain), domain(pipeline.PhaseWLST),
+		domain(pipeline.PhaseSNST, "screen_test_snst_phase"),
+		phase(pipeline.PhaseFastInRack, pipeline.ScopeLevelRack, "screen_test_fast_in_rack_phase"),
+		domain(pipeline.PhaseMNST, "screen_test_mnst_phase"),
+		domain(pipeline.PhaseMRST, "screen_test_multi_rack_screen_test"),
+		domain(pipeline.PhaseFastInDomain, "screen_test_fast_in_domain_phase"),
+		domain(pipeline.PhaseFastCrossDomain, "screen_test_fast_cross_domain_phase"),
+		domain(pipeline.PhaseWLST, "screen_test_wlst_phase"),
 	})
 }
 
@@ -186,8 +198,8 @@ func newTouchlessTestDB(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// resolvedTestView resolves name against module's registry, phase columns
-// included; an empty name is the manual view
+// resolvedTestView resolves name against module's registry; an empty name is
+// the manual view
 func resolvedTestView(t *testing.T, ctx context.Context, module *Module, name string) screenTestResultsView {
 	t.Helper()
 	viewValue := ""

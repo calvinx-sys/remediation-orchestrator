@@ -6,6 +6,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -356,11 +357,11 @@ func testSpecPhasesReadsTheActiveScriptsSpec(t *testing.T, f *registryFixture) {
 	recordedAt := time.Date(2026, 7, 10, 12, 0, 0, 0, time.UTC)
 	f.specRecordedAt(t, active, recordedAt)
 	f.specRecordedAt(t, older, recordedAt.Add(time.Hour))
-	if got := f.specPhases(t); !slices.Equal(got, activePhases) {
+	if got := f.specPhases(t); !reflect.DeepEqual(got, activePhases) {
 		t.Fatalf("phases = %+v, want the active script's %+v", got, activePhases)
 	}
 	f.script(t, registryScope.ScriptName)
-	if got := f.specPhases(t); !slices.Equal(got, olderPhases) {
+	if got := f.specPhases(t); !reflect.DeepEqual(got, olderPhases) {
 		t.Fatalf("phases = %+v, want the newest spec's %+v while the active script has none", got, olderPhases)
 	}
 }

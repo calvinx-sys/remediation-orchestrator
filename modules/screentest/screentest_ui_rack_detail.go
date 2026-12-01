@@ -49,15 +49,22 @@ func (m *Module) handleRackDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	hostnames := topologyScopeHostnames(rackScope)
+	phaseColumns, err := m.phaseColumns(r.Context(), resultsView)
+	if err != nil {
+		m.logger.ErrorContext(r.Context(), "failed to get rack detail phase columns", "error", err, "domain", domain, "rack", rack)
+		htmlutil.WriteInternalServerError(w, r, "failed to get phase columns")
+		return
+	}
 	table, err := m.newTopologyNodesTable(topologyNodesTableOptions{
-		ID:          "screentest-rack-detail-table",
-		Title:       "Nodes",
-		Subtitle:    "Nodes contained in " + rack,
-		BasePath:    rackDetailPath(domain, rack),
-		ScopeType:   "rack",
-		ScopeName:   domain + "/" + rack,
-		Hostnames:   hostnames,
-		ResultsView: resultsView,
+		ID:           "screentest-rack-detail-table",
+		Title:        "Nodes",
+		Subtitle:     "Nodes contained in " + rack,
+		BasePath:     rackDetailPath(domain, rack),
+		ScopeType:    "rack",
+		ScopeName:    domain + "/" + rack,
+		Hostnames:    hostnames,
+		ResultsView:  resultsView,
+		PhaseColumns: phaseColumns,
 	})
 	if err != nil {
 		m.logger.ErrorContext(r.Context(), "failed to create rack detail table", "error", err, "domain", domain, "rack", rack)

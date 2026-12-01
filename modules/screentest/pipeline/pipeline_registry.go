@@ -15,6 +15,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/testnames"
 )
 
 // EncodeSpec encodes a spec dict the way the pipeline registry records it.
@@ -206,6 +208,19 @@ type SpecPhase struct {
 	Name PhaseType
 	// ScopeLevel is the level an override on this phase is filed at
 	ScopeLevel ScopeLevel
+	// Runs identify the screen test runs this phase's suites record, so a
+	// results page files a run under the phase that ran it
+	Runs []SpecRun
+}
+
+// SpecRun is how screen test history tells one suite's runs apart
+type SpecRun struct {
+	// TestKind is the suite's workflow_name in the form history records it
+	TestKind string
+	// PhaseName is the suite's name for a dispatch suite, whose runs record
+	// it as their phase name. It is empty for any other suite, whose runs
+	// record no phase name of the spec's, so the test kind alone tells them apart
+	PhaseName string
 }
 
 // specPhases reads scope's phases from the spec the tenant's active script
@@ -243,19 +258,34 @@ func specPhases(ctx context.Context, db pgConn, tenantUUID uuid.UUID, scope Pipe
 }
 
 // DecodeSpecPhases reads the phases out of a spec as EncodeSpec recorded it.
-// The store cannot import the spec's parser, so this reads only the two keys
-// it needs, the way the parser reads them
+// The store cannot import the spec's parser, so this reads only the keys it
+// needs, the way the parser reads them
 func DecodeSpecPhases(encoded []byte) ([]SpecPhase, error) {
 	var spec struct {
+		Suites map[string]struct {
+			WorkflowName string            `json:"workflow_name"`
+			Invocations  []json.RawMessage `json:"invocations"`
+		} `json:"suites"`
 		Phases []struct {
 			Name     string `json:"name"`
 			Grouping struct {
 				Unit string `json:"unit"`
 			} `json:"grouping"`
+			Suites []string `json:"suites"`
 		} `json:"phases"`
 	}
 	if err := json.Unmarshal(encoded, &spec); err != nil {
 		return nil, err
+	}
+	// the parser trims suite keys and the phases' references to them
+	suites := make(map[string]SpecRun, len(spec.Suites))
+	for name, suite := range spec.Suites {
+		name = strings.TrimSpace(name)
+		run := SpecRun{TestKind: testnames.NormalizeTestWorkflowName(strings.TrimSpace(suite.WorkflowName))}
+		if len(suite.Invocations) > 0 {
+			run.PhaseName = name
+		}
+		suites[name] = run
 	}
 	phases := make([]SpecPhase, 0, len(spec.Phases))
 	for _, phase := range spec.Phases {
@@ -264,7 +294,13 @@ func DecodeSpecPhases(encoded []byte) ([]SpecPhase, error) {
 		if ScopeLevel(phase.Grouping.Unit) == ScopeLevelRack {
 			level = ScopeLevelRack
 		}
-		phases = append(phases, SpecPhase{Name: NormalizePhaseToken(phase.Name), ScopeLevel: level})
+		var runs []SpecRun
+		for _, name := range phase.Suites {
+			if run, ok := suites[strings.TrimSpace(name)]; ok {
+				runs = append(runs, run)
+			}
+		}
+		phases = append(phases, SpecPhase{Name: NormalizePhaseToken(phase.Name), ScopeLevel: level, Runs: runs})
 	}
 	return phases, nil
 }

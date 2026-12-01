@@ -140,11 +140,11 @@ func TestHandleDomainDetail(t *testing.T) {
 		}
 	}
 
-	// n1's MNST superseded a failure with a pass under a different kind: the
-	// cell must surface both attempts, latest badge with a failure-colored ×2.
+	// n1's MNST superseded a failure with a pass: the cell must surface both
+	// attempts, latest badge with a failure-colored ×2.
 	insert(t, "n1", "screen_test_snst_phase", "", history.EventTypePassed, now.Add(-4*time.Hour), 1)
 	insert(t, "n1", "screen_test_mnst_phase", "", history.EventTypeFailed, now.Add(-2*time.Hour), 2)
-	insert(t, "n1", "screen_test_screentest_sequence", "MNST", history.EventTypePassed, now.Add(-1*time.Hour), 3)
+	insert(t, "n1", "screen_test_mnst_phase", "", history.EventTypePassed, now.Add(-1*time.Hour), 3)
 	insert(t, "n2", "screen_test_snst_phase", "", history.EventTypePassed, now.Add(-3*time.Hour), 4)
 	// A newer manual MNST attempt must not enter the pipeline run tooltip.
 	manualHostname := "n1"

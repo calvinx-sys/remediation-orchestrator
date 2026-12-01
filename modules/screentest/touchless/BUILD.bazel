@@ -314,6 +314,7 @@ go_test(
         "//modules/screentest/results/parser/v1:parser",
         "//modules/screentest/results/parser/v2:parser",
         "//modules/screentest/sharedresultstore",
+        "//modules/screentest/testnames",
         "//modules/slurm",
         "//sdk/scriptrt",
         "//sdk/topology",

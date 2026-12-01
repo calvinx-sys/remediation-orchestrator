@@ -26,77 +26,43 @@ import (
 )
 
 // domainSummaryPhaseColumn is one phase column the domain summary and domain
-// detail pages render, plus whether it should start collapsed.
+// detail pages render. Phase is the name runs are filed under and the
+// column's header: a spec phase in a pipeline view, a recorded phase_name
+// as-is in the manual view
 type domainSummaryPhaseColumn struct {
-	Phase           pipeline.PhaseType
-	HiddenByDefault bool
+	ID    string
+	Phase pipeline.PhaseType
 }
 
-// domainSummaryPhaseColumns returns the ordered phase columns the domain
-// summary and domain detail pages render for view: a pipeline's columns are
-// its spec's phases. The manual view shows every registered pipeline's
-// phases: the first pipeline's in its own order, never hidden by default,
-// then each other pipeline's merged in -- each one is inserted immediately
-// after the nearest phase from its own spec that has already been placed, so
-// a spec's internal sequencing (e.g. FAST_IN_DOMAIN/FAST_CROSS_DOMAIN running
-// before WLST) survives the merge instead of collapsing to "append at the
-// end". A phase with no placed predecessor yet in its own spec's walk is
-// appended -- best effort, since nothing anchors its position. If two specs
-// disagree about where a shared new phase belongs, whichever comes first in
-// registry order wins. A phase only a later pipeline runs is hidden by
-// default, since the manual view opens on the first pipeline's columns
-func (m *Module) domainSummaryPhaseColumns(ctx context.Context, view screenTestResultsView) ([]domainSummaryPhaseColumn, error) {
-	if scope, ok := view.pipelineScope(); ok {
-		phases, err := m.registeredPhaseTypes(ctx, scope)
-		if err != nil {
-			return nil, err
-		}
-		columns := make([]domainSummaryPhaseColumn, len(phases))
-		for i, phase := range phases {
-			columns[i] = domainSummaryPhaseColumn{Phase: phase}
-		}
-		return columns, nil
-	}
+// specPhaseColumn keeps the lowercased spec phase as the column ID, so a
+// pipeline view's sort links and saved column choices stay as they were
+func specPhaseColumn(phase pipeline.PhaseType) domainSummaryPhaseColumn {
+	return domainSummaryPhaseColumn{ID: strings.ToLower(string(phase)), Phase: phase}
+}
 
-	var columns []domainSummaryPhaseColumn
-	seenAt := make(map[pipeline.PhaseType]int) // phase -> index in columns
-	for i, registered := range view.registered {
-		phases, err := m.registeredPhaseTypes(ctx, registered.Scope)
-		if err != nil {
-			return nil, err
-		}
-		lastIdx := -1 // nearest already-placed phase from this spec's own list, walking forward
-		for _, p := range phases {
-			if idx, ok := seenAt[p]; ok {
-				lastIdx = idx
-				continue
-			}
-			insertAt := len(columns) // no anchor yet -- best effort, append
-			if lastIdx >= 0 {
-				insertAt = lastIdx + 1
-			}
-			columns = slices.Insert(columns, insertAt, domainSummaryPhaseColumn{Phase: p, HiddenByDefault: i > 0})
-			for ph, idx := range seenAt {
-				if idx >= insertAt {
-					seenAt[ph] = idx + 1
-				}
-			}
-			seenAt[p] = insertAt
-			lastIdx = insertAt
-		}
+// manualPhaseColumns returns the manual view's phase columns: every phase_name
+// its runs record, exactly as recorded, since without a spec nothing says two
+// names are one phase. They are ordered by when each name was first recorded,
+// which a page's sort and pagination cannot reorder. The ID is prefixed so a
+// recorded name can neither collide with a fixed column nor with another name
+// differing only in case
+func (m *Module) manualPhaseColumns(ctx context.Context, view screenTestResultsView) ([]domainSummaryPhaseColumn, error) {
+	names, err := history.GetPhaseNamesByFirstSeen(ctx, m.pool, topologyHistoryOptions(view, false))
+	if err != nil {
+		return nil, fmt.Errorf("domain summary: %w", err)
+	}
+	columns := make([]domainSummaryPhaseColumn, len(names))
+	for i, name := range names {
+		columns[i] = domainSummaryPhaseColumn{ID: "phase:" + name, Phase: pipeline.PhaseType(name)}
 	}
 	return columns, nil
 }
 
-// registeredPhaseTypes returns scope's spec phase names, in order
-func (m *Module) registeredPhaseTypes(ctx context.Context, scope pipeline.PipelineScope) ([]pipeline.PhaseType, error) {
-	registered, err := pipeline.RegisteredSpecPhases(ctx, m.pool, scope)
+// registeredSpecPhases returns scope's spec phases, in order
+func (m *Module) registeredSpecPhases(ctx context.Context, scope pipeline.PipelineScope) ([]pipeline.SpecPhase, error) {
+	phases, err := pipeline.RegisteredSpecPhases(ctx, m.pool, scope)
 	if err != nil {
 		return nil, fmt.Errorf("domain summary: %w", err)
-	}
-	phases := make([]pipeline.PhaseType, len(registered))
-	for i, p := range registered {
-		phases[i] = p.Name
 	}
 	return phases, nil
 }
@@ -172,68 +138,6 @@ func rollUpDomainProdReadiness(hostnames []string, readinessByHostname map[strin
 		return prodReadyNotStarted
 	}
 	return worst
-}
-
-// screenTestPhaseAliases is the single alias-to-phase table for the summary:
-// it covers workflow names recorded as test kinds, the
-// phase_name values multi-phase sequence runs record, and the bare test-type
-// names in seeded local data (results/seed.go).
-var screenTestPhaseAliases = map[string]pipeline.PhaseType{
-	"snst_phase":                     pipeline.PhaseSNST,
-	"screen_snst_phase":              pipeline.PhaseSNST,
-	string(pipeline.PhaseSNST):       pipeline.PhaseSNST,
-	"mnst_phase":                     pipeline.PhaseMNST,
-	"fast_in_domain_phase":           pipeline.PhaseFastInDomain,
-	"screen_fast_in_domain_phase":    pipeline.PhaseFastInDomain,
-	"FAST_IN_DOMAIN":                 pipeline.PhaseFastInDomain,
-	string(pipeline.PhaseMNST):       pipeline.PhaseMNST,
-	"multi_rack_screen_test":         pipeline.PhaseMRST,
-	"fast_cross_domain_phase":        pipeline.PhaseFastCrossDomain,
-	"screen_fast_cross_domain_phase": pipeline.PhaseFastCrossDomain,
-	"FAST_CROSS_DOMAIN":              pipeline.PhaseFastCrossDomain,
-	string(pipeline.PhaseMRST):       pipeline.PhaseMRST,
-	"wlst_phase":                     pipeline.PhaseWLST,
-	"screen_wlst_phase":              pipeline.PhaseWLST,
-	string(pipeline.PhaseWLST):       pipeline.PhaseWLST,
-}
-
-// equivalentPhases pairs a spec's phase name with the screen.star test it
-// runs under another name: NVL72 specs call the fast in-domain and cross-domain
-// suites MNST and MRST
-var equivalentPhases = map[pipeline.PhaseType]pipeline.PhaseType{
-	pipeline.PhaseMNST: pipeline.PhaseFastInDomain,
-	pipeline.PhaseMRST: pipeline.PhaseFastCrossDomain,
-}
-
-// phaseValueForColumn returns get(phase), falling back to the equivalent
-// phase only when the view has no column for it, so a view showing both
-// never counts a result twice
-func phaseValueForColumn[V any](phase pipeline.PhaseType, columns []domainSummaryPhaseColumn, get func(pipeline.PhaseType) (V, bool)) (V, bool) {
-	if v, ok := get(phase); ok {
-		return v, true
-	}
-	equivalent, ok := equivalentPhases[phase]
-	if !ok || slices.ContainsFunc(columns, func(c domainSummaryPhaseColumn) bool { return c.Phase == equivalent }) {
-		var zero V
-		return zero, false
-	}
-	return get(equivalent)
-}
-
-// Dedicated workflows identify their phase by test_kind; multi-phase sequence
-// workflows carry it in phase_name. Bookkeeping and unknown phases map to none.
-func phaseForEvent(testKind, phaseName string) pipeline.PhaseType {
-	workflowName := strings.TrimPrefix(testKind, ScreenTestEntrypointPrefix)
-	if phase, ok := screenTestPhaseAliases[workflowName]; ok {
-		return phase
-	}
-	if strings.HasPrefix(workflowName, "workload_screen_test_") {
-		return pipeline.PhaseWLST
-	}
-	if phase, ok := screenTestPhaseAliases[phaseName]; ok {
-		return phase
-	}
-	return pipeline.PhaseNone
 }
 
 const (
@@ -321,8 +225,8 @@ func formatDomainPhaseCell(value any) template.HTML {
 
 // domainPhaseRank reads a phase column's sort key straight off the row. A cell
 // the roll-up never produced sorts with the never-started domains.
-func domainPhaseRank(row map[string]any, phase pipeline.PhaseType) int {
-	cell, ok := row[strings.ToLower(string(phase))].(domainPhaseCell)
+func domainPhaseRank(row map[string]any, columnID string) int {
+	cell, ok := row[columnID].(domainPhaseCell)
 	if !ok {
 		return phaseRankNotStarted
 	}
@@ -522,6 +426,12 @@ func (m *Module) handleDomainsSummary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, includePipelineState := resultsView.pipelineScope()
+	phaseColumns, err := m.phaseColumns(r.Context(), resultsView)
+	if err != nil {
+		m.logger.ErrorContext(r.Context(), "failed to get domains summary phase columns", "error", err)
+		htmlutil.WriteInternalServerError(w, r, "failed to get phase columns")
+		return
+	}
 
 	fieldFormatters := map[string]htmlutil.FieldFormatter{
 		"prod_ready":    formatDomainProdReadyCell,
@@ -558,11 +468,9 @@ func (m *Module) handleDomainsSummary(w http.ResponseWriter, r *http.Request) {
 			},
 		)
 	}
-	phaseColumns := resultsView.phaseColumns
 	for _, col := range phaseColumns {
-		id := strings.ToLower(string(col.Phase))
-		columns = append(columns, htmlutil.Column{ID: id, Header: string(col.Phase), Sortable: true, Width: "100px", HiddenByDefault: col.HiddenByDefault})
-		fieldFormatters[id] = formatDomainPhaseCell
+		columns = append(columns, htmlutil.Column{ID: col.ID, Header: string(col.Phase), Sortable: true, Width: "100px"})
+		fieldFormatters[col.ID] = formatDomainPhaseCell
 	}
 	columns = append(columns, htmlutil.Column{ID: "last_activity", Header: "Last Activity", Sortable: true, Width: htmlutil.TimestampColumnWidth})
 	columns = append(columns, htmlutil.Column{
@@ -618,6 +526,10 @@ func (m *Module) handleDomainsSummary(w http.ResponseWriter, r *http.Request) {
 
 func (m *Module) getDomainsSummaryData(ctx context.Context, req htmlutil.TableRequest) (htmlutil.TableData, error) {
 	resultsView, err := m.screenTestResultsViewFromTableRequest(ctx, req)
+	if err != nil {
+		return htmlutil.TableData{}, err
+	}
+	phaseColumns, err := m.phaseColumns(ctx, resultsView)
 	if err != nil {
 		return htmlutil.TableData{}, err
 	}
@@ -733,7 +645,6 @@ func (m *Module) getDomainsSummaryData(ctx context.Context, req htmlutil.TableRe
 	// The exact-match select is applied per domain as rows are built so
 	// pagination counts only what survives it.
 	domainRows := make([]domainRow, 0, len(hostnamesByDomain))
-	summaryPhaseColumns := resultsView.phaseColumns
 	for domainName, hostnames := range hostnamesByDomain {
 		inCluster := "yes"
 		if departedDomains[domainName] {
@@ -763,9 +674,9 @@ func (m *Module) getDomainsSummaryData(ctx context.Context, req htmlutil.TableRe
 		}
 		row["notes"] = noteCell
 
-		cells := rollup.cells(hostnames, summaryPhaseColumns)
-		for _, col := range summaryPhaseColumns {
-			row[strings.ToLower(string(col.Phase))] = cells.Phases[col.Phase]
+		cells := rollup.cells(hostnames, phaseColumns)
+		for _, col := range phaseColumns {
+			row[col.ID] = cells.Phases[col.Phase]
 		}
 		if _, includePipelineState := resultsView.pipelineScope(); includePipelineState {
 			row["prod_ready"] = cells.ProdReady
@@ -802,8 +713,7 @@ func (m *Module) getDomainsSummaryData(ctx context.Context, req htmlutil.TableRe
 		case "notifications":
 			c = cmp.Compare(domainIndicatorCount(a.row[req.SortColumn]), domainIndicatorCount(b.row[req.SortColumn]))
 		default:
-			phase := pipeline.PhaseType(strings.ToUpper(req.SortColumn))
-			c = cmp.Compare(domainPhaseRank(a.row, phase), domainPhaseRank(b.row, phase))
+			c = cmp.Compare(domainPhaseRank(a.row, req.SortColumn), domainPhaseRank(b.row, req.SortColumn))
 		}
 		if c != 0 {
 			return c * dir

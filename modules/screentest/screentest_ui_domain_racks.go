@@ -12,13 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/htmlutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/topology"
 )
 
-func (m *Module) newDomainRacksTable(domain string, racks []*topology.Scope, resultsView screenTestResultsView) (*htmlutil.Table, error) {
+func (m *Module) newDomainRacksTable(domain string, racks []*topology.Scope, resultsView screenTestResultsView, phaseColumns []domainSummaryPhaseColumn) (*htmlutil.Table, error) {
 	rackHref := func(row any) string {
 		fields, ok := row.(map[string]any)
 		if !ok {
@@ -53,11 +52,9 @@ func (m *Module) newDomainRacksTable(domain string, racks []*topology.Scope, res
 			},
 		)
 	}
-	summaryPhaseColumns := resultsView.phaseColumns
-	for _, col := range summaryPhaseColumns {
-		id := strings.ToLower(string(col.Phase))
-		columns = append(columns, htmlutil.Column{ID: id, Header: string(col.Phase), Sortable: true, Width: "100px", HiddenByDefault: col.HiddenByDefault})
-		fieldFormatters[id] = formatDomainPhaseCell
+	for _, col := range phaseColumns {
+		columns = append(columns, htmlutil.Column{ID: col.ID, Header: string(col.Phase), Sortable: true, Width: "100px"})
+		fieldFormatters[col.ID] = formatDomainPhaseCell
 	}
 	columns = append(columns,
 		htmlutil.Column{ID: "last_activity", Header: "Last Activity", Sortable: true, Width: htmlutil.TimestampColumnWidth},
@@ -75,11 +72,11 @@ func (m *Module) newDomainRacksTable(domain string, racks []*topology.Scope, res
 		ExtraQueryParams:  []string{tenant.QueryParam, "tab"},
 		ExtraFilterParams: []string{screenTestPipelineQueryParam, screenTestResultsViewParam, showPreResetRunsParam},
 	}, htmlutil.FuncDataProvider(func(ctx context.Context, req htmlutil.TableRequest) (htmlutil.TableData, error) {
-		return m.getDomainRacksData(ctx, domain, racks, resultsView, req)
+		return m.getDomainRacksData(ctx, domain, racks, resultsView, phaseColumns, req)
 	}))
 }
 
-func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []*topology.Scope, resultsView screenTestResultsView, req htmlutil.TableRequest) (htmlutil.TableData, error) {
+func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []*topology.Scope, resultsView screenTestResultsView, phaseColumns []domainSummaryPhaseColumn, req htmlutil.TableRequest) (htmlutil.TableData, error) {
 	filter := strings.ToLower(req.Filters["rack"])
 	hostnamesByRack := make(map[string][]string, len(racks))
 	rackNames := make([]string, 0, len(racks))
@@ -111,7 +108,6 @@ func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []
 		m.logger.Error("failed to load topology rollup for domain racks", "error", err, "domain", domain)
 		return htmlutil.TableData{}, fmt.Errorf("failed to load rack summary status")
 	}
-	summaryPhaseColumns := resultsView.phaseColumns
 	var notificationCounts map[string]int
 	if scope, includePipelineState := resultsView.pipelineScope(); includePipelineState {
 		notificationCounts, err = getActivePipelineNotificationCountsByRacks(ctx, m.pool, scope, domain, rackNames)
@@ -128,7 +124,7 @@ func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []
 	rackRows := make([]rackRow, 0, len(rackNames))
 	for _, rackName := range rackNames {
 		hostnames := hostnamesByRack[rackName]
-		cells := rollup.cells(hostnames, summaryPhaseColumns)
+		cells := rollup.cells(hostnames, phaseColumns)
 		row := map[string]any{
 			"rack":       rackName,
 			"nodes":      len(hostnames),
@@ -141,8 +137,8 @@ func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []
 			screenTestPipelineQueryParam: resultsView.Name,
 			showPreResetRunsParam:        showPreResetRuns,
 		}
-		for _, col := range summaryPhaseColumns {
-			row[strings.ToLower(string(col.Phase))] = cells.Phases[col.Phase]
+		for _, col := range phaseColumns {
+			row[col.ID] = cells.Phases[col.Phase]
 		}
 		if !cells.LastActivity.IsZero() {
 			row["last_activity"] = cells.LastActivity
@@ -172,8 +168,7 @@ func (m *Module) getDomainRacksData(ctx context.Context, domain string, racks []
 		case "rack", "":
 			result = cmp.Compare(a.name, b.name)
 		default:
-			phase := pipeline.PhaseType(strings.ToUpper(req.SortColumn))
-			result = cmp.Compare(domainPhaseRank(a.row, phase), domainPhaseRank(b.row, phase))
+			result = cmp.Compare(domainPhaseRank(a.row, req.SortColumn), domainPhaseRank(b.row, req.SortColumn))
 		}
 		if result != 0 {
 			return result * dir

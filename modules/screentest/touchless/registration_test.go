@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/testnames"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 )
 
@@ -277,11 +279,12 @@ func TestSpecEncodingIsTheRawDict(t *testing.T) {
 	}
 }
 
-// pipeline.DecodeSpecPhases cannot import this parser, so it copies two of its
-// rules: a phase's name is NormalizePhaseToken of its "name", and its scope
-// level is rack only for grouping.unit rack, else domain. The two must never
-// drift, or the store would file overrides and check transitions against
-// phases no tick runs
+// pipeline.DecodeSpecPhases cannot import this parser, so it copies three of
+// its rules: a phase's name is NormalizePhaseToken of its "name", its scope
+// level is rack only for grouping.unit rack, else domain, and its runs are its
+// suites' tests as history records them. The two must never drift, or the
+// store would file overrides and check transitions against phases no tick
+// runs, and results pages would file runs under phases that do not run them
 func TestDecodeSpecPhasesAgreesWithTheParser(t *testing.T) {
 	t.Parallel()
 	// grouping "" leaves the key out, and next "" makes the phase terminal
@@ -317,21 +320,35 @@ func TestDecodeSpecPhasesAgreesWithTheParser(t *testing.T) {
 			"phases": raw,
 		}
 	}
+	// each phase's one suite is its lowercased name, run as that workflow
+	runs := func(suite string) []pipeline.SpecRun {
+		return []pipeline.SpecRun{{TestKind: "screen_test_" + suite}}
+	}
+	// two dispatch suites on one validator at one phase, told apart by the
+	// suite name their runs record as phase_name
+	dispatchSpec := spec(phase("MNST", "", "domain", "", 2))
+	dispatch := func(reference string) map[string]any {
+		return map[string]any{"script_name": "st", "workflow_name": "dispatch", "invocations": []any{
+			map[string]any{"test_entry_point": map[string]any{"reference": reference, "test_type": "smoke"}},
+		}}
+	}
+	dispatchSpec["suites"] = map[string]any{" mnst_a ": dispatch("diag:a"), "mnst_b": dispatch("diag:b")}
+	dispatchSpec["phases"].([]any)[0].(map[string]any)["suites"] = []any{"mnst_a", " mnst_b"}
 	cases := map[string]struct {
 		raw  map[string]any
 		want []pipeline.SpecPhase
 	}{
 		"rack-grouped": {
 			raw:  spec(phase("fast_in_rack", "rack", "rack", "", 2)),
-			want: []pipeline.SpecPhase{{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack}},
+			want: []pipeline.SpecPhase{{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack, Runs: runs("fast_in_rack")}},
 		},
 		"node-grouped": {
 			raw:  spec(phase("SNST", "node", "node", "", 1)),
-			want: []pipeline.SpecPhase{{Name: pipeline.PhaseSNST, ScopeLevel: pipeline.ScopeLevelDomain}},
+			want: []pipeline.SpecPhase{{Name: pipeline.PhaseSNST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: runs("snst")}},
 		},
 		"no grouping unit": {
 			raw:  spec(phase("MNST", "", "domain", "", 2)),
-			want: []pipeline.SpecPhase{{Name: pipeline.PhaseMNST, ScopeLevel: pipeline.ScopeLevelDomain}},
+			want: []pipeline.SpecPhase{{Name: pipeline.PhaseMNST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: runs("mnst")}},
 		},
 		"five phases": {
 			raw: spec(
@@ -342,12 +359,19 @@ func TestDecodeSpecPhasesAgreesWithTheParser(t *testing.T) {
 				phase("WLST", "domain", "domain", "", 2),
 			),
 			want: []pipeline.SpecPhase{
-				{Name: pipeline.PhaseSNST, ScopeLevel: pipeline.ScopeLevelDomain},
-				{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack},
-				{Name: pipeline.PhaseMNST, ScopeLevel: pipeline.ScopeLevelDomain},
-				{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
-				{Name: pipeline.PhaseWLST, ScopeLevel: pipeline.ScopeLevelDomain},
+				{Name: pipeline.PhaseSNST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: runs("snst")},
+				{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack, Runs: runs("fast_in_rack")},
+				{Name: pipeline.PhaseMNST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: runs("mnst")},
+				{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: runs("mrst")},
+				{Name: pipeline.PhaseWLST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: runs("wlst")},
 			},
+		},
+		"dispatch suites sharing a validator": {
+			raw: dispatchSpec,
+			want: []pipeline.SpecPhase{{Name: pipeline.PhaseMNST, ScopeLevel: pipeline.ScopeLevelDomain, Runs: []pipeline.SpecRun{
+				{TestKind: "screen_test_dispatch", PhaseName: "mnst_a"},
+				{TestKind: "screen_test_dispatch", PhaseName: "mnst_b"},
+			}}},
 		},
 	}
 	for name, tc := range cases {
@@ -364,16 +388,20 @@ func TestDecodeSpecPhasesAgreesWithTheParser(t *testing.T) {
 				if p.GroupingUnit == groupingUnitRack {
 					scopeLevel = pipeline.ScopeLevelRack
 				}
-				fromParser = append(fromParser, pipeline.SpecPhase{Name: p.Name, ScopeLevel: scopeLevel})
+				var runs []pipeline.SpecRun
+				for _, suite := range p.Suites {
+					runs = append(runs, pipeline.SpecRun{TestKind: testnames.NormalizeTestWorkflowName(suite.WorkflowName), PhaseName: suite.evidencePhaseName()})
+				}
+				fromParser = append(fromParser, pipeline.SpecPhase{Name: p.Name, ScopeLevel: scopeLevel, Runs: runs})
 			}
 			decoded, err := pipeline.DecodeSpecPhases(parsed.encoded)
 			if err != nil {
 				t.Fatalf("decode: %v", err)
 			}
-			if !slices.Equal(decoded, fromParser) {
+			if !reflect.DeepEqual(decoded, fromParser) {
 				t.Errorf("decoded %+v, parser %+v; want them equal", decoded, fromParser)
 			}
-			if !slices.Equal(fromParser, tc.want) {
+			if !reflect.DeepEqual(fromParser, tc.want) {
 				t.Errorf("parser %+v, want %+v", fromParser, tc.want)
 			}
 		})
