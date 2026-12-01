@@ -36,7 +36,9 @@ type domainHostRun struct {
 // is nil when the pipeline has never seen the node; otherwise it classifies the
 // node and supplies the badge's popup. Hostname keys that popup's toggletip ID.
 type domainDetailProdReady struct {
-	Hostname               string
+	Hostname string
+	// PipelineName is the selected pipeline the transition was recorded by
+	PipelineName           string
 	LastPipelineTransition *pipeline.NodeLastTransition
 }
 
@@ -237,6 +239,7 @@ func (m *Module) getTopologyNodeDetailData(ctx context.Context, scopeType, scope
 			"dcn":  nodeIDByHostname[hostname],
 		}
 		if _, includePipelineState := resultsView.pipelineScope(); includePipelineState {
+			prodReady.PipelineName = resultsView.selected.Name
 			row["prod_ready"] = prodReady
 		}
 		for _, col := range summaryPhaseColumns {
@@ -271,7 +274,7 @@ func formatDomainDetailDCNCell(value any) template.HTML {
 		template.HTMLEscapeString(nodeID)))
 }
 
-// formatDomainDetailProdReadyCell says whether the touchless pipeline has
+// formatDomainDetailProdReadyCell says whether the selected pipeline has
 // cleared a node for production, is still testing it, or has stopped it; a dash
 // means the pipeline has never seen the node.
 func formatDomainDetailProdReadyCell(value any) template.HTML {
@@ -279,14 +282,14 @@ func formatDomainDetailProdReadyCell(value any) template.HTML {
 	if !ok || cell.LastPipelineTransition == nil {
 		return template.HTML("-")
 	}
-	return template.HTML(domainDetailProdReadyBadge(cell.Hostname, *cell.LastPipelineTransition))
+	return template.HTML(domainDetailProdReadyBadge(cell.Hostname, cell.PipelineName, *cell.LastPipelineTransition))
 }
 
 // domainDetailProdReadyBadge renders the verdict and the toggletip explaining
 // how the pipeline reached it. Every verdict opens it: "what cleared this
 // node?" is as reasonable a question as "why is this one held back?", and a
 // graduated node's handoff is the audit trail for returning it to production.
-func domainDetailProdReadyBadge(hostname string, transition pipeline.NodeLastTransition) string {
+func domainDetailProdReadyBadge(hostname, pipelineName string, transition pipeline.NodeLastTransition) string {
 	badge := formatProdReadyBadge(string(transition.ProdReadiness()))
 	tipID := template.HTMLEscapeString("domain-node-pipeline-" + hostname)
 	transitionLabel := domainPipelineLabel(string(transition.TransitionType), touchlessLogTransitionMetadata)
@@ -299,7 +302,7 @@ func domainDetailProdReadyBadge(hostname string, transition pipeline.NodeLastTra
 
 	var b strings.Builder
 	fmt.Fprintf(&b, `<nve-toggletip id="%s" position="bottom" closable arrow style="--width: 420px; --padding: var(--nve-ref-space-md)"><div nve-layout="column gap:sm">`, tipID)
-	b.WriteString(`<span nve-text="body sm medium" style="padding-right: var(--nve-ref-space-xl)">Node status in the touchless pipeline</span>`)
+	fmt.Fprintf(&b, `<span nve-text="body sm medium" style="padding-right: var(--nve-ref-space-xl)">Node status in the %s pipeline</span>`, template.HTMLEscapeString(pipelineName))
 	b.WriteString(`<div nve-layout="column gap:xs">`)
 	b.WriteString(domainDetailPipelineDetailRow("Last transition", transitionLabel))
 	b.WriteString(domainDetailPipelineDetailRow("Current state", phaseLabel+" · "+pipelinePhaseStatusLabel(transition.CurrentPhaseStatus)))
@@ -312,8 +315,8 @@ func domainDetailProdReadyBadge(hostname string, transition pipeline.NodeLastTra
 		b.WriteString(string(htmlutil.RenderTime(transition.CreatedAt)))
 	}
 	b.WriteString(`</span></div></div></nve-toggletip>`)
-	fmt.Fprintf(&b, `<nve-button popovertarget="%s" aria-label="Show touchless pipeline status for %s" container="flat" size="sm" nve-layout="align:left"><span nve-layout="row gap:xs" style="align-items: center; cursor: pointer">%s<nve-icon name="caret" direction="down" size="sm"></nve-icon></span></nve-button>`,
-		tipID, template.HTMLEscapeString(hostname), badge)
+	fmt.Fprintf(&b, `<nve-button popovertarget="%s" aria-label="Show %s pipeline status for %s" container="flat" size="sm" nve-layout="align:left"><span nve-layout="row gap:xs" style="align-items: center; cursor: pointer">%s<nve-icon name="caret" direction="down" size="sm"></nve-icon></span></nve-button>`,
+		tipID, template.HTMLEscapeString(pipelineName), template.HTMLEscapeString(hostname), badge)
 	return b.String()
 }
 

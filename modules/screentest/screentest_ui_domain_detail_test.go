@@ -847,7 +847,8 @@ func TestDomainDetailCellFormatters(t *testing.T) {
 
 	t.Run("prod ready cell explains a graduated node too", func(t *testing.T) {
 		got := string(formatDomainDetailProdReadyCell(domainDetailProdReady{
-			Hostname: "gpu-rack-b152-T09",
+			Hostname:     "gpu-rack-b152-T09",
+			PipelineName: "spec<pipeline>",
 			LastPipelineTransition: &pipeline.NodeLastTransition{
 				TransitionType:     pipeline.NodeTransitionMovedToHealthy,
 				CurrentPhase:       pipeline.PhaseWLST,
@@ -863,6 +864,9 @@ func TestDomainDetailCellFormatters(t *testing.T) {
 			`>Moved to Healthy<`,
 			`>WLST · passed<`,
 			`<time-renderer timestamp="2026-07-09T15:04:05Z"></time-renderer>`,
+			// the selected pipeline, escaped, names the tooltip and its button
+			`>Node status in the spec&lt;pipeline&gt; pipeline<`,
+			`aria-label="Show spec&lt;pipeline&gt; pipeline status for gpu-rack-b152-T09"`,
 		} {
 			if !strings.Contains(got, want) {
 				t.Errorf("ready cell missing %q\ngot: %s", want, got)
