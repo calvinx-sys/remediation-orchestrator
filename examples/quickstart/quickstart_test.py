@@ -160,6 +160,37 @@ class QuickstartTest(unittest.TestCase):
         self.assertEqual(sum("request_remediation" in path for path in posts), 1)
         self.assertEqual(sum("poll_remediation_requests" in path for path in posts), 2)
 
+    def test_poller_submission_failure_does_not_replay_post(self):
+        failures = (
+            urllib.error.HTTPError("http://localhost", 404, "not found", {}, io.BytesIO()),
+            urllib.error.HTTPError("http://localhost", 503, "disabled", {}, io.BytesIO()),
+            urllib.error.URLError("connection refused"),
+            TimeoutError("response timed out"),
+            ConnectionResetError("connection reset before response"),
+        )
+        for failure in failures:
+            with (
+                self.subTest(failure=failure),
+                mock.patch.object(
+                    quickstart,
+                    "request",
+                    side_effect=[
+                        {"workflow_id": "http/drain"},
+                        {"status": "WORKFLOW_EXECUTION_STATUS_COMPLETED"},
+                        failure,
+                        # A second POST would start a separate workflow.
+                        {"workflow_id": "http/replayed-poller"},
+                        {"status": "WORKFLOW_EXECUTION_STATUS_COMPLETED"},
+                        {"status": "WORKFLOW_EXECUTION_STATUS_COMPLETED"},
+                    ],
+                ) as request,
+                mock.patch("time.sleep"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "not retrying"):
+                    self.app.run_demonstration()
+                posts = [call.args[0] for call in request.call_args_list if len(call.args) == 2]
+                self.assertEqual(sum("poll_remediation_requests" in path for path in posts), 1)
+
     def test_schedule_is_paused_and_inflight_run_settles_before_drain(self):
         events = []
         descriptions = iter(
@@ -190,7 +221,11 @@ class QuickstartTest(unittest.TestCase):
         self.assertEqual(events[4], "drain")
 
     def test_workflow_timeout_or_failure_keeps_stack_inspectable(self):
-        for error in (quickstart.WaitTimeout("slow workflow"), quickstart.WorkflowFailed("failed workflow")):
+        for error in (
+            quickstart.WaitTimeout("slow workflow"),
+            quickstart.WorkflowFailed("failed workflow"),
+            quickstart.WorkflowSubmissionFailed("poller submission not confirmed"),
+        ):
             with (
                 self.subTest(error=error),
                 mock.patch.object(self.app, "pause_poller"),

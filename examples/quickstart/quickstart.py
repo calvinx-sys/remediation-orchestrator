@@ -88,6 +88,10 @@ class WorkflowFailed(RuntimeError):
     """Temporal reported a terminal workflow failure."""
 
 
+class WorkflowSubmissionFailed(RuntimeError):
+    """A workflow submission did not return a confirmed workflow ID."""
+
+
 def completed(status):
     if status == "WORKFLOW_EXECUTION_STATUS_COMPLETED":
         return True
@@ -336,7 +340,7 @@ class Quickstart:
         self.pause_poller()
         try:
             self.run_demonstration()
-        except (WaitTimeout, WorkflowFailed) as error:
+        except (WaitTimeout, WorkflowFailed, WorkflowSubmissionFailed) as error:
             print(f"Workflow monitoring stopped: {error}", flush=True)
             print(
                 "Stack and Temporal history remain available for inspection; Ctrl-C stops and deletes them.", flush=True
@@ -367,11 +371,18 @@ class Quickstart:
                 poller_run.update(request(f"/api/v1/script/{poller}/poll_remediation_requests", {}))
                 return True
             except urllib.error.HTTPError as error:
-                # The schedule is paused and settled before draining, so no
-                # scheduled run can consume this request. Retry only rejections.
+                # A 429 rejects the start. Other failures must not inherit the
+                # retry policy used for read-only readiness and status requests.
                 if error.code == 429:
                     return False
-                raise
+                raise WorkflowSubmissionFailed(
+                    f"Remediation poller submission returned HTTP {error.code}; not retrying."
+                ) from error
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as error:
+                # NRO may have accepted the request before the connection failed.
+                raise WorkflowSubmissionFailed(
+                    "Remediation poller submission was not confirmed; not retrying. Check Temporal for an existing run."
+                ) from error
 
         self.wait("an available remediation poller slot", submit_poller)
         poller_id = poller_run["workflow_id"]
