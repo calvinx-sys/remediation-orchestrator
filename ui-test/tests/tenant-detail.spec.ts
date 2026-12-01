@@ -136,6 +136,7 @@ test('configuration edit opens the onboarding wizard with current values', async
     ).toHaveValue(testData['EDIT_TENANT_DISPLAY_NAME'] ?? '')
     await expect(page.locator('#field-cluster-name')).toHaveCount(0)
     await expect(page.locator('#field-csp')).toHaveValue('custom-cloud')
+    await expect(page.getByLabel('Default role')).toHaveValue('no-access')
     await expect(page.locator('#field-cluster-type')).toHaveValue(
         'custom-runtime'
     )
@@ -171,6 +172,7 @@ test('configuration edit opens the onboarding wizard with current values', async
         module_configs_toml: string
     }
     expect.soft(configStepPayload.cluster_name).toBe('test-dc')
+    expect(configStepPayload).not.toHaveProperty('rbac')
     expect
         .soft(configStepPayload.module_configs_toml)
         .toContain(

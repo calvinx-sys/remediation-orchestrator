@@ -388,6 +388,7 @@ test_suite(
         ":table-page-size-ui-test",
         ":temporal-indexer-workflow-runs-ui-test",
         ":tenant-detail-ui-test",
+        ":tenant-edit-rbac-ui-test",
         ":theme-ui-test",
         ":timezone-ui-test",
         ":workflows-ui-test",
@@ -533,4 +534,10 @@ ui_spec_test(
     name = "monitor-no-ticket-ui-test",
     srcs = [":ui-test-binary"],
     spec_file = "monitor-no-ticket.spec.ts",
+)
+
+ui_spec_test(
+    name = "tenant-edit-rbac-ui-test",
+    srcs = [":ui-test-binary"],
+    spec_file = "tenant-edit-rbac.spec.ts",
 )
