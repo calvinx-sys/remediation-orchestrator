@@ -688,8 +688,7 @@ func TestEveryListedSpecKeyIsRead(t *testing.T) {
 // level down
 func TestParsePipelineSpecRefusesSharedWorkflowAcrossPhases(t *testing.T) {
 	raw := rootDict()
-	raw["suites"].(map[string]any)["beta"] = map[string]any{"script_name": "st", "workflow_name": "snst"}
-	raw["phases"].([]any)[1].(map[string]any)["suites"] = []any{"beta"}
+	raw["suites"].(map[string]any)["mnst"].(map[string]any)["workflow_name"] = "screen_test_snst"
 	_, err := parseTestSpec(raw)
 	if err == nil || !strings.Contains(err.Error(), "needs its validator to itself") {
 		t.Errorf("err = %v, want the cross-phase shared workflow refused", err)

@@ -329,7 +329,7 @@ func TestResetFromPhaseSharedValidator(t *testing.T) {
 		t.Fatal("accepted undeclared reset phase")
 	}
 	delete(suites["snst"].(map[string]any), "invocations")
-	if _, err := resetPhasesFromSpec(raw, "MNST"); err == nil || !strings.Contains(err.Error(), "unscoped evidence") {
+	if _, err := resetPhasesFromSpec(raw, "MNST"); err == nil || !strings.Contains(err.Error(), "needs its validator to itself") {
 		t.Fatalf("ambiguous legacy validator: %v", err)
 	}
 }
