@@ -180,6 +180,13 @@ func touchlessLogLatestOnlyFromContext(ctx context.Context) bool {
 }
 
 func (m *Module) handleTouchlessPipelineLog(w http.ResponseWriter, r *http.Request) {
+	// the page and its table requests share this route. Only a pipeline records
+	// transitions, so a manual view would show an empty log under a selector
+	// naming a pipeline, which reads as that pipeline having none
+	if view := r.URL.Query().Get(screenTestResultsViewParam); view != "" {
+		http.Error(w, fmt.Sprintf("%s: the touchless log shows one pipeline's transitions and has no %s=%s view; choose a pipeline", errUnknownResultsView, screenTestResultsViewParam, view), http.StatusBadRequest)
+		return
+	}
 	// resolved here to refuse an unknown pipeline before the page renders and
 	// to build the selector; the table resolves it again per data request
 	resultsView, ok := m.screenTestResultsViewFromRequest(w, r)
@@ -217,7 +224,7 @@ func newTouchlessLogViewSelector(r *http.Request, view screenTestResultsView) sc
 	for i := range selector.Choices {
 		selector.Choices[i].Help = fmt.Sprintf("Node transitions the %s pipeline recorded.", selector.Choices[i].Label)
 	}
-	selector.Description = "Only a pipeline records transitions; choose one."
+	selector.Description = "No pipeline is registered for this tenant, and only a pipeline records transitions."
 	if view.selected != nil {
 		selector.Description = fmt.Sprintf("Showing %s pipeline transitions.", view.selected.Name)
 	}
@@ -242,7 +249,7 @@ func (m *Module) createTouchlessPipelineLogTable() (*htmlutil.Table, error) {
 			{ID: "is_missing", Header: "Missing", Field: "IsMissing", Filterable: true, FilterType: "select", EnumOptions: touchlessLogIsMissingOptions, FilterDescription: "left its live slurm reservation without the pipeline observing the move", HiddenByDefault: true, Width: "100px", MinWidth: "100px"},
 		},
 		DefaultSort:       &htmlutil.SortOption{Column: "transition_at", Direction: htmlutil.SortDesc},
-		ExtraFilterParams: []string{screenTestPipelineQueryParam, screenTestResultsViewParam},
+		ExtraFilterParams: []string{screenTestPipelineQueryParam},
 		FieldFormatters: map[string]htmlutil.FieldFormatter{
 			"transition_at":   touchlessLogTime,
 			"phase":           func(value any) template.HTML { return touchlessLogBadge(value, touchlessLogPhaseMetadata) },
@@ -286,10 +293,10 @@ func touchlessLogBadge(value any, metadataByValue map[string]touchlessLogEnumMet
 }
 
 // pipelineScope is the scope of the pipeline whose transitions the request
-// asks for, by the same rule the results views resolve theirs. The manual view
-// has none: only a pipeline records transitions
+// asks for, by the same rule the results views resolve theirs. A tenant with no
+// registered pipeline has none: only a pipeline records transitions
 func (p *touchlessLogProvider) pipelineScope(ctx context.Context, req htmlutil.TableRequest) (pipeline.PipelineScope, bool, error) {
-	view, err := p.module.screenTestResultsViewFromTableRequest(ctx, req)
+	view, err := p.module.resolveScreenTestResultsView(ctx, req.Filters[screenTestPipelineQueryParam], "")
 	if err != nil {
 		return pipeline.PipelineScope{}, false, err
 	}

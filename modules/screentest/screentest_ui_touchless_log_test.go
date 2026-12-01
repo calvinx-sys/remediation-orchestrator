@@ -256,19 +256,17 @@ func TestTouchlessLogHonoursPipeline(t *testing.T) {
 	tests := []struct {
 		name          string
 		pipeline      string
-		view          string
 		wantHostnames []string
 	}{
 		// e2e_touchless_pipeline sorts ahead of e2e_touchless_spec_pipeline
 		{name: "omitted lands on the first registered", pipeline: "", wantHostnames: []string{"touchless-host"}},
 		{name: "named pipeline", pipeline: pipeline.E2ETouchlessSpecPipelineTag, wantHostnames: []string{"spec-host"}},
-		{name: "manual view", view: "others", wantHostnames: []string{}},
 	}
 	for _, tt := range tests {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			req := htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: tt.pipeline, screenTestResultsViewParam: tt.view}}
+			req := htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: tt.pipeline}}
 			data, err := provider.GetData(ctx, req)
 			if err != nil {
 				t.Fatalf("GetData: %v", err)
@@ -305,6 +303,26 @@ func TestTouchlessLogHonoursPipeline(t *testing.T) {
 			module.handleTouchlessPipelineLog(rec, httptest.NewRequest(http.MethodGet, touchlessLogBasePath+query, nil).WithContext(ctx))
 			if rec.Code != http.StatusBadRequest {
 				t.Errorf("%s: status = %d, want 400: %s", query, rec.Code, rec.Body.String())
+			}
+		}
+	})
+
+	// an empty manual view under a selector naming a pipeline would read as
+	// that pipeline having no transitions
+	t.Run("manual view is refused on the page and its table requests", func(t *testing.T) {
+		t.Parallel()
+		for _, tableRequest := range []bool{false, true} {
+			req := httptest.NewRequest(http.MethodGet, touchlessLogBasePath+"?view=others&page=1", nil).WithContext(ctx)
+			if tableRequest {
+				req.Header.Set("HX-Request", "true")
+			}
+			rec := httptest.NewRecorder()
+			module.handleTouchlessPipelineLog(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("table request %v: status = %d, want 400: %s", tableRequest, rec.Code, rec.Body.String())
+			}
+			if want := "has no view=others view"; !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("table request %v: body = %q, want it to contain %q", tableRequest, rec.Body.String(), want)
 			}
 		}
 	})
