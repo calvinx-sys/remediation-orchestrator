@@ -12,6 +12,19 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/testnames"
 )
 
+// PhaseValidators lists the validators whose results count toward a pipeline phase.
+type PhaseValidators struct {
+	Phase      PhaseType
+	Validators []Validator
+}
+
+// PipelinePhases identifies the pipeline and the phases covered by a reset.
+type PipelinePhases struct {
+	Scope PipelineScope
+	// Phases begins with the reset target and follows its passing edges to the terminal phase.
+	Phases []PhaseValidators
+}
+
 // ResetDomainFromPhaseArgs pins the affected phases and exact node selection before Temporal retries the write.
 type ResetDomainFromPhaseArgs struct {
 	ResetTargets            PipelinePhases

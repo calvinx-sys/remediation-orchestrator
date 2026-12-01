@@ -6,7 +6,6 @@ package screentest
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -31,10 +30,10 @@ type phaseResetLookup struct {
 func (sta *screentestActivities) resolvePhaseReset(ctx context.Context, args phaseResetLookup) (*pipeline.PipelinePhases, error) {
 	specs, err := pipeline.ActivePipelineSpecs(ctx, sta.module.pool, args.PipelineName)
 	if err != nil {
-		if errors.Is(err, pipeline.ErrResetValidation) {
-			return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidArgument", err)
-		}
 		return nil, err
+	}
+	if len(specs) == 0 {
+		return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("no active registered spec for pipeline %q", args.PipelineName), "InvalidArgument", nil)
 	}
 	resetTargets := pipeline.PipelinePhases{Scope: pipeline.PipelineScope{ScriptName: specs[0].ScriptName, EntrypointName: specs[0].EntrypointName}}
 	for _, spec := range specs {

@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/neilotoole/slogt"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -277,6 +278,12 @@ func TestResetFromPhaseUsesActiveRegistration(t *testing.T) {
 		if err := pipeline.RegisterPipeline(ctx, pool, pipeline.RegisterPipelineArgs{Scope: scope, ScriptID: version, Name: "test", Spec: spec}); err != nil {
 			t.Fatal(err)
 		}
+	}
+	activities := &screentestActivities{module: &Module{pool: pool}}
+	_, err := activities.resolvePhaseReset(ctx, phaseResetLookup{PipelineName: "test", Phase: "MNST"})
+	var appErr *temporal.ApplicationError
+	if !errors.As(err, &appErr) || appErr.Type() != "InvalidArgument" || !appErr.NonRetryable() {
+		t.Fatalf("missing active registration: got %v, want non-retryable InvalidArgument", err)
 	}
 	register(spec)
 	script := "def main():\n    return screentest.pipeline_reset_from_phase('test', 'h[1-2]', phase='MNST')\n"

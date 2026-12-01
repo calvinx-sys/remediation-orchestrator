@@ -265,22 +265,5 @@ func ActivePipelineSpecs(ctx context.Context, db pgConn, name string) ([]Pipelin
 	if err != nil {
 		return nil, err
 	}
-	specs, err := pgx.CollectRows(rows, pgx.RowToStructByPos[PipelineSpec])
-	if err == nil && len(specs) == 0 {
-		return nil, fmt.Errorf("%w: no active registered spec for pipeline %q", ErrResetValidation, name)
-	}
-	return specs, err
-}
-
-// PhaseValidators lists the validators whose results count toward a pipeline phase.
-type PhaseValidators struct {
-	Phase      PhaseType
-	Validators []Validator
-}
-
-// PipelinePhases identifies the pipeline and the phases covered by a reset.
-type PipelinePhases struct {
-	Scope PipelineScope
-	// Phases begins with the reset target and follows its passing edges to the terminal phase.
-	Phases []PhaseValidators
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PipelineSpec])
 }
