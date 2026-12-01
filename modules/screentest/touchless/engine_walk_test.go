@@ -239,7 +239,7 @@ func TestOwedPhaseCreditedSettlement(t *testing.T) {
 // The tick re-derives owed work from effective evidence. Drive the same compact
 // status read over real pre-reset passes so a stale downstream pass would
 // visibly carry the host past the requested phase.
-func TestNextTickAfterPhaseRestart(t *testing.T) {
+func TestNextTickAfterResetFromPhase(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenant := uuid.New()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.String())
@@ -298,7 +298,7 @@ func TestNextTickAfterPhaseRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = pipeline.ResetDomainToPhase(ctx, pool, pipeline.ResetDomainToPhaseArgs{ResetTargets: pipeline.PipelinePhases{Scope: scope, Phases: phases}, DomainName: "d", CreatedBy: "operator", ResetAt: resetAt, DatacenterNodeIDs: []string{"d1"}, DatacenterNodeHostnames: map[string]string{"d1": "h1"}})
+	err = pipeline.ResetDomainFromPhase(ctx, pool, pipeline.ResetDomainFromPhaseArgs{ResetTargets: pipeline.PipelinePhases{Scope: scope, Phases: phases}, DomainName: "d", CreatedBy: "operator", ResetAt: resetAt, DatacenterNodeIDs: []string{"d1"}, DatacenterNodeHostnames: map[string]string{"d1": "h1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

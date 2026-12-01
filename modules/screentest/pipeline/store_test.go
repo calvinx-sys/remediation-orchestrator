@@ -5417,16 +5417,16 @@ func TestBatchApplyNodeTransitionRejectsBlankScopeAndWritesNothing(t *testing.T)
 	}
 }
 
-func TestResetDomainToPhaseAtomic(t *testing.T) {
+func TestResetDomainFromPhaseAtomic(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenant := uuid.New()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.String())
-	scope := PipelineScope{ScriptName: "restart.star", EntrypointName: "main"}
+	scope := PipelineScope{ScriptName: "reset.star", EntrypointName: "main"}
 	at := time.Now().UTC().Truncate(time.Microsecond)
 	for id, phase := range map[string]string{"early": "SNST", "target": "MNST", "later": "MRST", "peer": "MRST"} {
 		seedNodeState(t, ctx, pool, tenant, scope, id, phase, "PASSED", "NONE", at.Add(-time.Minute))
 	}
-	args := ResetDomainToPhaseArgs{
+	args := ResetDomainFromPhaseArgs{
 		ResetTargets: PipelinePhases{Scope: scope, Phases: []PhaseValidators{
 			{Phase: "MNST", Validators: []Validator{{ScriptName: "test.star", WorkflowName: "mnst"}}},
 			{Phase: "MRST", Validators: []Validator{{ScriptName: "test.star", WorkflowName: "mrst", SuiteName: "late"}}},
@@ -5438,7 +5438,7 @@ func TestResetDomainToPhaseAtomic(t *testing.T) {
 	bad := args
 	bad.ResetTargets.Phases = slices.Clone(args.ResetTargets.Phases)
 	bad.ResetTargets.Phases[1].Validators = nil
-	if err := ResetDomainToPhase(ctx, pool, bad); !errors.Is(err, ErrResetValidation) {
+	if err := ResetDomainFromPhase(ctx, pool, bad); !errors.Is(err, ErrResetValidation) {
 		t.Fatalf("invalid phase: %v", err)
 	}
 	var partial int
@@ -5447,7 +5447,7 @@ func TestResetDomainToPhaseAtomic(t *testing.T) {
 	}
 	reset := func() {
 		t.Helper()
-		if err := ResetDomainToPhase(ctx, pool, args); err != nil {
+		if err := ResetDomainFromPhase(ctx, pool, args); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -5471,17 +5471,17 @@ func TestResetDomainToPhaseAtomic(t *testing.T) {
 		t.Fatalf("retry rewound newer state: %+v, %v", state, err)
 	}
 	var rows int
-	err = pool.QueryRow(ctx, `SELECT count(*) FROM screentest_pipeline_resets WHERE tenant_uuid=$1 AND restart_phase IS NOT NULL`, tenant).Scan(&rows)
+	err = pool.QueryRow(ctx, `SELECT count(*) FROM screentest_pipeline_resets WHERE tenant_uuid=$1 AND reset_phase IS NOT NULL`, tenant).Scan(&rows)
 	if err != nil || rows != 8 {
 		t.Fatalf("cutoffs = %d, %v", rows, err)
 	}
 }
 
-func TestPhaseRestartPreservesEarlierPass(t *testing.T) {
+func TestResetFromPhasePreservesEarlierPass(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenant := uuid.New()
 	ctx := ctxWithTenant(t, tenant)
-	run := createPipelineRun(t, ctx, pool, tenant, "restart-pass")
+	run := createPipelineRun(t, ctx, pool, tenant, "reset-pass")
 	for _, phase := range []PhaseType{PhaseSNST, PhaseMNST, PhaseMRST} {
 		applyTransitionForTest(t, ctx, pool, baseTransitionArgs(run.ID, "node", NodeTransitionPhasePassed, phase), baseStateArgs("node", phase, PhaseStatusPassed, PhaseNone))
 	}
@@ -5490,11 +5490,11 @@ func TestPhaseRestartPreservesEarlierPass(t *testing.T) {
 	applyTransitionForTest(t, ctx, pool, baseTransitionArgs(run.ID, "node", NodeTransitionRoutedToBreakfix, PhaseSNST), baseStateArgs("node", PhaseSNST, PhaseStatusFailed, PhaseNone))
 	applyTransitionForTest(t, ctx, pool, baseTransitionArgs(run.ID, "node", NodeTransitionMovedToNextPhaseReservation, PhaseMRST), baseStateArgs("node", PhaseMRST, PhaseStatusPassed, PhaseNone))
 	scope := testPipelineScope()
-	args := ResetDomainToPhaseArgs{ResetTargets: PipelinePhases{Scope: scope, Phases: []PhaseValidators{
+	args := ResetDomainFromPhaseArgs{ResetTargets: PipelinePhases{Scope: scope, Phases: []PhaseValidators{
 		{Phase: PhaseMNST, Validators: []Validator{{ScriptName: "test.star", WorkflowName: "mnst"}}},
 		{Phase: PhaseMRST, Validators: []Validator{{ScriptName: "test.star", WorkflowName: "mrst"}}},
 	}}, CreatedBy: "operator", DomainName: "domain", ResetAt: time.Now().Add(time.Minute), DatacenterNodeIDs: []string{"node"}, DatacenterNodeHostnames: map[string]string{"node": "host"}}
-	if err := ResetDomainToPhase(ctx, pool, args); err != nil {
+	if err := ResetDomainFromPhase(ctx, pool, args); err != nil {
 		t.Fatal(err)
 	}
 	stories, err := GetNodeLastTransitions(ctx, pool, GetNodeLastTransitionsArgs{Scope: scope, DatacenterNodeIDs: args.DatacenterNodeIDs, ApplyResets: true, IncludePassedPhases: true})
@@ -5507,6 +5507,6 @@ func TestPhaseRestartPreservesEarlierPass(t *testing.T) {
 	}
 	marks, err := GetPipelineRetestMarks(ctx, pool, GetPipelineRetestMarksArgs{Scope: scope, Phase: PhaseMNST, DatacenterNodeIDs: args.DatacenterNodeIDs})
 	if err != nil || len(marks) != 0 {
-		t.Fatalf("manual restart counted as remediation retest: %+v: %v", marks, err)
+		t.Fatalf("manual phase reset counted as remediation retest: %+v: %v", marks, err)
 	}
 }

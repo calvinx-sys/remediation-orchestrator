@@ -422,10 +422,10 @@ func (a *Activities) GetOrCreatePipelineRun(ctx context.Context, args GetOrCreat
 	return &GetOrCreatePipelineRunResult{PipelineRun: pipelineRun}, nil
 }
 
-// ResetDomainToPhase applies a pinned restart as a single transaction.
-func (a *Activities) ResetDomainToPhase(ctx context.Context, args ResetDomainToPhaseArgs) (*ResetPipelineDomainResult, error) {
+// ResetDomainFromPhase applies a pinned phase reset as a single transaction.
+func (a *Activities) ResetDomainFromPhase(ctx context.Context, args ResetDomainFromPhaseArgs) (*ResetPipelineDomainResult, error) {
 	args.CreatedBy = resolveResetCreatedBy(ctx, args.CreatedBy)
-	if err := ResetDomainToPhase(ctx, a.pool, args); err != nil {
+	if err := ResetDomainFromPhase(ctx, a.pool, args); err != nil {
 		if errors.Is(err, ErrResetValidation) {
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidArgument", err)
 		}

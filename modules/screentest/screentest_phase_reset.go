@@ -42,7 +42,7 @@ func (sta *screentestActivities) resolvePhaseReset(ctx context.Context, args pha
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidArgument", err)
 		}
 		if resetTargets.Phases != nil && !reflect.DeepEqual(resetTargets.Phases, phases) {
-			return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("active definitions of %q disagree on reset to %q", args.PipelineName, args.Phase), "InvalidArgument", nil)
+			return nil, temporal.NewNonRetryableApplicationError(fmt.Sprintf("active definitions of %q disagree on reset from phase %q", args.PipelineName, args.Phase), "InvalidArgument", nil)
 		}
 		resetTargets.Phases = phases
 	}
@@ -53,7 +53,7 @@ func (sta *screentestActivities) resolvePhaseReset(ctx context.Context, args pha
 // explicit selection must either resolve in full or fail before any writes.
 var emptyHostlistElement = regexp.MustCompile(`(^|,|\[)\s*(,|\]|$)`)
 
-func (m *Module) resetDomainToPhase(ctx workflow.Context, name, nodes, phase string) (map[string]any, error) {
+func (m *Module) resetDomainFromPhase(ctx workflow.Context, name, nodes, phase string) (map[string]any, error) {
 	if strings.TrimSpace(name) == "" || strings.TrimSpace(phase) == "" {
 		return nil, fmt.Errorf("pipeline_name and phase are required")
 	}
@@ -127,7 +127,7 @@ func (m *Module) resetDomainToPhase(ctx workflow.Context, name, nodes, phase str
 		return nil, err
 	}
 	at := workflow.Now(ctx).UTC().Truncate(time.Microsecond)
-	_, err = m.resetDomainToPhaseFn(ctx, pipeline.ResetDomainToPhaseArgs{
+	_, err = m.resetDomainFromPhaseFn(ctx, pipeline.ResetDomainFromPhaseArgs{
 		ResetTargets:            *resetTargets,
 		DomainName:              domain,
 		DatacenterNodeIDs:       ids,

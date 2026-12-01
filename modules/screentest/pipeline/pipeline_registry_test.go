@@ -442,7 +442,7 @@ func testThresholdOverrideDanglesAgainstTheActiveSpec(t *testing.T, f *registryF
 func TestActivePipelineSpecs(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenant := uuid.NewString()
-	if _, err := pool.Exec(t.Context(), `INSERT INTO tenants (uuid,id,status) VALUES ($1,$2,'active')`, tenant, "restart-"+tenant); err != nil {
+	if _, err := pool.Exec(t.Context(), `INSERT INTO tenants (uuid,id,status) VALUES ($1,$2,'active')`, tenant, "reset-"+tenant); err != nil {
 		t.Fatal(err)
 	}
 	f := registryFixture{pool: pool, tenant: tenant, ctx: tenantcontext.WithTenantUUIDInContext(t.Context(), tenant)}

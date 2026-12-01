@@ -33,7 +33,7 @@ type resetBindingRun struct {
 	domainReads []getHostnamesInDomainArgs
 	domainReset []pipeline.ResetPipelineDomainArgs
 	testsReset  []pipeline.ResetPipelineTestsArgs
-	phasesReset []pipeline.ResetDomainToPhaseArgs
+	phasesReset []pipeline.ResetDomainFromPhaseArgs
 	err         error
 }
 
@@ -81,7 +81,7 @@ func runResetWithStore(t *testing.T, starBody string, pool *pgxpool.Pool, tenant
 		}
 		return &pipeline.PipelinePhases{Scope: pipeline.PipelineScope{ScriptName: "test.star", EntrypointName: "main"}, Phases: []pipeline.PhaseValidators{{Phase: "MNST"}, {Phase: "MRST"}}}, nil
 	}
-	write := func(_ context.Context, args pipeline.ResetDomainToPhaseArgs) (*pipeline.ResetPipelineDomainResult, error) {
+	write := func(_ context.Context, args pipeline.ResetDomainFromPhaseArgs) (*pipeline.ResetPipelineDomainResult, error) {
 		run.phasesReset = append(run.phasesReset, args)
 		return &pipeline.ResetPipelineDomainResult{}, nil
 	}
@@ -92,8 +92,8 @@ func runResetWithStore(t *testing.T, starBody string, pool *pgxpool.Pool, tenant
 		lookup = func(ctx context.Context, args phaseResetLookup) (*pipeline.PipelinePhases, error) {
 			return activities.resolvePhaseReset(tenantcontext.WithTenantUUIDInContext(ctx, tenant), args)
 		}
-		write = func(ctx context.Context, args pipeline.ResetDomainToPhaseArgs) (*pipeline.ResetPipelineDomainResult, error) {
-			return writer.ResetDomainToPhase(tenantcontext.WithTenantUUIDInContext(ctx, tenant), args)
+		write = func(ctx context.Context, args pipeline.ResetDomainFromPhaseArgs) (*pipeline.ResetPipelineDomainResult, error) {
+			return writer.ResetDomainFromPhase(tenantcontext.WithTenantUUIDInContext(ctx, tenant), args)
 		}
 	}
 	locations := func(_ context.Context, args getNodeLocationsArgs) (*getNodeLocationsResult, error) {
@@ -110,9 +110,9 @@ func runResetWithStore(t *testing.T, starBody string, pool *pgxpool.Pool, tenant
 	m.getNodeLocationsFn = temporalutil.NewExecuteActivityFunc("screentest", "locations", locations, temporalutil.DefaultFastTimeout)
 	env.RegisterActivityWithOptions(locations, activity.RegisterOptions{Name: "screentest/locations"})
 	m.resolvePhaseResetFn = temporalutil.NewExecuteActivityFunc("screentest", "lookup", lookup, temporalutil.DefaultFastTimeout)
-	m.resetDomainToPhaseFn = temporalutil.NewExecuteActivityFunc("screentest", "restart", write, temporalutil.DefaultFastTimeout)
+	m.resetDomainFromPhaseFn = temporalutil.NewExecuteActivityFunc("screentest", "reset_domain_from_phase", write, temporalutil.DefaultFastTimeout)
 	env.RegisterActivityWithOptions(lookup, activity.RegisterOptions{Name: "screentest/lookup"})
-	env.RegisterActivityWithOptions(write, activity.RegisterOptions{Name: "screentest/restart"})
+	env.RegisterActivityWithOptions(write, activity.RegisterOptions{Name: "screentest/reset_domain_from_phase"})
 	m.getHostnamesInDomainFn = temporalutil.NewExecuteActivityFunc("screentest", "get_hostnames_in_domain", readFn, temporalutil.DefaultFastTimeout)
 	m.resetPipelineDomainFn = temporalutil.NewExecuteActivityFunc("screentest", "reset_pipeline_domain", resetDomainFn, temporalutil.DefaultFastTimeout)
 	m.resetPipelineTestsFn = temporalutil.NewExecuteActivityFunc("screentest", "reset_pipeline_domain_test", resetTestsFn, temporalutil.DefaultFastTimeout)
@@ -222,9 +222,9 @@ func TestPipelineResetDomainTestBindingScopesTheResetToTheSuite(t *testing.T) {
 	}
 }
 
-func TestResetToPhaseBinding(t *testing.T) {
+func TestResetFromPhaseBinding(t *testing.T) {
 	call := func(nodes string) resetBindingRun {
-		return runResetStarlark(t, fmt.Sprintf("def main():\n    result = screentest.pipeline_reset_to_phase('test', %q, phase='MNST')\n    if result['phases'] != ['MNST', 'MRST']:\n        fail('unexpected reset result')\n", nodes))
+		return runResetStarlark(t, fmt.Sprintf("def main():\n    result = screentest.pipeline_reset_from_phase('test', %q, phase='MNST')\n    if result['phases'] != ['MNST', 'MRST']:\n        fail('unexpected reset result')\n", nodes))
 	}
 	run := call("h[1-2],h1")
 	if run.err != nil || len(run.phasesReset) != 1 {
@@ -259,11 +259,11 @@ func TestResetToPhaseBinding(t *testing.T) {
 	}
 }
 
-func TestResetToPhaseFromActiveRegistration(t *testing.T) {
+func TestResetFromPhaseUsesActiveRegistration(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	tenant := uuid.NewString()
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant)
-	if _, err := pool.Exec(ctx, `INSERT INTO tenants (uuid,id,status) VALUES ($1,$2,'active')`, tenant, "restart-"+tenant); err != nil {
+	if _, err := pool.Exec(ctx, `INSERT INTO tenants (uuid,id,status) VALUES ($1,$2,'active')`, tenant, "reset-"+tenant); err != nil {
 		t.Fatal(err)
 	}
 	scope := pipeline.PipelineScope{ScriptName: "test.star", EntrypointName: "main"}
@@ -279,12 +279,12 @@ func TestResetToPhaseFromActiveRegistration(t *testing.T) {
 		}
 	}
 	register(spec)
-	script := "def main():\n    return screentest.pipeline_reset_to_phase('test', 'h[1-2]', phase='MNST')\n"
+	script := "def main():\n    return screentest.pipeline_reset_from_phase('test', 'h[1-2]', phase='MNST')\n"
 	if run := runResetWithStore(t, script, pool, tenant); run.err != nil {
 		t.Fatal(run.err)
 	}
 	var n int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM screentest_pipeline_resets WHERE tenant_uuid=$1 AND restart_phase='MNST' AND test_workflow_name='screen_test_second'`, tenant).Scan(&n); err != nil || n != 2 {
+	if err := pool.QueryRow(ctx, `SELECT count(*) FROM screentest_pipeline_resets WHERE tenant_uuid=$1 AND reset_phase='MNST' AND test_workflow_name='screen_test_second'`, tenant).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("expected two active-version cutoffs, got %d: %v", n, err)
 	}
 	register([]byte(strings.Replace(string(spec), `"second"`, `"different"`, 1)))

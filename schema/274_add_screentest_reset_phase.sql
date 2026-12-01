@@ -2,8 +2,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- The owning phase lets transition reads keep credit for earlier phases.
-ALTER TABLE screentest_pipeline_resets ADD COLUMN restart_phase TEXT;
+ALTER TABLE screentest_pipeline_resets ADD COLUMN reset_phase TEXT;
 
 ---- create above / drop below ----
 
-ALTER TABLE screentest_pipeline_resets DROP COLUMN restart_phase;
+ALTER TABLE screentest_pipeline_resets DROP COLUMN reset_phase;

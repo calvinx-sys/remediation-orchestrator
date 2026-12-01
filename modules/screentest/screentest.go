@@ -923,7 +923,7 @@ type Module struct {
 	getRunParticipantsFn                       temporalutil.ExecuteActivityFunc[history.GetRunParticipantsArgs, history.GetRunParticipantsResult]
 	getLatestHistoryEventsByRunFn              temporalutil.ExecuteActivityFunc[history.GetLatestHistoryEventsByRunArgs, history.GetLatestHistoryEventsByRunResult]
 	resolvePhaseResetFn                        temporalutil.ExecuteActivityFunc[phaseResetLookup, pipeline.PipelinePhases]
-	resetDomainToPhaseFn                       temporalutil.ExecuteActivityFunc[pipeline.ResetDomainToPhaseArgs, pipeline.ResetPipelineDomainResult]
+	resetDomainFromPhaseFn                     temporalutil.ExecuteActivityFunc[pipeline.ResetDomainFromPhaseArgs, pipeline.ResetPipelineDomainResult]
 	resetPipelineDomainFn                      temporalutil.ExecuteActivityFunc[pipeline.ResetPipelineDomainArgs, pipeline.ResetPipelineDomainResult]
 	resetPipelineTestsFn                       temporalutil.ExecuteActivityFunc[pipeline.ResetPipelineTestsArgs, pipeline.ResetPipelineTestsResult]
 	applyNodeTransitionFn                      temporalutil.ExecuteActivityFunc[pipeline.ApplyNodeTransitionArgs, pipeline.ApplyNodeTransitionResult]
@@ -1595,7 +1595,7 @@ func NewModule(
 	// use, so transitions and history rows attribute a hostname to the same registry node.
 	pipelineActivities := pipeline.NewActivities(pool, mainStore, hm.resolveDatacenterNodeIDsForHistory)
 	hm.resolvePhaseResetFn = temporalutil.RegisterActivity(w, "screentest", "resolve_phase_reset", ha.resolvePhaseReset, temporalutil.DefaultFastTimeout)
-	hm.resetDomainToPhaseFn = temporalutil.RegisterActivity(w, "screentest", "reset_domain_to_phase", pipelineActivities.ResetDomainToPhase, temporalutil.DefaultFastTimeout)
+	hm.resetDomainFromPhaseFn = temporalutil.RegisterActivity(w, "screentest", "reset_domain_from_phase", pipelineActivities.ResetDomainFromPhase, temporalutil.DefaultFastTimeout)
 	hm.resetPipelineDomainFn = temporalutil.RegisterActivity(w, "screentest", "reset_pipeline_domain",
 		pipelineActivities.ResetPipelineDomain, temporalutil.DefaultFastTimeout)
 	hm.resetPipelineTestsFn = temporalutil.RegisterActivity(w, "screentest", "reset_pipeline_domain_test",
@@ -2385,15 +2385,15 @@ func (m *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.StarDi
 				}
 			},
 		),
-		"pipeline_reset_to_phase": scriptrt.MakeStarFn(
-			"Restarts selected hosts at a phase of the active pipeline, clearing earlier evidence for that phase and every successor in one transaction.",
+		"pipeline_reset_from_phase": scriptrt.MakeStarFn(
+			"Resets progress for the selected hosts from the specified phase onward in one transaction. The selected phase and its successors require fresh evidence. Earlier phases retain their progress.",
 			[]scriptrt.Param{
 				{Name: "pipeline_name", Doc: "Name of the registered pipeline."},
 				{Name: "nodes", Doc: "Slurm hostlist selecting exact hosts in one topology domain."},
 				{Name: "phase", Doc: "First phase to repeat. Earlier phases retain their progress."},
 			},
 			[]scriptrt.Return{{Name: "result", Doc: "Pipeline name, domain name, ordered phases, reset hostnames, and reset timestamp."}},
-			m.resetDomainToPhase,
+			m.resetDomainFromPhase,
 		),
 		"pipeline_reset_domain": scriptrt.MakeStarFn(
 			"Records a reset timestamp for every node in the topology domain containing the given hostname, scoped to the (pipeline_script_name, pipeline_entrypoint_name) pipeline. Subsequent calls to get_status for the same pipeline with apply_resets=True will only consider screentest events that occurred after the most recent reset per node. The reset also closes the domain's threshold override and the overrides of the racks its nodes sit in.",

@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ResetDomainToPhaseArgs pins the affected phases and exact node selection before Temporal retries the write.
-type ResetDomainToPhaseArgs struct {
+// ResetDomainFromPhaseArgs pins the affected phases and exact node selection before Temporal retries the write.
+type ResetDomainFromPhaseArgs struct {
 	ResetTargets            PipelinePhases
 	DomainName              string
 	DatacenterNodeIDs       []string
@@ -23,9 +23,9 @@ type ResetDomainToPhaseArgs struct {
 	ResetAt                 time.Time
 }
 
-// ResetDomainToPhase records one restart across all selected nodes and suites.
+// ResetDomainFromPhase records one phase reset across all selected nodes and suites.
 // The cutoffs also cover tests without history, so a node never needs a synthetic pass or state row.
-func ResetDomainToPhase(ctx context.Context, db txBeginner, args ResetDomainToPhaseArgs) error {
+func ResetDomainFromPhase(ctx context.Context, db txBeginner, args ResetDomainFromPhaseArgs) error {
 	resetTargets := args.ResetTargets
 	if err := resetTargets.Scope.Validate(); err != nil {
 		return fmt.Errorf("%w: %w", ErrResetValidation, err)
@@ -48,7 +48,7 @@ func ResetDomainToPhase(ctx context.Context, db txBeginner, args ResetDomainToPh
 	phases := make([]string, 0, len(resetTargets.Phases))
 	for _, part := range resetTargets.Phases {
 		if !part.Phase.Valid() || part.Phase == PhaseNone || len(part.Validators) == 0 {
-			return fmt.Errorf("%w: invalid restart phase %q or empty validator list", ErrResetValidation, part.Phase)
+			return fmt.Errorf("%w: invalid reset phase %q or empty validator list", ErrResetValidation, part.Phase)
 		}
 		phases = append(phases, string(part.Phase))
 		for _, validator := range part.Validators {
@@ -58,7 +58,7 @@ func ResetDomainToPhase(ctx context.Context, db txBeginner, args ResetDomainToPh
 			err = insertScreentestResets(ctx, tx, args.CreatedBy, insertScreentestResetsArgs{
 				Scope: resetTargets.Scope, DatacenterNodeIDs: args.DatacenterNodeIDs, ResetAt: args.ResetAt,
 				TestScriptName: validator.ScriptName, TestWorkflowName: testnames.NormalizeTestWorkflowName(validator.WorkflowName),
-				SuiteName: validator.SuiteName, RestartPhase: part.Phase,
+				SuiteName: validator.SuiteName, ResetPhase: part.Phase,
 			})
 			if err != nil {
 				return err
