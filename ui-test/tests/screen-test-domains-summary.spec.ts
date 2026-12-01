@@ -456,7 +456,9 @@ test('switches Domain Summary results between Touchless, Touchless spec, and Man
         const table = await expectTable(page, { tableSelector: TABLE_SELECTOR })
         const header = table.locator('nve-grid-header')
         const row = table.locator('nve-grid-row').filter({ hasText: domain })
-        await expect(row.locator('[data-col-id="snst"]')).toContainText('cxl')
+        await expect(
+            row.locator('[data-col-id="phase:SNST"]')
+        ).toContainText('cxl')
         await expect(
             header.getByText('Pipeline Status', { exact: true })
         ).toHaveCount(0)
@@ -480,7 +482,9 @@ test('switches Domain Summary results between Touchless, Touchless spec, and Man
         await expect(resultsViewSelect).toHaveValue(/[?&]view=others\b/)
         const table = await expectTable(page, { tableSelector: TABLE_SELECTOR })
         const row = table.locator('nve-grid-row').filter({ hasText: domain })
-        await expect(row.locator('[data-col-id="snst"]')).toContainText('cxl')
+        await expect(
+            row.locator('[data-col-id="phase:SNST"]')
+        ).toContainText('cxl')
         await expect(row.getByRole('link', { name: domain })).toHaveAttribute(
             'href',
             /view=others/

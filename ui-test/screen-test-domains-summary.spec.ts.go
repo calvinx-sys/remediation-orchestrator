@@ -218,6 +218,8 @@ nodes_per_rack = 1
 			env.T.Fatalf("failed to insert spec post-reset history event: %v", err)
 		}
 
+		// the manual view's columns are the phase names its runs record
+		manualPhaseName := "SNST"
 		if err := history.Insert(ctx, env.Pool, &history.ScreenTestHistory{
 			OccurredAt:       now.Add(-time.Minute),
 			OrchestrationID:  3,
@@ -225,6 +227,7 @@ nodes_per_rack = 1
 			DatacenterNodeID: &nodeID,
 			TestKind:         "screen_test_snst_phase",
 			EventType:        history.EventTypeCanceled,
+			PhaseName:        &manualPhaseName,
 			WorkflowID:       "ui-test-manual-workflow",
 			RunID:            "ui-test-manual-run",
 		}); err != nil {
@@ -269,24 +272,33 @@ nodes_per_rack = 1
 }
 
 // uiTestPipelinePhases are the phases each cataloged pipeline's spec ticks
-// with, in spec order
-var uiTestPipelinePhases = map[pipeline.PipelineScope][]pipeline.SpecPhase{
-	pipeline.TouchlessPipelineScope(): {
-		{Name: pipeline.PhaseSNST, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseMNST, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseWLST, ScopeLevel: pipeline.ScopeLevelDomain},
-	},
-	pipeline.TouchlessPipelineSpecScope(): {
-		{Name: pipeline.PhaseSNST, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack},
-		{Name: pipeline.PhaseMNST, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseFastInDomain, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseFastCrossDomain, ScopeLevel: pipeline.ScopeLevelDomain},
-		{Name: pipeline.PhaseWLST, ScopeLevel: pipeline.ScopeLevelDomain},
-	},
-}
+// with, in spec order, each running the suite named by the test kind its runs
+// record, so the pages file the seeded runs under their phases
+var uiTestPipelinePhases = func() map[pipeline.PipelineScope][]pipeline.SpecPhase {
+	phase := func(name pipeline.PhaseType, level pipeline.ScopeLevel, testKind string) pipeline.SpecPhase {
+		return pipeline.SpecPhase{Name: name, ScopeLevel: level, Runs: []pipeline.SpecRun{{TestKind: testKind}}}
+	}
+	domain := func(name pipeline.PhaseType, testKind string) pipeline.SpecPhase {
+		return phase(name, pipeline.ScopeLevelDomain, testKind)
+	}
+	return map[pipeline.PipelineScope][]pipeline.SpecPhase{
+		pipeline.TouchlessPipelineScope(): {
+			domain(pipeline.PhaseSNST, "screen_test_snst_phase"),
+			domain(pipeline.PhaseMNST, "screen_test_mnst_phase"),
+			domain(pipeline.PhaseMRST, "screen_test_multi_rack_screen_test"),
+			domain(pipeline.PhaseWLST, "screen_test_wlst_phase"),
+		},
+		pipeline.TouchlessPipelineSpecScope(): {
+			domain(pipeline.PhaseSNST, "screen_test_snst_phase"),
+			phase(pipeline.PhaseFastInRack, pipeline.ScopeLevelRack, "screen_test_fast_in_rack_phase"),
+			domain(pipeline.PhaseMNST, "screen_test_mnst_phase"),
+			domain(pipeline.PhaseMRST, "screen_test_multi_rack_screen_test"),
+			domain(pipeline.PhaseFastInDomain, "screen_test_fast_in_domain_phase"),
+			domain(pipeline.PhaseFastCrossDomain, "screen_test_fast_cross_domain_phase"),
+			domain(pipeline.PhaseWLST, "screen_test_wlst_phase"),
+		},
+	}
+}()
 
 // registerUITestPipelines registers every cataloged pipeline for ctx's tenant
 // the way its tick does, so the pages read its phases from the registry and
@@ -312,11 +324,19 @@ func registerUITestPipelines(ctx context.Context, pool *pgxpool.Pool) error {
 			return fmt.Errorf("register %s: insert script: %w", registered.ID, err)
 		}
 		rawPhases := make([]any, 0, len(uiTestPipelinePhases[scope]))
+		suites := map[string]any{}
 		for _, phase := range uiTestPipelinePhases[scope] {
-			rawPhases = append(rawPhases, map[string]any{"name": string(phase.Name), "grouping": map[string]any{"unit": string(phase.ScopeLevel)}})
+			// each seeded run records no phase name, so its suite is a
+			// workflow suite named by its test kind
+			suiteNames := make([]any, 0, len(phase.Runs))
+			for _, run := range phase.Runs {
+				suites[run.TestKind] = map[string]any{"script_name": "screen.star", "workflow_name": run.TestKind}
+				suiteNames = append(suiteNames, run.TestKind)
+			}
+			rawPhases = append(rawPhases, map[string]any{"name": string(phase.Name), "grouping": map[string]any{"unit": string(phase.ScopeLevel)}, "suites": suiteNames})
 		}
 		name := registered.RunSelectionTags[0]
-		spec, err := pipeline.EncodeSpec(map[string]any{"name": name, "phases": rawPhases})
+		spec, err := pipeline.EncodeSpec(map[string]any{"name": name, "suites": suites, "phases": rawPhases})
 		if err != nil {
 			return fmt.Errorf("register %s: %w", registered.ID, err)
 		}
