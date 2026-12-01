@@ -84,7 +84,6 @@ go_library(
         "//modules/screentest/history",
         "//modules/screentest/pipeline",
         "//modules/screentest/sharedresultstore",
-        "//modules/screentest/testnames",
         "//modules/slurm",
         "//modules/slurm/slurmutil",
         "//sdk/scriptrt",

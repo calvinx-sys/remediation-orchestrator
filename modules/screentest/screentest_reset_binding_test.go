@@ -287,8 +287,42 @@ func TestResetFromPhaseUsesActiveRegistration(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT count(*) FROM screentest_pipeline_resets WHERE tenant_uuid=$1 AND reset_phase='MNST' AND test_workflow_name='screen_test_second'`, tenant).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("expected two active-version cutoffs, got %d: %v", n, err)
 	}
+	register([]byte(strings.Replace(string(spec), `"second"`, `"screen_test_second"`, 1)))
+	if run := runResetWithStore(t, script, pool, tenant); run.err != nil {
+		t.Fatalf("equivalent active specs: %v", run.err)
+	}
 	register([]byte(strings.Replace(string(spec), `"second"`, `"different"`, 1)))
 	if run := runResetWithStore(t, script, pool, tenant); run.err == nil || !strings.Contains(run.err.Error(), "disagree") {
 		t.Fatalf("conflicting active specs: %v", run.err)
+	}
+}
+
+func TestResetFromPhaseSharedValidator(t *testing.T) {
+	raw := map[string]any{
+		"name":   "test",
+		"suites": map[string]any{},
+		"phases": []any{
+			map[string]any{"name": "SNST", "role": "screening", "suites": []any{"snst"}, "min_nodes": 1, "launch": map[string]any{"unit": "domain"}, "on_pass": map[string]any{"to": "MNST", "via": "history"}},
+			map[string]any{"name": "MNST", "role": "screening", "suites": []any{"mnst"}, "min_nodes": 1, "launch": map[string]any{"unit": "domain"}, "on_pass": map[string]any{"to_role": "screening"}},
+		},
+	}
+	suites := raw["suites"].(map[string]any)
+	for _, name := range []string{"snst", "mnst"} {
+		wf := "dispatch"
+		if name == "mnst" {
+			wf = "screen_test_dispatch"
+		}
+		suites[name] = map[string]any{"script_name": "test.star", "workflow_name": wf, "invocations": []any{map[string]any{"test_entry_point": map[string]any{"reference": "diag:smoke", "test_type": "SNST"}}}}
+	}
+	got, err := resetPhasesFromSpec(raw, "MNST")
+	if err != nil || len(got) != 1 || len(got[0].Validators) != 1 || got[0].Validators[0] != (pipeline.Validator{ScriptName: "test.star", WorkflowName: "screen_test_dispatch", SuiteName: "mnst"}) {
+		t.Fatalf("shared dispatch cutoff: %+v, %v", got, err)
+	}
+	if _, err := resetPhasesFromSpec(raw, "MISSING"); err == nil {
+		t.Fatal("accepted undeclared reset phase")
+	}
+	delete(suites["snst"].(map[string]any), "invocations")
+	if _, err := resetPhasesFromSpec(raw, "MNST"); err == nil || !strings.Contains(err.Error(), "unscoped evidence") {
+		t.Fatalf("ambiguous legacy validator: %v", err)
 	}
 }

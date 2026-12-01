@@ -294,11 +294,11 @@ func TestNextTickAfterResetFromPhase(t *testing.T) {
 	if !owed().Graduated {
 		t.Fatal("expected host with all passes to have graduated")
 	}
-	phases, err := ResetPhasesFromSpec(raw, "MNST")
-	if err != nil {
-		t.Fatal(err)
+	phases := []pipeline.PhaseValidators{
+		{Phase: "MNST", Validators: []pipeline.Validator{{ScriptName: "st", WorkflowName: "mnst"}}},
+		{Phase: "WLST", Validators: []pipeline.Validator{{ScriptName: "st", WorkflowName: "wlst"}}},
 	}
-	err = pipeline.ResetDomainFromPhase(ctx, pool, pipeline.ResetDomainFromPhaseArgs{ResetTargets: pipeline.PipelinePhases{Scope: scope, Phases: phases}, DomainName: "d", CreatedBy: "operator", ResetAt: resetAt, DatacenterNodeIDs: []string{"d1"}, DatacenterNodeHostnames: map[string]string{"d1": "h1"}})
+	err := pipeline.ResetDomainFromPhase(ctx, pool, pipeline.ResetDomainFromPhaseArgs{ResetTargets: pipeline.PipelinePhases{Scope: scope, Phases: phases}, DomainName: "d", CreatedBy: "operator", ResetAt: resetAt, DatacenterNodeIDs: []string{"d1"}, DatacenterNodeHostnames: map[string]string{"d1": "h1"}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -71,26 +71,17 @@ type walkStop struct {
 // every caller reads through it so none can disagree
 func (m *Module) walkFolds(ctx workflow.Context, tick *TickContext, start phaseSpec, nodes []NodeRef) ([]walkStop, error) {
 	stops := make([]walkStop, 0, len(tick.spec.Phases))
-	current := start
-	// bounded by the phase count: the graph was validated acyclic at load
-	for range tick.spec.Phases {
-		_, snapshots, foldErr := m.readPhaseSnapshots(ctx, tick, current, nodes)
-		if foldErr != nil {
-			return nil, foldErr
-		}
-		// a fresh variable per stop, so a later stop does not rewrite this one's phase
-		stopPhase := current
-		stops = append(stops, walkStop{phase: &stopPhase, snapshots: snapshots})
-		if current.Terminal() {
-			return stops, nil
-		}
-		next, err := tick.spec.phaseByName(current.OnPassTo)
+	for phase, err := range tick.spec.passChainFrom(start.Name) {
 		if err != nil {
 			return nil, err
 		}
-		current = next
+		_, snapshots, err := m.readPhaseSnapshots(ctx, tick, phase, nodes)
+		if err != nil {
+			return nil, err
+		}
+		stops = append(stops, walkStop{phase: &phase, snapshots: snapshots})
 	}
-	return nil, fmt.Errorf("evidence walk from %s never reached a terminal phase; refusing a producer bug", start.Name)
+	return stops, nil
 }
 
 // walkedByHostname runs the memoized owed-work walk for every node in one

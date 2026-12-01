@@ -4,6 +4,7 @@
 package screentest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -37,7 +38,7 @@ func (sta *screentestActivities) resolvePhaseReset(ctx context.Context, args pha
 	}
 	resetTargets := pipeline.PipelinePhases{Scope: pipeline.PipelineScope{ScriptName: specs[0].ScriptName, EntrypointName: specs[0].EntrypointName}}
 	for _, spec := range specs {
-		phases, err := touchless.ResetPhasesFromSpec(spec.Spec, args.Phase)
+		phases, err := resetPhasesFromSpec(spec.Spec, args.Phase)
 		if err != nil {
 			return nil, temporal.NewNonRetryableApplicationError(err.Error(), "InvalidArgument", err)
 		}
@@ -47,6 +48,45 @@ func (sta *screentestActivities) resolvePhaseReset(ctx context.Context, args pha
 		resetTargets.Phases = phases
 	}
 	return &resetTargets, nil
+}
+
+func resetPhasesFromSpec(raw map[string]any, target pipeline.PhaseType) ([]pipeline.PhaseValidators, error) {
+	chain, err := touchless.PipelinePhaseChain(raw)
+	if err != nil {
+		return nil, err
+	}
+	// Legacy suites read all evidence for a validator. Check the whole chain:
+	// an alias before the reset target can share evidence with a later suite.
+	type workflowKey struct{ script, workflow string }
+	uses := make(map[workflowKey]touchless.SuiteWorkflow)
+	phases := make([]pipeline.PhaseValidators, len(chain))
+	start := -1
+	for i, phase := range chain {
+		if phase.Phase == target {
+			start = i
+		}
+		part := &phases[i]
+		part.Phase = phase.Phase
+		for _, suite := range phase.Suites {
+			workflow := createEntrypointName(suite.WorkflowName)
+			key := workflowKey{suite.ScriptName, workflow}
+			if prior, ok := uses[key]; ok && (prior.EvidencePhaseName == "" || suite.EvidencePhaseName == "") {
+				return nil, fmt.Errorf("suites %q and %q share validator %s/%s with unscoped evidence", prior.Name, suite.Name, suite.ScriptName, workflow)
+			}
+			uses[key] = suite
+			part.Validators = append(part.Validators, pipeline.Validator{ScriptName: suite.ScriptName, WorkflowName: workflow, SuiteName: suite.EvidencePhaseName})
+		}
+	}
+	if start < 0 {
+		return nil, fmt.Errorf("pipeline declares no phase %q", target)
+	}
+	// Active definitions can list the same validators in different orders.
+	for _, phase := range phases[start:] {
+		slices.SortFunc(phase.Validators, func(a, b pipeline.Validator) int {
+			return cmp.Or(strings.Compare(a.ScriptName, b.ScriptName), strings.Compare(a.WorkflowName, b.WorkflowName), strings.Compare(a.SuiteName, b.SuiteName))
+		})
+	}
+	return phases[start:], nil
 }
 
 // The general-purpose Slurm enumerator skips empty elements. An operator's

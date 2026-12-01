@@ -18,7 +18,6 @@ import (
 	"time"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
-	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/testnames"
 	v3 "github.com/dsx-ai-factory/remediation-orchestrator/validation/schemas/3.0.0"
 )
 
@@ -42,7 +41,7 @@ var (
 // the spec's platform block; identity is not resolved here, so a spec loads
 // without a registered identity
 func parsePipelineSpec(raw map[string]any, platform string) (*pipelineSpec, error) {
-	spec, err := parsePipelineShape(raw, false)
+	spec, err := parsePipelineShape(raw)
 	if err != nil {
 		return nil, err
 	}
@@ -54,40 +53,46 @@ func parsePipelineSpec(raw map[string]any, platform string) (*pipelineSpec, erro
 	return spec, nil
 }
 
-// ResetPhasesFromSpec follows the same validated passing edges used by the tick.
-func ResetPhasesFromSpec(raw map[string]any, target pipeline.PhaseType) ([]pipeline.PhaseValidators, error) {
-	spec, err := parsePipelineShape(raw, true)
+// PhaseSuites lists the workflows a phase runs in suite declaration order.
+type PhaseSuites struct {
+	Phase  pipeline.PhaseType
+	Suites []SuiteWorkflow
+}
+
+// SuiteWorkflow identifies the workflow and the suite scope used to read its evidence.
+type SuiteWorkflow struct {
+	Name              string
+	ScriptName        string
+	WorkflowName      string
+	EvidencePhaseName string
+}
+
+// PipelinePhaseChain follows the passing edges from entry to terminal without
+// requiring the platform bindings used to execute the pipeline.
+func PipelinePhaseChain(raw map[string]any) ([]PhaseSuites, error) {
+	spec, err := parsePipelineShape(raw)
 	if err != nil {
 		return nil, err
 	}
-	var phases []pipeline.PhaseValidators
-	for name := target; ; {
-		phase, err := spec.phaseByName(name)
+	entry, err := spec.entryPhase()
+	if err != nil {
+		return nil, err
+	}
+	phases := make([]PhaseSuites, 0, len(spec.Phases))
+	for phase, err := range spec.passChainFrom(entry.Name) {
 		if err != nil {
 			return nil, err
 		}
-		part := pipeline.PhaseValidators{Phase: name}
-		for _, s := range phase.Suites {
-			part.Validators = append(part.Validators, pipeline.Validator{ScriptName: s.ScriptName, WorkflowName: s.WorkflowName, SuiteName: s.evidencePhaseName()})
+		part := PhaseSuites{Phase: phase.Name}
+		for _, suite := range phase.Suites {
+			part.Suites = append(part.Suites, SuiteWorkflow{Name: suite.SuiteName, ScriptName: suite.ScriptName, WorkflowName: suite.WorkflowName, EvidencePhaseName: suite.evidencePhaseName()})
 		}
-		slices.SortFunc(part.Validators, func(a, b pipeline.Validator) int {
-			if c := strings.Compare(a.ScriptName, b.ScriptName); c != 0 {
-				return c
-			}
-			if c := strings.Compare(a.WorkflowName, b.WorkflowName); c != 0 {
-				return c
-			}
-			return strings.Compare(a.SuiteName, b.SuiteName)
-		})
 		phases = append(phases, part)
-		if phase.Terminal() {
-			return phases, nil
-		}
-		name = phase.OnPassTo
 	}
+	return phases, nil
 }
 
-func parsePipelineShape(raw map[string]any, normalizeResetTargets bool) (*pipelineSpec, error) {
+func parsePipelineShape(raw map[string]any) (*pipelineSpec, error) {
 	if err := rejectUnknownKeys(raw, rootSpecKeys, "pipeline spec"); err != nil {
 		return nil, err
 	}
@@ -116,16 +121,6 @@ func parsePipelineShape(raw map[string]any, normalizeResetTargets bool) (*pipeli
 	suitesByName, err := parseSuites(name, raw)
 	if err != nil {
 		return nil, err
-	}
-	// Registry candidates are compared by the exact identities the status query
-	// reads. Normalize before checking coverage so two spellings cannot allow
-	// an affected suite to erase an earlier legacy test's credit.
-	if normalizeResetTargets {
-		for _, key := range slices.Sorted(maps.Keys(suitesByName)) {
-			test := suitesByName[key]
-			test.WorkflowName = testnames.NormalizeTestWorkflowName(test.WorkflowName)
-			suitesByName[key] = test
-		}
 	}
 	var phaseSuiteNames [][]string
 	if spec.Phases, phaseSuiteNames, err = parsePhases(name, raw); err != nil {
