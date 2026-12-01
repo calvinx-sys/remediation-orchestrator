@@ -333,12 +333,12 @@ func rewindNodeStateFromPhase(ctx context.Context, tx pgx.Tx, tenant uuid.UUID, 
 	// its timestamp ties the reset's at PostgreSQL precision.
 	_, err := tx.Exec(ctx, `
 		UPDATE screentest_pipeline_node_state ns
-		SET current_phase = t.phase, current_phase_status = 'DISCOVERED', next_step = t.phase,
+		SET current_phase = t.phase, current_phase_status = @status_discovered, next_step = t.phase,
 			current_test_workflow_name = NULL, current_screentest_orchestration_id = NULL,
 			last_transition_at = t.created_at, last_transition_id = t.id, updated_at = t.created_at
 		FROM screentest_pipeline_node_transitions t
 		WHERE t.tenant_uuid = @tenant AND t.script_name = @script AND t.entrypoint_name = @entrypoint
-			AND t.datacenter_node_id = ANY(@nodes::text[]) AND t.transition_type = 'RESET'
+			AND t.datacenter_node_id = ANY(@nodes::text[]) AND t.transition_type = @reset_type
 			AND t.created_at = @reset_at AND t.phase = @target
 			AND ns.tenant_uuid = t.tenant_uuid AND ns.script_name = t.script_name
 			AND ns.entrypoint_name = t.entrypoint_name AND ns.datacenter_node_id = t.datacenter_node_id
@@ -347,6 +347,7 @@ func rewindNodeStateFromPhase(ctx context.Context, tx pgx.Tx, tenant uuid.UUID, 
 		pgx.NamedArgs{
 			"tenant": tenant, "script": scope.ScriptName, "entrypoint": scope.EntrypointName,
 			"nodes": nodeIDs, "phases": phases, "target": target, "reset_at": resetAt,
+			"status_discovered": PhaseStatusDiscovered, "reset_type": NodeTransitionReset,
 		})
 	if err != nil {
 		return fmt.Errorf("rewind pipeline state to %s: %w", target, err)
