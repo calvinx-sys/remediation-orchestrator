@@ -420,6 +420,13 @@ func (s *Server) NewNamespace(ctx context.Context, namespaceLogger *slog.Logger,
 	}); err != nil {
 		return nil, fmt.Errorf("register namespace: %w", err)
 	}
+	return s.OpenNamespace(namespaceLogger, namespace, options...)
+}
+
+// OpenNamespace connects a new client to a namespace that already exists, as a
+// replacement worker process does after a restart.
+func (s *Server) OpenNamespace(namespaceLogger *slog.Logger, namespace string, options ...TemporalClientOption) (TemporalInstance, error) {
+	logger := namespaceLogger.With("namespace", namespace)
 	clientOpts := client.Options{
 		HostPort:  s.GetAddress(),
 		Namespace: namespace,
@@ -800,39 +807,36 @@ func TriggerScheduledWorkflowRun(t *testing.T, ctx context.Context, tc client.Cl
 
 // TriggerScheduledWorkflow waits for the execution created by this trigger.
 func TriggerScheduledWorkflow(ctx context.Context, tc client.Client, scheduleID string, options client.ScheduleTriggerOptions) (client.WorkflowRun, error) {
+	return TriggerScheduledWorkflowWithin(ctx, tc, scheduleID, options, 10*time.Second)
+}
+
+// TriggerScheduledWorkflowWithin bounds the wait for a new scheduled run, including
+// time spent queued behind an earlier run when the overlap policy buffers triggers.
+func TriggerScheduledWorkflowWithin(ctx context.Context, tc client.Client, scheduleID string, options client.ScheduleTriggerOptions, timeout time.Duration) (client.WorkflowRun, error) {
+	startCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	start := time.Now()
 
-	if err := tc.ScheduleClient().GetHandle(ctx, scheduleID).Trigger(ctx, options); err != nil {
+	if err := tc.ScheduleClient().GetHandle(startCtx, scheduleID).Trigger(startCtx, options); err != nil {
 		return nil, fmt.Errorf("failed to trigger schedule: %w", err)
 	}
 
-	var workflowID string
-
 	for {
-		resp, err := tc.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{Query: fmt.Sprintf("TemporalScheduledById = '%s'", scheduleID)})
+		resp, err := tc.ListWorkflow(startCtx, &workflowservice.ListWorkflowExecutionsRequest{Query: fmt.Sprintf("TemporalScheduledById = '%s'", scheduleID)})
 		if err != nil {
 			return nil, fmt.Errorf("failed to list workflows: %w", err)
 		}
 
 		for _, exec := range resp.Executions {
 			if exec.GetStartTime().AsTime().After(start) {
-				workflowID = exec.Execution.GetWorkflowId()
-				break
+				return tc.GetWorkflow(ctx, exec.Execution.GetWorkflowId(), exec.Execution.GetRunId()), nil
 			}
 		}
 
-		if workflowID != "" {
-			break
-		}
-
-		if time.Since(start) > 10*time.Second {
-			return nil, errors.New("scheduled workflow execution did not start within 10 seconds")
-		}
-		if err := waitForRetry(ctx, 10*time.Millisecond); err != nil {
+		if err := waitForRetry(startCtx, 10*time.Millisecond); err != nil {
 			return nil, err
 		}
 	}
-	return tc.GetWorkflow(ctx, workflowID, ""), nil
 }
 
 // WaitForAnyActivityRetry waits for any activity retry in a running workflow to occur.

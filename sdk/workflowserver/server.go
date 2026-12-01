@@ -7,6 +7,7 @@ import (
 	"context"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -94,7 +95,7 @@ func (s *Server) RegisterRoutes(m *authz.AuthorizedMux) {
 }
 
 // @Summary Disable Workflow
-// @Description Marks a workflow as disabled so new trigger events (drain/reserve callbacks, on_stage, etc.) drop with ErrEntrypointDisabled before launching. In-flight workflow executions are unaffected. Separate from the circuit breaker.
+// @Description Marks a workflow as disabled so new trigger events (drain/reserve callbacks, on_stage, etc.) drop with ErrEntrypointDisabled before launching. Runs that a temporal.schedule entrypoint starts are not checked. In-flight workflow executions are unaffected. Separate from the circuit breaker.
 // @Tags workflows
 // @Accept x-www-form-urlencoded
 // @Param script_name path string true "Script name (e.g. breakfix.star)"
@@ -135,7 +136,7 @@ func (s *Server) disableWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Enable Workflow
-// @Description Clears the disabled flag on a workflow so new trigger events launch again. No effect on in-flight executions. Separate from the circuit breaker.
+// @Description Clears the disabled flag on a workflow so new trigger events launch again. No effect on in-flight executions. Separate from the circuit breaker. Returns 409 while a maintenance pause fences the workflow, including a workflow an operator disabled before the pause.
 // @Tags workflows
 // @Accept x-www-form-urlencoded
 // @Param script_name path string true "Script name (e.g. breakfix.star)"
@@ -144,6 +145,7 @@ func (s *Server) disableWorkflow(w http.ResponseWriter, r *http.Request) {
 // @Success 200 {string} string "Workflow enabled; response is the refreshed workflows table HTML fragment"
 // @Failure 400 {string} string "Missing script_name, workflow_name, or reason"
 // @Failure 500 {string} string "Store update failed"
+// @Failure 409 {string} string "Workflow is fenced by an active maintenance pause"
 // @Router /workflows/{script_name}/{workflow_name}/enable [post]
 func (s *Server) enableWorkflow(w http.ResponseWriter, r *http.Request) {
 	user := router.UserFromRequest(r)
@@ -163,18 +165,20 @@ func (s *Server) enableWorkflow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wf, err := s.store.GetWorkflow(r.Context(), scriptName, workflowName)
-	if err != nil {
+	// GetWorkflow only finds workflows of the tenant's active scripts, so a stale
+	// workflow is never enabled. The maintenance fence is checked atomically by
+	// EnableWorkflow itself.
+	if _, err := s.store.GetWorkflow(r.Context(), scriptName, workflowName); err != nil {
 		s.logger.Error("Failed to get workflow", "error", err, "user", user, "script", scriptName, "workflow", workflowName)
 		http.Error(w, fmt.Sprintf("Failed to get workflow: %v", err), http.StatusInternalServerError)
 		return
 	}
-	if wf.MaintenanceDisabledAt != nil {
+
+	err := s.store.EnableWorkflow(r.Context(), scriptName, workflowName)
+	if errors.Is(err, store.ErrMaintenancePaused) {
 		http.Error(w, "Cannot enable a workflow that is paused for maintenance; use the maintenance resume action instead", http.StatusConflict)
 		return
 	}
-
-	err = s.store.EnableWorkflow(r.Context(), scriptName, workflowName)
 	if err != nil {
 		s.logger.Error("Failed to enable workflow", "error", err, "user", user, "script", scriptName, "workflow", workflowName, "reason", reason)
 		http.Error(w, fmt.Sprintf("Failed to enable workflow: %v", err), http.StatusInternalServerError)
@@ -187,7 +191,7 @@ func (s *Server) enableWorkflow(w http.ResponseWriter, r *http.Request) {
 }
 
 // @Summary Set Workflow Auto-pause on Maintenance
-// @Description Configures whether a workflow is automatically paused when maintenance mode is active. Takes effect immediately; does not affect in-flight executions.
+// @Description Configures whether later maintenance pauses include the workflow. An active pause keeps holding the workflow until resume, even after it opts out. Does not affect in-flight executions.
 // @Tags workflows
 // @Accept x-www-form-urlencoded
 // @Param script_name path string true "Script name (e.g. breakfix.star)"
@@ -240,7 +244,7 @@ type workflowPauseResponse struct {
 }
 
 // @Summary Set Workflow Pause for Maintenance
-// @Description Bulk-disables or re-enables all workflows configured with pause_on_maintenance=true. When set_maintenance_mode=true, the maintenance_mode feature flag is set to the same value as pause_workflows (enabled when pausing, disabled when unpausing).
+// @Description Pausing fences every workflow configured with pause_on_maintenance=true against new trigger launches and individual enable, and returns the workflows the pause disabled. Runs that a temporal.schedule entrypoint starts are not checked. Workflows an operator already disabled are fenced but not listed. Resuming lifts every fence, including on workflows that opted out during the pause, and re-enables only the workflows the pause disabled; operator disables, made before or during the pause, stay in place and are not listed. When set_maintenance_mode=true, the maintenance_mode feature flag is set to the same value as pause_workflows (enabled when pausing, disabled when unpausing).
 // @Tags workflows
 // @Accept json
 // @Produce json
@@ -354,9 +358,12 @@ func (s *Server) getMaintenanceStatus(w http.ResponseWriter, r *http.Request) {
 	for _, wf := range workflows {
 		status := "running"
 		if wf.MaintenanceDisabledAt != nil {
-			status = "disabled"
 			maintenancePausedCount++
 			effectivelyDownCount++
+			status = "manually_disabled"
+			if store.MaintenanceOwnsDisable(wf.DisabledAt, wf.MaintenanceDisabledAt) {
+				status = "disabled"
+			}
 		} else if wf.DisabledAt != nil {
 			status = "manually_disabled"
 			effectivelyDownCount++
@@ -574,7 +581,7 @@ func (s *Server) loadWorkflowsWithStatus(ctx context.Context) ([]workflowWithSta
 		item := workflowWithStatus{
 			Workflow:        workflow,
 			HasBreaker:      breaker != nil,
-			IsEnabled:       workflow.DisabledAt == nil,
+			IsEnabled:       !workflow.IsDisabled(),
 			EntrypointTypes: entrypointTypes,
 		}
 

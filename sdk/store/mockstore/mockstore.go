@@ -90,6 +90,16 @@ func compositeKey(tenantUUID uuid.UUID, workflowID, runID string) string {
 	return tenantUUID.String() + ":" + workflowID + ":" + runID
 }
 
+// tenantWorkflowPrefix starts the keys of the workflow and circuit-breaker
+// state of the tenant in ctx, which the PostgreSQL store scopes by tenant_uuid.
+func tenantWorkflowPrefix(ctx context.Context) string {
+	return tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID).String() + ":"
+}
+
+func tenantWorkflowKey(ctx context.Context, scriptName, workflowName string) string {
+	return tenantWorkflowPrefix(ctx) + scriptName + ":" + workflowName
+}
+
 func featureFlagKey(tenantUUID uuid.UUID, flagName string) string {
 	return tenantUUID.String() + ":" + flagName
 }
@@ -135,7 +145,7 @@ func NewMockStore(data MockStoreData) *MockStore {
 	}
 
 	for _, cb := range data.CircuitBreakers {
-		key := fmt.Sprintf("%s:%s", cb.ScriptName, cb.WorkflowName)
+		key := tenantWorkflowKey(context.Background(), cb.ScriptName, cb.WorkflowName)
 		ms.circuitBreakers[key] = cb
 	}
 
@@ -460,8 +470,9 @@ func (ms *MockStore) ArchiveScriptsByName(ctx context.Context, scriptName string
 	}
 
 	// Also clean up associated workflows
+	prefix := tenantWorkflowPrefix(ctx)
 	for key, workflow := range ms.workflows {
-		if workflow.ScriptName == scriptName {
+		if strings.HasPrefix(key, prefix) && workflow.ScriptName == scriptName {
 			delete(ms.workflows, key)
 			// Also clean up any circuit breaker state for this workflow
 			delete(ms.circuitBreakers, key)
@@ -483,8 +494,9 @@ func (ms *MockStore) GetScriptDeletionSummary(ctx context.Context, scriptName st
 	summary := &store.ScriptDeletionSummary{
 		Workflows: []store.ScriptDeletionWorkflow{},
 	}
-	for _, workflow := range ms.workflows {
-		if workflow.ScriptName != scriptName {
+	prefix := tenantWorkflowPrefix(ctx)
+	for key, workflow := range ms.workflows {
+		if !strings.HasPrefix(key, prefix) || workflow.ScriptName != scriptName {
 			continue
 		}
 		summary.Workflows = append(summary.Workflows, store.ScriptDeletionWorkflow{
@@ -648,7 +660,7 @@ func (ms *MockStore) CheckIncrementAndTripCircuitBreaker(ctx context.Context, sc
 	defer ms.mu.Unlock()
 
 	// Get workflow configuration
-	workflowKey := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	workflowKey := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, workflowExists := ms.workflows[workflowKey]
 	if !workflowExists {
 		return false, false, nil // No workflow configured
@@ -732,7 +744,7 @@ func (ms *MockStore) ResetCircuitBreaker(ctx context.Context, scriptName, workfl
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	cb, ok := ms.circuitBreakers[key]
 	if !ok {
 		return store.ErrRowNotFound
@@ -751,7 +763,7 @@ func (ms *MockStore) GetCircuitBreakerInfo(ctx context.Context, scriptName, work
 	defer ms.mu.RUnlock()
 
 	// Get workflow configuration
-	workflowKey := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	workflowKey := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, workflowExists := ms.workflows[workflowKey]
 	if !workflowExists {
 		return nil, store.ErrRowNotFound
@@ -808,8 +820,9 @@ func (ms *MockStore) GetAllCircuitBreakers(ctx context.Context) ([]store.Circuit
 	var cbs []store.CircuitBreakerInfo
 
 	// Iterate through workflows that have circuit breaker configuration
+	prefix := tenantWorkflowPrefix(ctx)
 	for workflowKey, workflow := range ms.workflows {
-		if workflow.CircuitBreakerThreshold == nil || workflow.CircuitBreakerInterval == nil {
+		if !strings.HasPrefix(workflowKey, prefix) || workflow.CircuitBreakerThreshold == nil || workflow.CircuitBreakerInterval == nil {
 			continue // Skip workflows without circuit breakers
 		}
 
@@ -865,12 +878,12 @@ func (ms *MockStore) UpsertWorkflow(
 ) error {
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
-	ms.upsertWorkflowLocked(scriptName, workflowName, maxConcurrency)
+	ms.upsertWorkflowLocked(ctx, scriptName, workflowName, maxConcurrency)
 	return nil
 }
 
-func (ms *MockStore) upsertWorkflowLocked(scriptName, workflowName string, maxConcurrency *int) {
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+func (ms *MockStore) upsertWorkflowLocked(ctx context.Context, scriptName, workflowName string, maxConcurrency *int) {
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	now := time.Now()
 
 	if existing, exists := ms.workflows[key]; exists {
@@ -912,10 +925,11 @@ func (ms *MockStore) SyncWorkflowsForScript(
 	workflowNames := make(map[string]struct{}, len(workflows))
 	for _, workflow := range workflows {
 		workflowNames[workflow.WorkflowName] = struct{}{}
-		ms.upsertWorkflowLocked(script.Name, workflow.WorkflowName, &workflow.MaxConcurrency)
+		ms.upsertWorkflowLocked(ctx, script.Name, workflow.WorkflowName, &workflow.MaxConcurrency)
 	}
+	prefix := tenantWorkflowPrefix(ctx)
 	for key, workflow := range ms.workflows {
-		if workflow.ScriptName != script.Name {
+		if !strings.HasPrefix(key, prefix) || workflow.ScriptName != script.Name {
 			continue
 		}
 		if _, ok := workflowNames[workflow.WorkflowName]; ok {
@@ -932,12 +946,15 @@ func (ms *MockStore) EnableWorkflow(ctx context.Context, scriptName, workflowNam
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, exists := ms.workflows[key]
 	if !exists {
 		return store.ErrRowNotFound
 	}
 
+	if workflow.MaintenanceDisabledAt != nil {
+		return store.ErrMaintenancePaused
+	}
 	workflow.DisabledAt = nil
 	workflow.UpdatedAt = time.Now()
 	return nil
@@ -947,14 +964,18 @@ func (ms *MockStore) DisableWorkflow(ctx context.Context, scriptName, workflowNa
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, exists := ms.workflows[key]
 	if !exists {
 		return store.ErrRowNotFound
 	}
 
 	now := time.Now()
-	workflow.DisabledAt = &now
+	disabledAt := now
+	if m := workflow.MaintenanceDisabledAt; m != nil && !disabledAt.After(*m) {
+		disabledAt = m.Add(time.Microsecond)
+	}
+	workflow.DisabledAt = &disabledAt
 	workflow.UpdatedAt = now
 	return nil
 }
@@ -963,7 +984,7 @@ func (ms *MockStore) SetWorkflowPauseOnMaintenance(ctx context.Context, scriptNa
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, exists := ms.workflows[key]
 	if !exists {
 		return store.ErrRowNotFound
@@ -978,14 +999,22 @@ func (ms *MockStore) BulkDisableWorkflowsForMaintenance(ctx context.Context) ([]
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	var keys []store.WorkflowKey
-	for _, w := range ms.workflows {
-		if w.PauseOnMaintenance && w.MaintenanceDisabledAt == nil {
+	prefix := tenantWorkflowPrefix(ctx)
+	for key, w := range ms.workflows {
+		if strings.HasPrefix(key, prefix) && w.PauseOnMaintenance && w.MaintenanceDisabledAt == nil {
 			t := time.Now()
-			if w.DisabledAt == nil {
-				w.DisabledAt = &t
+			w.UpdatedAt = t
+			if w.DisabledAt != nil {
+				// An operator's earlier disable keeps its time and ownership.
+				fence := t
+				if !fence.After(*w.DisabledAt) {
+					fence = w.DisabledAt.Add(time.Microsecond)
+				}
+				w.MaintenanceDisabledAt = &fence
+				continue
 			}
 			w.MaintenanceDisabledAt = &t
-			w.UpdatedAt = t
+			w.DisabledAt = &t
 			keys = append(keys, store.WorkflowKey{ScriptName: w.ScriptName, WorkflowName: w.WorkflowName})
 		}
 	}
@@ -996,12 +1025,16 @@ func (ms *MockStore) BulkEnableWorkflowsForMaintenance(ctx context.Context) ([]s
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 	var keys []store.WorkflowKey
-	for _, w := range ms.workflows {
-		if w.PauseOnMaintenance && w.MaintenanceDisabledAt != nil {
-			w.DisabledAt = nil
+	prefix := tenantWorkflowPrefix(ctx)
+	for key, w := range ms.workflows {
+		if strings.HasPrefix(key, prefix) && w.MaintenanceDisabledAt != nil {
+			released := store.MaintenanceOwnsDisable(w.DisabledAt, w.MaintenanceDisabledAt)
 			w.MaintenanceDisabledAt = nil
 			w.UpdatedAt = time.Now()
-			keys = append(keys, store.WorkflowKey{ScriptName: w.ScriptName, WorkflowName: w.WorkflowName})
+			if released {
+				w.DisabledAt = nil
+				keys = append(keys, store.WorkflowKey{ScriptName: w.ScriptName, WorkflowName: w.WorkflowName})
+			}
 		}
 	}
 	return keys, nil
@@ -1011,8 +1044,9 @@ func (ms *MockStore) GetPauseOnMaintenanceWorkflows(ctx context.Context) ([]stor
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
 	var workflows []store.MaintenanceWorkflowRow
-	for _, w := range ms.workflows {
-		if w.PauseOnMaintenance {
+	prefix := tenantWorkflowPrefix(ctx)
+	for key, w := range ms.workflows {
+		if strings.HasPrefix(key, prefix) && (w.PauseOnMaintenance || w.MaintenanceDisabledAt != nil) {
 			workflows = append(workflows, store.MaintenanceWorkflowRow{
 				ScriptName:            w.ScriptName,
 				WorkflowName:          w.WorkflowName,
@@ -1029,7 +1063,11 @@ func (ms *MockStore) GetWorkflows(ctx context.Context) ([]*store.Workflow, error
 	defer ms.mu.RUnlock()
 
 	var workflows []*store.Workflow
-	for _, w := range ms.workflows {
+	prefix := tenantWorkflowPrefix(ctx)
+	for key, w := range ms.workflows {
+		if !strings.HasPrefix(key, prefix) {
+			continue
+		}
 		// Create a copy to avoid race conditions
 		workflow := *w
 		workflows = append(workflows, &workflow)
@@ -1050,7 +1088,7 @@ func (ms *MockStore) GetWorkflow(ctx context.Context, scriptName, workflowName s
 	ms.mu.RLock()
 	defer ms.mu.RUnlock()
 
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, exists := ms.workflows[key]
 	if !exists {
 		return nil, store.ErrRowNotFound
@@ -1065,7 +1103,7 @@ func (ms *MockStore) UpdateCircuitBreakerConfig(ctx context.Context, scriptName,
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, exists := ms.workflows[key]
 	if !exists {
 		return store.ErrRowNotFound
@@ -1083,7 +1121,7 @@ func (ms *MockStore) RemoveCircuitBreakerConfig(ctx context.Context, scriptName,
 	ms.mu.Lock()
 	defer ms.mu.Unlock()
 
-	key := fmt.Sprintf("%s:%s", scriptName, workflowName)
+	key := tenantWorkflowKey(ctx, scriptName, workflowName)
 	workflow, exists := ms.workflows[key]
 	if !exists {
 		return store.ErrRowNotFound

@@ -109,7 +109,8 @@ func (s *Server) createSiteConfigWorkflowsTable(ctx context.Context) (*htmlutil.
 		filtered := data.Rows[:0]
 		for _, row := range data.Rows {
 			if m, ok := row.(map[string]any); ok {
-				if ws, ok2 := m["pause_on_maintenance"].(workflowWithStatus); ok2 && ws.Workflow.PauseOnMaintenance {
+				// A workflow opted out during a pause stays until resume releases it.
+				if ws, ok2 := m["pause_on_maintenance"].(workflowWithStatus); ok2 && (ws.Workflow.PauseOnMaintenance || ws.Workflow.MaintenanceDisabledAt != nil) {
 					filtered = append(filtered, row)
 				}
 			}
@@ -259,5 +260,14 @@ func formatStatusReadOnly(value any) template.HTML {
 	if ws.IsEnabled {
 		return template.HTML(`<nve-badge status="success">Enabled</nve-badge>`)
 	}
-	return template.HTML(`<nve-badge>Disabled</nve-badge>`)
+	return template.HTML(disabledBadge(ws.Workflow))
+}
+
+// disabledBadge tells a maintenance hold, which resume releases, apart from an
+// operator disable, which resume keeps.
+func disabledBadge(w *store.Workflow) string {
+	if store.MaintenanceOwnsDisable(w.DisabledAt, w.MaintenanceDisabledAt) {
+		return `<nve-badge status="warning">Paused for maintenance</nve-badge>`
+	}
+	return `<nve-badge>Disabled</nve-badge>`
 }

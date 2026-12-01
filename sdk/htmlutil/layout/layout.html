@@ -505,7 +505,9 @@
                     title = 'Workflows Partially Paused'
                     msg = 'Some pause-on-maintenance workflows are paused and will not launch.'
                 }
-                msg += ' Resume them from Break/Fix > Maintenance.'
+                msg += data.workflows.some(wf => wf.status === 'manually_disabled')
+                    ? ' End the pause from Break/Fix > Maintenance. Manually disabled workflows stay disabled.'
+                    : ' Resume them from Break/Fix > Maintenance.'
                 banner.style.cssText =
                     'background: var(--nve-ref-color-red-cardinal-900); padding: var(--nve-ref-space-sm) var(--nve-ref-space-md); width: 100%;'
                 banner.innerHTML = `<nve-alert status="danger" title="${title}" style="--background: transparent; --color: white; --icon-color: white">${msg}</nve-alert>`

@@ -93,9 +93,11 @@ type MaintenanceWorkflowRow struct {
 
 // Workflow represents a workflow function that can be executed
 type Workflow struct {
-	ScriptName              string
-	WorkflowName            string
-	DisabledAt              *time.Time
+	ScriptName   string
+	WorkflowName string
+	DisabledAt   *time.Time
+	// MaintenanceDisabledAt fences the workflow during a maintenance pause. See
+	// MaintenanceOwnsDisable for which of the two holds the workflow disabled.
 	MaintenanceDisabledAt   *time.Time
 	CircuitBreakerThreshold *int
 	CircuitBreakerInterval  *time.Duration
@@ -104,6 +106,21 @@ type Workflow struct {
 	PauseOnMaintenance      bool
 	CreatedAt               time.Time
 	UpdatedAt               time.Time
+}
+
+// IsDisabled reports whether new launches of the workflow are blocked, by an
+// operator disable or by a maintenance pause.
+func (w *Workflow) IsDisabled() bool {
+	return w.DisabledAt != nil || w.MaintenanceDisabledAt != nil
+}
+
+// MaintenanceOwnsDisable reports whether a maintenance pause, rather than an
+// operator, holds a workflow disabled, so that resume re-enables it. A pause
+// that disables a workflow sets both times to the same value. A fence without
+// disabled_at comes from an individual enable that raced an earlier pause
+// before enable checked the fence; only the pause holds that workflow.
+func MaintenanceOwnsDisable(disabledAt, maintenanceDisabledAt *time.Time) bool {
+	return maintenanceDisabledAt != nil && (disabledAt == nil || disabledAt.Equal(*maintenanceDisabledAt))
 }
 
 // WorkflowRegistration contains the script-owned workflow configuration.
@@ -184,6 +201,10 @@ type REPLSession struct {
 
 var ErrRowNotFound = errors.New("row not found")
 
+// ErrMaintenancePaused means a maintenance pause holds the workflow, so it can
+// only be released by resuming maintenance.
+var ErrMaintenancePaused = errors.New("workflow is paused for maintenance")
+
 // ErrScriptsManaged means a legacy writer targeted release-managed scripts.
 var ErrScriptsManaged = errors.New("scripts are managed by an active release")
 
@@ -226,9 +247,15 @@ type Store interface {
 
 	EnableWorkflow(ctx context.Context, scriptName, workflowName string) error
 	DisableWorkflow(ctx context.Context, scriptName, workflowName string) error
+	// SetWorkflowPauseOnMaintenance sets whether later pauses include the
+	// workflow. It does not change an active pause's fence on the workflow.
 	SetWorkflowPauseOnMaintenance(ctx context.Context, scriptName, workflowName string, pause bool) error
 	BulkDisableWorkflowsForMaintenance(ctx context.Context) ([]WorkflowKey, error)
+	// BulkEnableWorkflowsForMaintenance lifts every fence of the tenant,
+	// whatever the workflow's current pause_on_maintenance setting.
 	BulkEnableWorkflowsForMaintenance(ctx context.Context) ([]WorkflowKey, error)
+	// GetPauseOnMaintenanceWorkflows returns the workflows set to pause on
+	// maintenance and any workflow an active pause still fences.
 	GetPauseOnMaintenanceWorkflows(ctx context.Context) ([]MaintenanceWorkflowRow, error)
 	GetWorkflows(ctx context.Context) ([]*Workflow, error)
 	GetWorkflow(ctx context.Context, scriptName, workflowName string) (*Workflow, error)

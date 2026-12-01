@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/neilotoole/slogt"
@@ -655,6 +656,31 @@ func TestValidateWorkflowExecutionRejectsMissingTenantBeforeCount(t *testing.T) 
 	}
 	if len(temporalClient.countQueries) != 0 {
 		t.Fatalf("CountWorkflow calls = %d, want 0", len(temporalClient.countQueries))
+	}
+}
+
+// legacyFenceStore returns a workflow fenced by a maintenance pause whose
+// disabled_at was cleared by an individual enable that raced the pause.
+type legacyFenceStore struct {
+	*mockstore.MockStore
+}
+
+func (legacyFenceStore) GetWorkflow(_ context.Context, scriptName, workflowName string) (*store.Workflow, error) {
+	fencedAt := time.Now()
+	return &store.Workflow{ScriptName: scriptName, WorkflowName: workflowName, MaintenanceDisabledAt: &fencedAt}, nil
+}
+
+func TestValidateWorkflowExecutionRejectsMaintenanceFenceWithoutDisable(t *testing.T) {
+	maestro := &Maestro{
+		Store:                  legacyFenceStore{MockStore: mockstore.NewMockStore(mockstore.MockStoreData{})},
+		Client:                 &fakeTemporalClient{},
+		TenantWorkflowExecutor: workflowexec.NewTenantExecutor(workflowexec.ModeSingle),
+		metrics:                NewMetrics(),
+	}
+
+	err := maestro.validateWorkflowExecution(context.Background(), "script", "workflow", "workflow-id", ExecuteWorkflowOptions{}, &scriptrt.Workflow{})
+	if !errors.Is(err, ErrEntrypointDisabled) {
+		t.Fatalf("validateWorkflowExecution() error = %v, want ErrEntrypointDisabled", err)
 	}
 }
 

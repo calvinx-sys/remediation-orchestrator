@@ -1480,28 +1480,52 @@ func (p *PGXStore) SyncWorkflowsForScript(
 
 func (p *PGXStore) EnableWorkflow(ctx context.Context, scriptName, workflowName string) error {
 	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
-	query := `UPDATE workflows SET disabled_at = NULL, updated_at = NOW() WHERE script_name = @scriptName AND workflow_name = @workflowName AND tenant_uuid = @tenant_uuid`
-
-	q := p.getQuerier(ctx)
-	cmdTag, err := q.Exec(ctx, query, pgx.NamedArgs{
+	// One statement locks the row, reads its fence and enables it only when no
+	// pause fences it, so the result reflects a single consistent state.
+	query := `
+		WITH target AS (
+			SELECT maintenance_disabled_at IS NOT NULL AS fenced
+			FROM workflows
+			WHERE script_name = @scriptName AND workflow_name = @workflowName AND tenant_uuid = @tenant_uuid
+			FOR UPDATE
+		), enabled AS (
+			UPDATE workflows SET disabled_at = NULL, updated_at = NOW()
+			FROM target
+			WHERE NOT target.fenced
+			  AND script_name = @scriptName AND workflow_name = @workflowName AND tenant_uuid = @tenant_uuid
+			RETURNING 1
+		)
+		SELECT fenced FROM target`
+	var fenced bool
+	err := p.getQuerier(ctx).QueryRow(ctx, query, pgx.NamedArgs{
 		"scriptName":   scriptName,
 		"workflowName": workflowName,
 		"tenant_uuid":  tenantUUID,
-	})
+	}).Scan(&fenced)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return store.ErrRowNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("failed to enable workflow %s/%s: %w", scriptName, workflowName, err)
 	}
-
-	if cmdTag.RowsAffected() == 0 {
-		return store.ErrRowNotFound
+	if fenced {
+		return store.ErrMaintenancePaused
 	}
-
 	return nil
 }
 
 func (p *PGXStore) DisableWorkflow(ctx context.Context, scriptName, workflowName string) error {
 	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
-	query := `UPDATE workflows SET disabled_at = NOW(), updated_at = NOW() WHERE script_name = @scriptName AND workflow_name = @workflowName AND tenant_uuid = @tenant_uuid`
+	// While a pause fences the workflow, the operator's disable must be later than
+	// the fence, even in the pause's transaction, so resume keeps it.
+	query := `
+		UPDATE workflows
+		SET disabled_at = CASE
+				WHEN maintenance_disabled_at IS NULL THEN NOW()
+				ELSE GREATEST(NOW(), maintenance_disabled_at + interval '1 microsecond')
+			END,
+			updated_at = NOW()
+		WHERE script_name = @scriptName AND workflow_name = @workflowName AND tenant_uuid = @tenant_uuid`
 
 	q := p.getQuerier(ctx)
 	cmdTag, err := q.Exec(ctx, query, pgx.NamedArgs{
@@ -1542,11 +1566,23 @@ func (p *PGXStore) SetWorkflowPauseOnMaintenance(ctx context.Context, scriptName
 
 func (p *PGXStore) BulkDisableWorkflowsForMaintenance(ctx context.Context) ([]store.WorkflowKey, error) {
 	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
-	// Maintenance fully owns all pause_on_maintenance workflows regardless of their
-	// current disabled_at state. COALESCE preserves an existing disabled_at timestamp
-	// so that the value does not reset for workflows that were already manually disabled.
-	// maintenance_disabled_at IS NULL guard prevents double-pausing.
-	query := `UPDATE workflows SET disabled_at = COALESCE(disabled_at, NOW()), maintenance_disabled_at = NOW(), updated_at = NOW() WHERE pause_on_maintenance = true AND maintenance_disabled_at IS NULL AND tenant_uuid = @tenant_uuid RETURNING script_name, workflow_name`
+	// The pause fences every opted-in workflow, including ones an operator already
+	// disabled, so individual enable stays blocked until resume. COALESCE keeps an
+	// operator's earlier disabled_at; only workflows the pause disabled get both
+	// columns from the same NOW(), which is how resume and status tell them apart.
+	query := `
+		WITH paused AS (
+			UPDATE workflows
+			SET disabled_at = COALESCE(disabled_at, NOW()),
+				maintenance_disabled_at = CASE
+					WHEN disabled_at IS NULL THEN NOW()
+					ELSE GREATEST(NOW(), disabled_at + interval '1 microsecond')
+				END,
+				updated_at = NOW()
+			WHERE pause_on_maintenance = true AND maintenance_disabled_at IS NULL AND tenant_uuid = @tenant_uuid
+			RETURNING script_name, workflow_name, disabled_at, maintenance_disabled_at
+		)
+		SELECT script_name, workflow_name FROM paused WHERE disabled_at = maintenance_disabled_at`
 	rows, err := p.getQuerier(ctx).Query(ctx, query, pgx.NamedArgs{"tenant_uuid": tenantUUID})
 	if err != nil {
 		return nil, fmt.Errorf("failed to bulk disable workflows for maintenance: %w", err)
@@ -1565,9 +1601,20 @@ func (p *PGXStore) BulkDisableWorkflowsForMaintenance(ctx context.Context) ([]st
 
 func (p *PGXStore) BulkEnableWorkflowsForMaintenance(ctx context.Context) ([]store.WorkflowKey, error) {
 	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
-	// Only re-enable workflows that maintenance disabled (maintenance_disabled_at IS NOT NULL).
-	// Workflows that were already manually disabled before maintenance are left untouched.
-	query := `UPDATE workflows SET disabled_at = NULL, maintenance_disabled_at = NULL, updated_at = NOW() WHERE pause_on_maintenance = true AND maintenance_disabled_at IS NOT NULL AND tenant_uuid = @tenant_uuid RETURNING script_name, workflow_name`
+	// Resume lifts every fence of the tenant, including fences on workflows that
+	// opted out during the pause, but re-enables only the workflows the pause
+	// disabled. An operator disable, made before or during the pause, has a
+	// disabled_at different from maintenance_disabled_at and is kept.
+	query := `
+		WITH resumed AS (
+			UPDATE workflows
+			SET disabled_at = CASE WHEN disabled_at = maintenance_disabled_at THEN NULL ELSE disabled_at END,
+				maintenance_disabled_at = NULL,
+				updated_at = NOW()
+			WHERE maintenance_disabled_at IS NOT NULL AND tenant_uuid = @tenant_uuid
+			RETURNING script_name, workflow_name, disabled_at
+		)
+		SELECT script_name, workflow_name FROM resumed WHERE disabled_at IS NULL`
 	rows, err := p.getQuerier(ctx).Query(ctx, query, pgx.NamedArgs{"tenant_uuid": tenantUUID})
 	if err != nil {
 		return nil, fmt.Errorf("failed to bulk enable workflows for maintenance: %w", err)
@@ -1586,9 +1633,11 @@ func (p *PGXStore) BulkEnableWorkflowsForMaintenance(ctx context.Context) ([]sto
 
 func (p *PGXStore) GetPauseOnMaintenanceWorkflows(ctx context.Context) ([]store.MaintenanceWorkflowRow, error) {
 	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
+	// A workflow that opted out during a pause stays listed until resume lifts
+	// its fence.
 	query := `SELECT script_name, workflow_name, disabled_at, maintenance_disabled_at
 		FROM workflows
-		WHERE pause_on_maintenance = true AND tenant_uuid = @tenant_uuid
+		WHERE (pause_on_maintenance = true OR maintenance_disabled_at IS NOT NULL) AND tenant_uuid = @tenant_uuid
 		ORDER BY script_name, workflow_name`
 	rows, err := p.getQuerier(ctx).Query(ctx, query, pgx.NamedArgs{"tenant_uuid": tenantUUID})
 	if err != nil {

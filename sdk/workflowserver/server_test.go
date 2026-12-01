@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/router"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/store/mockstore"
 	"github.com/neilotoole/slogt"
+	"golang.org/x/net/html"
 )
 
 func sendMaintenanceStatusRequest(sm http.Handler) *httptest.ResponseRecorder {
@@ -659,121 +661,52 @@ func TestSetWorkflowPause_SetsMaintenanceModeFlag(t *testing.T) {
 	}
 }
 
-func TestSetWorkflowPause_PausesManuallyDisabledWorkflowsToo(t *testing.T) {
+func TestSetWorkflowPause_PreservesManualDisable(t *testing.T) {
 	ms := mockstore.NewMockStore(mockstore.MockStoreData{})
 	server := NewServer(ms, nil, slogt.New(t), nil)
 	ctx := context.Background()
 
-	// w-manual: pause_on_maintenance=true but already manually disabled before maintenance.
-	if err := ms.UpsertWorkflow(ctx, "s", "w-manual", nil); err != nil {
-		t.Fatalf("upsert: %v", err)
+	for _, name := range []string{"w-manual", "w-active"} {
+		if err := ms.UpsertWorkflow(ctx, "s", name, nil); err != nil {
+			t.Fatalf("upsert %s: %v", name, err)
+		}
+		if err := ms.SetWorkflowPauseOnMaintenance(ctx, "s", name, true); err != nil {
+			t.Fatalf("set pause flag %s: %v", name, err)
+		}
 	}
-	if err := ms.SetWorkflowPauseOnMaintenance(ctx, "s", "w-manual", true); err != nil {
-		t.Fatalf("set pause flag: %v", err)
-	}
+	// The operator disabled w-manual before maintenance started.
 	if err := ms.DisableWorkflow(ctx, "s", "w-manual"); err != nil {
 		t.Fatalf("manual disable: %v", err)
 	}
 
-	// w-active: pause_on_maintenance=true and currently running.
-	if err := ms.UpsertWorkflow(ctx, "s", "w-active", nil); err != nil {
-		t.Fatalf("upsert: %v", err)
-	}
-	if err := ms.SetWorkflowPauseOnMaintenance(ctx, "s", "w-active", true); err != nil {
-		t.Fatalf("set pause flag: %v", err)
-	}
-
 	sm := setupWorkflowPauseMux(t, server)
-	w := sendWorkflowPauseRequest(sm, workflowPauseRequest{PauseWorkflows: true})
-	if w.Code != http.StatusOK {
-		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	for _, pause := range []bool{true, false} {
+		w := sendWorkflowPauseRequest(sm, workflowPauseRequest{PauseWorkflows: pause})
+		if w.Code != http.StatusOK {
+			t.Fatalf("pause=%v: expected 200, got %d: %s", pause, w.Code, w.Body.String())
+		}
+		var resp workflowPauseResponse
+		if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if len(resp.AffectedWorkflows) != 1 || resp.AffectedWorkflows[0].WorkflowName != "w-active" {
+			t.Errorf("pause=%v: expected only w-active affected, got %v", pause, resp.AffectedWorkflows)
+		}
 	}
 
-	var resp workflowPauseResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	// Maintenance owns all pause_on_maintenance workflows — both should be affected.
-	if len(resp.AffectedWorkflows) != 2 {
-		t.Errorf("expected both workflows affected, got %v", resp.AffectedWorkflows)
-	}
-
-	// Both must have maintenance_disabled_at set.
-	active, err := ms.GetWorkflow(ctx, "s", "w-active")
-	if err != nil {
-		t.Fatalf("get w-active: %v", err)
-	}
-	if active.MaintenanceDisabledAt == nil {
-		t.Errorf("w-active MaintenanceDisabledAt should be set")
-	}
-
-	// w-manual's original disabled_at is preserved; maintenance_disabled_at now also set.
 	manual, err := ms.GetWorkflow(ctx, "s", "w-manual")
 	if err != nil {
 		t.Fatalf("get w-manual: %v", err)
 	}
-	if manual.DisabledAt == nil {
-		t.Errorf("w-manual should still be disabled")
+	if manual.DisabledAt == nil || manual.MaintenanceDisabledAt != nil {
+		t.Errorf("w-manual should remain manually disabled after resume: %+v", manual)
 	}
-	if manual.MaintenanceDisabledAt == nil {
-		t.Errorf("w-manual MaintenanceDisabledAt should be set by maintenance pause")
+	active, err := ms.GetWorkflow(ctx, "s", "w-active")
+	if err != nil {
+		t.Fatalf("get w-active: %v", err)
 	}
-}
-
-func TestSetWorkflowPause_BulkEnableKeepsManuallyDisabledWorkflowOff(t *testing.T) {
-	ms := mockstore.NewMockStore(mockstore.MockStoreData{})
-	server := NewServer(ms, nil, slogt.New(t), nil)
-	ctx := context.Background()
-
-	// w-manual: already disabled before maintenance started.
-	if err := ms.UpsertWorkflow(ctx, "s", "w-manual", nil); err != nil {
-		t.Fatalf("upsert: %v", err)
-	}
-	if err := ms.SetWorkflowPauseOnMaintenance(ctx, "s", "w-manual", true); err != nil {
-		t.Fatalf("set pause flag: %v", err)
-	}
-	if err := ms.DisableWorkflow(ctx, "s", "w-manual"); err != nil {
-		t.Fatalf("manual disable: %v", err)
-	}
-
-	// w-active: disabled by maintenance.
-	if err := ms.UpsertWorkflow(ctx, "s", "w-active", nil); err != nil {
-		t.Fatalf("upsert: %v", err)
-	}
-	if err := ms.SetWorkflowPauseOnMaintenance(ctx, "s", "w-active", true); err != nil {
-		t.Fatalf("set pause flag: %v", err)
-	}
-
-	sm := setupWorkflowPauseMux(t, server)
-	if w := sendWorkflowPauseRequest(sm, workflowPauseRequest{PauseWorkflows: true}); w.Code != http.StatusOK {
-		t.Fatalf("disable: expected 200, got %d", w.Code)
-	}
-	w := sendWorkflowPauseRequest(sm, workflowPauseRequest{PauseWorkflows: false})
-	if w.Code != http.StatusOK {
-		t.Fatalf("enable: expected 200, got %d: %s", w.Code, w.Body.String())
-	}
-
-	var resp workflowPauseResponse
-	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	// Both workflows are re-enabled — maintenance fully owns pause_on_maintenance workflows.
-	if len(resp.AffectedWorkflows) != 2 {
-		t.Errorf("expected both workflows re-enabled, got %v", resp.AffectedWorkflows)
-	}
-
-	// Both must be fully re-enabled with both columns cleared.
-	for _, name := range []string{"w-active", "w-manual"} {
-		wf, err := ms.GetWorkflow(ctx, "s", name)
-		if err != nil {
-			t.Fatalf("get %s: %v", name, err)
-		}
-		if wf.DisabledAt != nil {
-			t.Errorf("%s should be re-enabled after maintenance ends", name)
-		}
-		if wf.MaintenanceDisabledAt != nil {
-			t.Errorf("%s MaintenanceDisabledAt should be cleared", name)
-		}
+	if active.DisabledAt != nil || active.MaintenanceDisabledAt != nil {
+		t.Errorf("w-active should be enabled after resume: %+v", active)
 	}
 }
 
@@ -1176,4 +1109,170 @@ func TestEnableWorkflow_AllowedWhenNotMaintenancePaused(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Errorf("expected 200 when enabling manually-disabled workflow, got %d: %s", w.Code, w.Body.String())
 	}
+}
+
+func TestEnableWorkflow_BlockedForManualDisableDuringMaintenancePause(t *testing.T) {
+	ms := mockstore.NewMockStore(mockstore.MockStoreData{})
+	server := NewServer(ms, nil, slogt.New(t), nil)
+	ctx := context.Background()
+	sm := setupWorkflowPauseMux(t, server)
+
+	for _, name := range []string{"w-manual", "w-peer"} {
+		if err := ms.UpsertWorkflow(ctx, "s", name, nil); err != nil {
+			t.Fatalf("upsert %s: %v", name, err)
+		}
+		if err := ms.SetWorkflowPauseOnMaintenance(ctx, "s", name, true); err != nil {
+			t.Fatalf("set pause on maintenance %s: %v", name, err)
+		}
+	}
+	if err := ms.DisableWorkflow(ctx, "s", "w-manual"); err != nil {
+		t.Fatalf("disable: %v", err)
+	}
+	sendWorkflowPauseRequest(sm, workflowPauseRequest{PauseWorkflows: true})
+
+	w := sendEnableWorkflowRequest(sm, "s", "w-manual", "trying to enable during maintenance")
+	if w.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for a manually disabled workflow during a pause, got %d: %s", w.Code, w.Body.String())
+	}
+	wf, err := ms.GetWorkflow(ctx, "s", "w-manual")
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if wf.DisabledAt == nil {
+		t.Fatal("rejected enable cleared the disable")
+	}
+
+	status := sendMaintenanceStatusRequest(sm)
+	var resp maintenanceStatusResponse
+	if err := json.NewDecoder(status.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	for _, item := range resp.Workflows {
+		want := map[string]string{"w-manual": "manually_disabled", "w-peer": "disabled"}[item.WorkflowName]
+		if item.Status != want {
+			t.Errorf("%s status = %q, want %q", item.WorkflowName, item.Status, want)
+		}
+	}
+}
+
+// TestMaintenancePause_OptedOutWorkflowsStayPausedUntilResume checks that
+// workflows opted out during a pause keep the pause visible, show who holds
+// them disabled and block enable until resume releases the pause's hold.
+func TestMaintenancePause_OptedOutWorkflowsStayPausedUntilResume(t *testing.T) {
+	ms := mockstore.NewMockStore(mockstore.MockStoreData{})
+	server := NewServer(ms, nil, slogt.New(t), nil)
+	ctx := context.Background()
+	sm := setupWorkflowPauseMux(t, server)
+
+	// Every paused workflow opts out, so nothing else keeps the pause visible.
+	for _, name := range []string{"w-opted-out", "w-manual"} {
+		if err := ms.UpsertWorkflow(ctx, "s", name, nil); err != nil {
+			t.Fatalf("upsert %s: %v", name, err)
+		}
+		if err := ms.SetWorkflowPauseOnMaintenance(ctx, "s", name, true); err != nil {
+			t.Fatalf("set pause on maintenance %s: %v", name, err)
+		}
+	}
+	if err := ms.DisableWorkflow(ctx, "s", "w-manual"); err != nil {
+		t.Fatalf("manual disable: %v", err)
+	}
+	if w := sendWorkflowPauseRequest(sm, workflowPauseRequest{PauseWorkflows: true}); w.Code != http.StatusOK {
+		t.Fatalf("pause: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	for _, name := range []string{"w-opted-out", "w-manual"} {
+		optOut := httptest.NewRequest("POST", "/workflows/s/"+name+"/pause_on_maintenance?tenant=default", strings.NewReader("pause=false"))
+		optOut.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		optOutResp := httptest.NewRecorder()
+		sm.ServeHTTP(optOutResp, optOut)
+		if optOutResp.Code != http.StatusOK {
+			t.Fatalf("opt out %s: expected 200, got %d: %s", name, optOutResp.Code, optOutResp.Body.String())
+		}
+	}
+
+	wantStatuses := map[string]string{"w-opted-out": "disabled", "w-manual": "manually_disabled"}
+	if got := maintenanceStatuses(t, sm); !maps.Equal(got, wantStatuses) {
+		t.Fatalf("statuses during pause = %v, want %v", got, wantStatuses)
+	}
+	button, rows := renderMaintenancePage(t, sm)
+	wantRows := map[string]string{"w-opted-out": "Paused for maintenance", "w-manual": "Disabled"}
+	if button != "Resume" || !maps.Equal(rows, wantRows) {
+		t.Fatalf("maintenance page during pause shows button %q and rows %v, want Resume and %v", button, rows, wantRows)
+	}
+	for _, name := range []string{"w-opted-out", "w-manual"} {
+		if w := sendEnableWorkflowRequest(sm, "s", name, "opted out"); w.Code != http.StatusConflict {
+			t.Fatalf("enable opted-out %s during pause: expected 409, got %d: %s", name, w.Code, w.Body.String())
+		}
+	}
+
+	w := sendWorkflowPauseRequest(sm, workflowPauseRequest{PauseWorkflows: false})
+	var resumed workflowPauseResponse
+	if err := json.NewDecoder(w.Body).Decode(&resumed); err != nil {
+		t.Fatalf("decode resume: %v", err)
+	}
+	if len(resumed.AffectedWorkflows) != 1 || resumed.AffectedWorkflows[0].WorkflowName != "w-opted-out" {
+		t.Fatalf("resume affected %v, want w-opted-out", resumed.AffectedWorkflows)
+	}
+	if got := maintenanceStatuses(t, sm); len(got) != 0 {
+		t.Fatalf("statuses after resume = %v, want none", got)
+	}
+	button, rows = renderMaintenancePage(t, sm)
+	if button != "Pause" || len(rows) != 0 {
+		t.Fatalf("maintenance page after resume shows button %q and rows %v, want Pause and no rows", button, rows)
+	}
+}
+
+func maintenanceStatuses(t *testing.T, sm http.Handler) map[string]string {
+	t.Helper()
+	w := sendMaintenanceStatusRequest(sm)
+	if w.Code != http.StatusOK {
+		t.Fatalf("maintenance status: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var resp maintenanceStatusResponse
+	if err := json.NewDecoder(w.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	statuses := make(map[string]string, len(resp.Workflows))
+	for _, item := range resp.Workflows {
+		statuses[item.WorkflowName] = item.Status
+	}
+	return statuses
+}
+
+// renderMaintenancePage returns the maintenance toggle button's label and the
+// status badge of each workflow in the page's workflows table.
+func renderMaintenancePage(t *testing.T, sm http.Handler) (button string, statuses map[string]string) {
+	t.Helper()
+	// The authorizer middleware lets the page check the admin-only toggle button.
+	w := httptest.NewRecorder()
+	authz.WithAuthorizer(authz.NewAllowAllAuthorizer(), sm).ServeHTTP(w, httptest.NewRequest("GET", "/workflows/maintenance?tenant=default", nil))
+	if w.Code != http.StatusOK {
+		t.Fatalf("maintenance page: expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	doc, err := html.Parse(w.Body)
+	if err != nil {
+		t.Fatalf("parse maintenance page: %v", err)
+	}
+	statuses = map[string]string{}
+	// The workflow cell precedes the status cell in each row.
+	var workflow string
+	var visit func(*html.Node)
+	visit = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			switch {
+			case hasAttr(n, "id", "maintenance-toggle-btn"):
+				button = strings.TrimSpace(nodeText(n))
+			case n.Data == "nve-grid-cell" && hasAttr(n, "data-col-id", "workflow"):
+				workflow = strings.TrimSpace(nodeText(n))
+				return
+			case n.Data == "nve-grid-cell" && hasAttr(n, "data-col-id", "status"):
+				statuses[workflow] = strings.TrimSpace(nodeText(n))
+				return
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			visit(c)
+		}
+	}
+	visit(doc)
+	return button, statuses
 }

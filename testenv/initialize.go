@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"go.opentelemetry.io/otel"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.temporal.io/api/enums/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/interceptor"
 
@@ -102,7 +104,17 @@ func (env *Environment) initialize(clusterID, datacenterID string) error {
 		}
 		env.cleanups = append(env.cleanups, temporalServer.Close)
 	}
-	temporalInstance, namespaceErr := temporalServer.NewNamespace(env.ctx, env.logger, env.Config.TestName, temporaltest.WithContextPropagators(secretsContextPropagator, tenantcontext.NewPropagator(), identity.NewPropagator()))
+	propagators := temporaltest.WithContextPropagators(secretsContextPropagator, tenantcontext.NewPropagator(), identity.NewPropagator())
+	var temporalInstance temporaltest.TemporalInstance
+	var namespaceErr error
+	if namespace := env.Config.TemporalNamespace; namespace != "" {
+		if env.Config.TemporalServer == nil {
+			return fmt.Errorf("temporal namespace %q needs a borrowed Temporal server", namespace)
+		}
+		temporalInstance, namespaceErr = temporalServer.OpenNamespace(env.logger, namespace, propagators)
+	} else {
+		temporalInstance, namespaceErr = temporalServer.NewNamespace(env.ctx, env.logger, env.Config.TestName, propagators)
+	}
 	if namespaceErr != nil {
 		return namespaceErr
 	}
@@ -121,23 +133,26 @@ func (env *Environment) initialize(clusterID, datacenterID string) error {
 		storeImpl = ms
 		env.TenantStore = tenantstore.NewMockTenantStore()
 	} else {
-
-		pgConfig := env.Config.PostgreSQL
-		if pgConfig.TempDir == "" {
-			pgConfig.TempDir = env.Config.TempDir
-		}
-		pg, startErr := postgres.Start(env.ctx, pgConfig)
-		if startErr != nil {
-			return startErr
-		}
-		env.cleanups = append(env.cleanups, pg.Close)
-		if pgConfig.TemplatePath == "" {
-			if migrateErr := schema.Migrate(env.ctx, env.logger, pg.ConnectionURL); migrateErr != nil {
-				return migrateErr
+		connectionURL := env.Config.PostgreSQLURL
+		if connectionURL == "" {
+			pgConfig := env.Config.PostgreSQL
+			if pgConfig.TempDir == "" {
+				pgConfig.TempDir = env.Config.TempDir
 			}
+			pg, startErr := postgres.Start(env.ctx, pgConfig)
+			if startErr != nil {
+				return startErr
+			}
+			env.cleanups = append(env.cleanups, pg.Close)
+			if pgConfig.TemplatePath == "" {
+				if migrateErr := schema.Migrate(env.ctx, env.logger, pg.ConnectionURL); migrateErr != nil {
+					return migrateErr
+				}
+			}
+			connectionURL = pg.ConnectionURL
 		}
 
-		ps, closeStore, storeErr := pgxstore.NewPGXStore(env.ctx, pg.ConnectionURL, env.Runtime, env.logger)
+		ps, closeStore, storeErr := pgxstore.NewPGXStore(env.ctx, connectionURL, env.Runtime, env.logger)
 		if storeErr != nil {
 			return fmt.Errorf("failed to create pgx store: %w", storeErr)
 		}
@@ -145,7 +160,7 @@ func (env *Environment) initialize(clusterID, datacenterID string) error {
 		pgxStore = ps
 		storeImpl = pgxStore
 
-		env.Pool, err = pgxpool.New(env.ctx, pg.ConnectionURL)
+		env.Pool, err = pgxpool.New(env.ctx, connectionURL)
 		if err != nil {
 			return fmt.Errorf("failed to create pgxpool: %w", err)
 		}
@@ -397,7 +412,14 @@ func (env *Environment) initialize(clusterID, datacenterID string) error {
 	// before any test code runs. In production these appear on the first
 	// reconciler tick (~3 min after boot) -- the old static load path used to
 	// create them eagerly, and integration tests expect them present.
-	reconcilerRun, err := temporaltest.TriggerScheduledWorkflow(env.ctx, env.TemporalService.GetClient(), moduleloader.SyncModuleSchedulesScheduleID, client.ScheduleTriggerOptions{})
+	// On restart a periodic run may already be in flight. Queue behind it
+	// and allow the remaining test deadline for the queued run to start.
+	startTimeout := 10 * time.Second
+	if env.Config.TemporalNamespace != "" {
+		deadline, _ := env.ctx.Deadline() // New always sets the environment deadline.
+		startTimeout = time.Until(deadline)
+	}
+	reconcilerRun, err := temporaltest.TriggerScheduledWorkflowWithin(env.ctx, env.TemporalService.GetClient(), moduleloader.SyncModuleSchedulesScheduleID, client.ScheduleTriggerOptions{Overlap: enums.SCHEDULE_OVERLAP_POLICY_BUFFER_ONE}, startTimeout)
 	if err != nil {
 		return err
 	}

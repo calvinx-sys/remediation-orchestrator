@@ -141,7 +141,13 @@ type Config struct {
 	PostgreSQL postgres.Config
 	// TemporalServer is borrowed by Go suites that share a server. Nil owns a new server.
 	TemporalServer *temporaltest.Server
-	Simulators     map[string]Simulator
+	// PostgreSQLURL borrows a migrated database that outlives the environment,
+	// as a replacement process reuses its predecessor's state. Empty starts one.
+	PostgreSQLURL string
+	// TemporalNamespace reopens an existing namespace on the borrowed
+	// TemporalServer instead of registering a new one.
+	TemporalNamespace string
+	Simulators        map[string]Simulator
 
 	// Test metadata
 	TestName string

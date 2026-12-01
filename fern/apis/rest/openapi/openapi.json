@@ -3864,7 +3864,7 @@
         "consumes": [
           "application/json"
         ],
-        "description": "Bulk-disables or re-enables all workflows configured with pause_on_maintenance=true. When set_maintenance_mode=true, the maintenance_mode feature flag is set to the same value as pause_workflows (enabled when pausing, disabled when unpausing).",
+        "description": "Pausing fences every workflow configured with pause_on_maintenance=true against new trigger launches and individual enable, and returns the workflows the pause disabled. Runs that a temporal.schedule entrypoint starts are not checked. Workflows an operator already disabled are fenced but not listed. Resuming lifts every fence, including on workflows that opted out during the pause, and re-enables only the workflows the pause disabled; operator disables, made before or during the pause, stay in place and are not listed. When set_maintenance_mode=true, the maintenance_mode feature flag is set to the same value as pause_workflows (enabled when pausing, disabled when unpausing).",
         "parameters": [
           {
             "description": "Pause request",
@@ -3910,7 +3910,7 @@
         "consumes": [
           "application/x-www-form-urlencoded"
         ],
-        "description": "Marks a workflow as disabled so new trigger events (drain/reserve callbacks, on_stage, etc.) drop with ErrEntrypointDisabled before launching. In-flight workflow executions are unaffected. Separate from the circuit breaker.",
+        "description": "Marks a workflow as disabled so new trigger events (drain/reserve callbacks, on_stage, etc.) drop with ErrEntrypointDisabled before launching. Runs that a temporal.schedule entrypoint starts are not checked. In-flight workflow executions are unaffected. Separate from the circuit breaker.",
         "parameters": [
           {
             "description": "Script name (e.g. breakfix.star)",
@@ -3965,7 +3965,7 @@
         "consumes": [
           "application/x-www-form-urlencoded"
         ],
-        "description": "Clears the disabled flag on a workflow so new trigger events launch again. No effect on in-flight executions. Separate from the circuit breaker.",
+        "description": "Clears the disabled flag on a workflow so new trigger events launch again. No effect on in-flight executions. Separate from the circuit breaker. Returns 409 while a maintenance pause fences the workflow, including a workflow an operator disabled before the pause.",
         "parameters": [
           {
             "description": "Script name (e.g. breakfix.star)",
@@ -4002,6 +4002,12 @@
               "type": "string"
             }
           },
+          "409": {
+            "description": "Workflow is fenced by an active maintenance pause",
+            "schema": {
+              "type": "string"
+            }
+          },
           "500": {
             "description": "Store update failed",
             "schema": {
@@ -4020,7 +4026,7 @@
         "consumes": [
           "application/x-www-form-urlencoded"
         ],
-        "description": "Configures whether a workflow is automatically paused when maintenance mode is active. Takes effect immediately; does not affect in-flight executions.",
+        "description": "Configures whether later maintenance pauses include the workflow. An active pause keeps holding the workflow until resume, even after it opts out. Does not affect in-flight executions.",
         "parameters": [
           {
             "description": "Script name (e.g. breakfix.star)",

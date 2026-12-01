@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +27,12 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
+
+// secondTenantUUID identifies a tenant besides the default one, for tests of
+// tenant isolation that both stores must pass.
+var secondTenantUUID = uuid.MustParse("cccccccc-cccc-cccc-cccc-cccccccccccc")
+
+const secondTenantID = "second"
 
 // TestStore simply calls out to `allStoreTests` with the necessary dependencies. This way, we can run all of the store tests
 // with both the mock store and the pgx store without modification to the tests themselves.
@@ -57,11 +64,13 @@ func TestStore(t *testing.T) {
 				t.Cleanup(stopStore)
 				if _, seedErr := pgxStore.Pool().Exec(t.Context(), `
 						INSERT INTO tenants (uuid, id, status)
-						VALUES ($1, $2, 'active')`,
+						VALUES ($1, $2, 'active'), ($3, $4, 'active')`,
 					tenant.DefaultTenantUUID,
 					tenant.DefaultTenantID,
+					secondTenantUUID,
+					secondTenantID,
 				); seedErr != nil {
-					t.Fatalf("insert default tenant: %v", seedErr)
+					t.Fatalf("insert tenants: %v", seedErr)
 				}
 
 				testFunc(t, pgxStore)
@@ -1191,6 +1200,8 @@ func circuitBreakerTests(t *testing.T, runTest storeTestRunner) {
 func workflowTests(t *testing.T, runTest storeTestRunner) {
 	runTest(t, "workflow management", testWorkflowManagement)
 	runTest(t, "sync workflows for script", testSyncWorkflowsForScript)
+	runTest(t, "maintenance pause holds workflows until resume", testMaintenancePauseHoldsWorkflowsUntilResume)
+	runTest(t, "maintenance resume releases only the current tenant", testMaintenanceResumeIsTenantScoped)
 	runTest(t, "workflow archiving behavior", testWorkflowArchivingBehavior)
 }
 
@@ -1453,6 +1464,185 @@ func testSyncWorkflowsForScript(t *testing.T, s store.Store) {
 	if _, err := s.GetWorkflow(ctx, otherScriptName, otherName); err != nil {
 		t.Fatalf("empty workflow set changed other script: %v", err)
 	}
+}
+
+// testMaintenancePauseHoldsWorkflowsUntilResume checks that a pause fences
+// every opted-in workflow against enable, survives an opt-out during the
+// pause, and that resume lifts every fence but re-enables only what the pause
+// disabled, keeping operator disables made before or during the pause. The
+// opt-out applies from the next pause.
+func testMaintenancePauseHoldsWorkflowsUntilResume(t *testing.T, s store.Store) {
+	ctx := t.Context()
+	const (
+		scriptName    = "maintenance.star"
+		paused        = "paused"
+		manual        = "manual"
+		heldDuring    = "held-during"
+		notConfigured = "not-configured"
+	)
+	names := []string{paused, manual, heldDuring, notConfigured}
+
+	if _, err := s.AddNewScript(ctx, scriptName, "version one", store.DefaultUser); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		if err := s.UpsertWorkflow(ctx, scriptName, name, nil); err != nil {
+			t.Fatal(err)
+		}
+		if name == notConfigured {
+			continue
+		}
+		if err := s.SetWorkflowPauseOnMaintenance(ctx, scriptName, name, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.DisableWorkflow(ctx, scriptName, manual); err != nil {
+		t.Fatal(err)
+	}
+	manualDisabledAt := *mustGetWorkflow(t, s, scriptName, manual).DisabledAt
+
+	affected, err := s.BulkDisableWorkflowsForMaintenance(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := sortedWorkflowNames(affected), []string{heldDuring, paused}; !slices.Equal(got, want) {
+		t.Fatalf("paused workflows = %v, want %v", got, want)
+	}
+	if fenced := mustGetWorkflow(t, s, scriptName, manual); fenced.MaintenanceDisabledAt == nil || fenced.DisabledAt == nil || !fenced.DisabledAt.Equal(manualDisabledAt) {
+		t.Fatalf("pause did not fence the manual disable or changed its time: %+v", fenced)
+	}
+	// Opting out changes only later pauses; the active pause keeps holding them.
+	for _, name := range []string{paused, manual} {
+		if err = s.SetWorkflowPauseOnMaintenance(ctx, scriptName, name, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, want := fencedMaintenanceWorkflows(ctx, t, s), []string{heldDuring, manual, paused}; !slices.Equal(got, want) {
+		t.Fatalf("fenced maintenance workflows after opt-out = %v, want %v", got, want)
+	}
+	for _, name := range []string{paused, manual} {
+		if err = s.EnableWorkflow(ctx, scriptName, name); !errors.Is(err, store.ErrMaintenancePaused) {
+			t.Fatalf("enable %s during pause = %v, want ErrMaintenancePaused", name, err)
+		}
+	}
+	if again, pauseErr := s.BulkDisableWorkflowsForMaintenance(ctx); pauseErr != nil || len(again) != 0 {
+		t.Fatalf("repeated pause affected %v, %v; want none", again, pauseErr)
+	}
+	// An operator disable while fenced takes over the disable from the pause.
+	if err = s.DisableWorkflow(ctx, scriptName, heldDuring); err != nil {
+		t.Fatal(err)
+	}
+
+	affected, err = s.BulkEnableWorkflowsForMaintenance(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := sortedWorkflowNames(affected), []string{paused}; !slices.Equal(got, want) {
+		t.Fatalf("resumed workflows = %v, want %v", got, want)
+	}
+	for _, name := range names {
+		workflow := mustGetWorkflow(t, s, scriptName, name)
+		if workflow.MaintenanceDisabledAt != nil {
+			t.Errorf("%s is still fenced after resume", name)
+		}
+		operatorHeld := name == manual || name == heldDuring
+		if operatorHeld != (workflow.DisabledAt != nil) {
+			t.Errorf("%s disabled at %v after resume; want only operator disables kept", name, workflow.DisabledAt)
+		}
+	}
+	if !mustGetWorkflow(t, s, scriptName, manual).DisabledAt.Equal(manualDisabledAt) {
+		t.Error("resume changed the time of the manual disable")
+	}
+	if err := s.EnableWorkflow(ctx, scriptName, manual); err != nil {
+		t.Fatalf("enable after resume: %v", err)
+	}
+	if again, err := s.BulkEnableWorkflowsForMaintenance(ctx); err != nil || len(again) != 0 {
+		t.Fatalf("repeated resume affected %v, %v; want none", again, err)
+	}
+	if rows, listErr := s.GetPauseOnMaintenanceWorkflows(ctx); listErr != nil || len(rows) != 1 || rows[0].WorkflowName != heldDuring {
+		t.Fatalf("maintenance workflows after resume = %+v, %v; want only %s", rows, listErr, heldDuring)
+	}
+	if again, err := s.BulkDisableWorkflowsForMaintenance(ctx); err != nil || len(again) != 0 {
+		t.Fatalf("next pause affected %v, %v; want none", again, err)
+	}
+	if got, want := fencedMaintenanceWorkflows(ctx, t, s), []string{heldDuring}; !slices.Equal(got, want) {
+		t.Fatalf("next pause fenced %v, want %v", got, want)
+	}
+}
+
+// testMaintenanceResumeIsTenantScoped checks that resuming one tenant leaves
+// another tenant's pause, including on workflows opted out during it, in place.
+func testMaintenanceResumeIsTenantScoped(t *testing.T, s store.Store) {
+	ctxA := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
+	ctxB := tenantcontext.WithTenantUUIDInContext(t.Context(), secondTenantUUID.String())
+	const scriptName, workflowName = "tenant-pause.star", "opted-out"
+
+	for _, ctx := range []context.Context{ctxA, ctxB} {
+		if err := s.UpsertWorkflow(ctx, scriptName, workflowName, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetWorkflowPauseOnMaintenance(ctx, scriptName, workflowName, true); err != nil {
+			t.Fatal(err)
+		}
+		if affected, err := s.BulkDisableWorkflowsForMaintenance(ctx); err != nil || len(affected) != 1 {
+			t.Fatalf("pause affected %v, %v; want the tenant's workflow", affected, err)
+		}
+		if err := s.SetWorkflowPauseOnMaintenance(ctx, scriptName, workflowName, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if affected, err := s.BulkEnableWorkflowsForMaintenance(ctxB); err != nil || len(affected) != 1 {
+		t.Fatalf("resume of the second tenant affected %v, %v; want its workflow", affected, err)
+	}
+	if got := fencedMaintenanceWorkflows(ctxB, t, s); len(got) != 0 {
+		t.Fatalf("second tenant still fenced %v after its resume", got)
+	}
+	if got, want := fencedMaintenanceWorkflows(ctxA, t, s), []string{workflowName}; !slices.Equal(got, want) {
+		t.Fatalf("default tenant fenced %v after the second tenant resumed, want %v", got, want)
+	}
+	if err := s.EnableWorkflow(ctxA, scriptName, workflowName); !errors.Is(err, store.ErrMaintenancePaused) {
+		t.Fatalf("enable in the default tenant after the second tenant resumed = %v, want ErrMaintenancePaused", err)
+	}
+	if affected, err := s.BulkEnableWorkflowsForMaintenance(ctxA); err != nil || len(affected) != 1 {
+		t.Fatalf("resume of the default tenant affected %v, %v; want its workflow", affected, err)
+	}
+}
+
+// fencedMaintenanceWorkflows returns the sorted names of the tenant's
+// maintenance workflows that an active pause fences.
+func fencedMaintenanceWorkflows(ctx context.Context, t *testing.T, s store.Store) []string {
+	t.Helper()
+	rows, err := s.GetPauseOnMaintenanceWorkflows(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, row := range rows {
+		if row.MaintenanceDisabledAt != nil {
+			names = append(names, row.WorkflowName)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+func mustGetWorkflow(t *testing.T, s store.Store, scriptName, workflowName string) *store.Workflow {
+	t.Helper()
+	workflow, err := s.GetWorkflow(t.Context(), scriptName, workflowName)
+	if err != nil {
+		t.Fatalf("get workflow %s/%s: %v", scriptName, workflowName, err)
+	}
+	return workflow
+}
+
+func sortedWorkflowNames(keys []store.WorkflowKey) []string {
+	names := make([]string, 0, len(keys))
+	for _, key := range keys {
+		names = append(names, key.WorkflowName)
+	}
+	slices.Sort(names)
+	return names
 }
 
 func workflowRunTests(t *testing.T, runTest storeTestRunner) {

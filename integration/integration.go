@@ -352,3 +352,13 @@ func WithHTTPListener(listener net.Listener) TestOption {
 		env.Config.HTTPListener = listener
 	}
 }
+
+// WithRetainedState starts the environment on a database and Temporal namespace
+// that a previous environment used, as a replacement worker process does. The
+// caller owns the database and must keep it running until both environments close.
+func WithRetainedState(postgreSQLURL, temporalNamespace string) TestOption {
+	return func(env *TestEnvironment) {
+		env.Config.PostgreSQLURL = postgreSQLURL
+		env.Config.TemporalNamespace = temporalNamespace
+	}
+}

@@ -3,7 +3,12 @@
 
 package pgxstore_test
 
-import "testing"
+import (
+	"context"
+	"testing"
+
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/store"
+)
 
 func TestBulkDisableWorkflowsForMaintenance_SetsMaintenanceDisabledAt(t *testing.T) {
 	s := newTestStore(t)
@@ -158,6 +163,53 @@ func TestBulkDisableWorkflowsForMaintenance_TenantIsolation(t *testing.T) {
 	for _, wf := range rowsB {
 		if wf.MaintenanceDisabledAt != nil {
 			t.Errorf("B/%s: should not be maintenance-disabled", wf.WorkflowName)
+		}
+	}
+}
+
+// NOW() is fixed within a transaction, so a manual disable and a pause in the
+// same transaction must still leave the disable operator-owned, in either order.
+func TestMaintenancePauseKeepsManualDisableInSameTransaction(t *testing.T) {
+	s := newTestStore(t)
+	ctx := newTestTenantContext(t, s)
+	if _, err := s.AddNewScript(ctx, "s", "version one", store.DefaultUser); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"w-before", "w-after"} {
+		if err := s.UpsertWorkflow(ctx, "s", name, nil); err != nil {
+			t.Fatalf("upsert %s: %v", name, err)
+		}
+		if err := s.SetWorkflowPauseOnMaintenance(ctx, "s", name, true); err != nil {
+			t.Fatalf("set pause %s: %v", name, err)
+		}
+	}
+	if err := s.RunInTransaction(ctx, func(txCtx context.Context) error {
+		if err := s.DisableWorkflow(txCtx, "s", "w-before"); err != nil {
+			return err
+		}
+		if _, err := s.BulkDisableWorkflowsForMaintenance(txCtx); err != nil {
+			return err
+		}
+		return s.DisableWorkflow(txCtx, "s", "w-after")
+	}); err != nil {
+		t.Fatalf("transaction: %v", err)
+	}
+
+	affected, err := s.BulkEnableWorkflowsForMaintenance(ctx)
+	if err != nil {
+		t.Fatalf("BulkEnable: %v", err)
+	}
+	if len(affected) != 0 {
+		t.Fatalf("resumed %v, want none", affected)
+	}
+	for _, name := range []string{"w-before", "w-after"} {
+		wf, err := s.GetWorkflow(ctx, "s", name)
+		if err != nil {
+			t.Fatalf("get %s: %v", name, err)
+		}
+		if wf.DisabledAt == nil || wf.MaintenanceDisabledAt != nil {
+			t.Errorf("%s should stay manually disabled after resume: %+v", name, wf)
 		}
 	}
 }

@@ -2579,3 +2579,23 @@ test_suite(
         ":stable_integration_bucket_12_01_test",
     ],
 )
+
+go_test(
+    name = "launch_controls_test",
+    srcs = ["launch_controls_test.go"],
+    embed = [":integration"],
+    tags = [
+        "cpu:2",
+        "no-remote-exec",
+    ],
+    deps = [
+        "//modules/all",
+        "//sdk/dbtest",
+        "//sdk/router",
+        "//sdk/store",
+        "//sdk/tenant",
+        "//sdk/tenantcontext",
+        "//sdk/workflowexec",
+        "@io_temporal_go_api//serviceerror",
+    ],
+)

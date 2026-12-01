@@ -90,13 +90,17 @@
     }
 
     async function openPauseModal() {
-        var workflowList = [{{range .PauseOnMaintenanceWorkflows}}'<span nve-text="body sm"><code nve-text="code">{{.ScriptName}}/{{.WorkflowName}}</code></span>',{{end}}].join('')
+        var names = [{{range .PauseOnMaintenanceWorkflows}}{{if not (or .DisabledAt .MaintenanceDisabledAt)}}{{printf "%s/%s" .ScriptName .WorkflowName}},{{end}}{{end}}]
+        var workflowList = names.map(function(name) {
+            return '<span nve-text="body sm"><code nve-text="code">' + maestro.escapeHtml(name) + '</code></span>'
+        }).join('')
         var result = await maestro.displayModal({
             title: 'Pause Workflows for Maintenance',
             formContent:
                 '<div nve-layout="column gap:md">' +
                 '<p nve-text="body">The following workflows will stop launching new runs:</p>' +
                 '<div nve-layout="column gap:xs">' + workflowList + '</div>' +
+                '<p nve-text="body">Opted-in workflows already disabled by an operator cannot be enabled until the pause ends.</p>' +
                 '<div nve-layout="column gap:xs" style="margin-top: var(--nve-ref-space-sm)">' +
                 '<nve-checkbox>' +
                 '<label>Enable maintenance mode for running workflows</label>' +
@@ -131,14 +135,14 @@
             if (!resp.ok) throw new Error(await resp.text())
             var data = await resp.json()
             var paused = (data.workflows || []).filter(function(wf) {
-                return wf.status === 'disabled' || wf.status === 'manually_disabled'
+                return wf.status === 'disabled'
             })
             var workflowLines = paused.map(function(wf) {
                 return '<span nve-text="body sm"><code nve-text="code">' + maestro.escapeHtml(wf.script_name) + '/' + maestro.escapeHtml(wf.workflow_name) + '</code></span>'
             }).join('')
             var intro = paused.length > 0
                 ? '<p nve-text="body">The following workflows will be resumed:</p><div nve-layout="column gap:xs">' + workflowLines + '</div>'
-                : '<p nve-text="body muted">No workflows are currently paused for maintenance.</p>'
+                : '<p nve-text="body muted">No workflows will be enabled. Resuming releases the maintenance pause; manually disabled workflows stay disabled.</p>'
             var maintenanceLine = data.maintenance_mode
                 ? '<p nve-text="body">Maintenance mode will be disabled.</p>'
                 : ''

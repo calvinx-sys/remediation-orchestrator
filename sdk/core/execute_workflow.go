@@ -674,7 +674,7 @@ func (m *Maestro) validateWorkflowExecution(
 	if err != nil && err != store.ErrRowNotFound {
 		return fmt.Errorf("failed to find workflow %s/%s: %w", scriptName, workflowName, err)
 	}
-	if workflow != nil && workflow.DisabledAt != nil {
+	if workflow != nil && workflow.IsDisabled() {
 		return fmt.Errorf("workflow %s/%s is disabled: %w", scriptName, workflowName, ErrEntrypointDisabled)
 	}
 

@@ -279,7 +279,7 @@ func formatStatusWithActions(caps workflowCaps) htmlutil.FieldFormatter {
 					scriptNameAttr, workflowNameAttr)
 			}
 		} else {
-			badge = `<nve-badge>Disabled</nve-badge>`
+			badge = disabledBadge(ws.Workflow)
 			if caps.canAdmin {
 				if ws.Workflow.MaintenanceDisabledAt != nil {
 					actionButton = `<nve-icon-button container="flat" icon-name="play" disabled
