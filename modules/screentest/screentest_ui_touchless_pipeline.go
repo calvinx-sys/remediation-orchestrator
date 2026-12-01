@@ -87,8 +87,7 @@ func (m *Module) handleTouchlessPipelineGraph(w http.ResponseWriter, r *http.Req
 }
 
 type touchlessPipelineStateSummaryResponse struct {
-	Pipeline       string                    `json:"pipeline"`
-	PipelineName   string                    `json:"pipelineName"` // registry name the log links select, or the log lands on the first registered
+	Pipeline       string                    `json:"pipeline"` // registry name the log links select, or the log lands on the first registered
 	Phases         []touchlessPhaseNode      `json:"phases"`
 	Edges          []touchlessPhaseEdge      `json:"edges"`
 	Handoffs       []touchlessHandoffNode    `json:"handoffs"`
@@ -148,7 +147,7 @@ var transitionToHandoffID = map[pipeline.NodeTransitionType]string{
 	pipeline.NodeTransitionMovedToHealthy:    "healthy",
 }
 
-func (m *Module) touchlessPipelineTopology(ctx context.Context) (string, []touchlessPhaseNode, []touchlessPhaseEdge, []touchlessHandoffNode) {
+func (m *Module) touchlessPipelineTopology(ctx context.Context) ([]touchlessPhaseNode, []touchlessPhaseEdge, []touchlessHandoffNode) {
 	// With no slurm module loaded there are no reservations backing the buckets,
 	// so blank the labels and let the cards show plain bucket names. Blanking
 	// the breakfix TargetID also drops its return arrow from the graph.
@@ -162,8 +161,7 @@ func (m *Module) touchlessPipelineTopology(ctx context.Context) (string, []touch
 	if m.slurmProvider != nil {
 		mrstWLSTReservation = m.resolveTouchlessMRSTWLSTReservation(ctx)
 	}
-	return "touchless",
-		[]touchlessPhaseNode{
+	return []touchlessPhaseNode{
 			{ID: "SNST", Label: "SNST", ReservationName: reservation(touchlessPipelineSNSTMNSTReservation), Order: 1},
 			{ID: "MNST", Label: "MNST", ReservationName: reservation(touchlessPipelineSNSTMNSTReservation), Order: 2},
 			{ID: "MRST", Label: "MRST", ReservationName: mrstWLSTReservation, Order: 3},
@@ -290,10 +288,9 @@ func (m *Module) handleTouchlessPipelineStateSummary(w http.ResponseWriter, r *h
 		return handoffMetrics[i].HandoffID < handoffMetrics[j].HandoffID
 	})
 
-	pipelineName, phases, edges, handoffsTopology := m.touchlessPipelineTopology(r.Context())
+	phases, edges, handoffsTopology := m.touchlessPipelineTopology(r.Context())
 	resp := touchlessPipelineStateSummaryResponse{
-		Pipeline:       pipelineName,
-		PipelineName:   pipeline.E2ETouchlessPipelineTag,
+		Pipeline:       pipeline.E2ETouchlessPipelineTag,
 		Phases:         phases,
 		Edges:          edges,
 		Handoffs:       handoffsTopology,

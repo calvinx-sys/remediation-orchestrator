@@ -24,6 +24,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 	pool := newTouchlessTestDB(t)
 	defer pool.Close()
 
+	sendCtx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
 	slack := &fakeSlackDirectSender{}
 	m := &Module{logger: slogt.New(t), pool: pool, slackDirectSender: slack}
 	args := sendPipelineNotificationArgs{
@@ -42,7 +43,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 	}
 	emptyArgs := args
 	emptyArgs.NodeHostnames = nil
-	if err := m.sendPipelineNotification(t.Context(), emptyArgs); err != nil {
+	if err := m.sendPipelineNotification(sendCtx, emptyArgs); err != nil {
 		t.Fatalf("send initial empty notification: %v", err)
 	}
 	var initialStateCount int
@@ -53,7 +54,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 		t.Fatalf("initial empty notification created %d states, want 0", initialStateCount)
 	}
 
-	if err := m.sendPipelineNotification(t.Context(), args); err != nil {
+	if err := m.sendPipelineNotification(sendCtx, args); err != nil {
 		t.Fatalf("send notification: %v", err)
 	}
 
@@ -100,7 +101,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 
 	// Re-observing an identical condition must preserve the operator dismissal.
 	args.PipelineRunID = 2
-	if err := m.sendPipelineNotification(t.Context(), args); err != nil {
+	if err := m.sendPipelineNotification(sendCtx, args); err != nil {
 		t.Fatalf("send unchanged notification: %v", err)
 	}
 	if got := get(t)[0]; got.DismissedAt == nil {
@@ -124,7 +125,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 	// Reopening changes only the UI lifecycle. Re-observing the same condition
 	// must not send another Slack notification.
 	args.PipelineRunID = 3
-	if err := m.sendPipelineNotification(t.Context(), args); err != nil {
+	if err := m.sendPipelineNotification(sendCtx, args); err != nil {
 		t.Fatalf("send unchanged notification after reopen: %v", err)
 	}
 	if len(slack.sent) != 1 {
@@ -134,7 +135,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 	// A changed condition is a new state and must become visible again.
 	args.PipelineRunID = 4
 	args.Reason = "the affected set changed"
-	if err := m.sendPipelineNotification(t.Context(), args); err != nil {
+	if err := m.sendPipelineNotification(sendCtx, args); err != nil {
 		t.Fatalf("send changed notification: %v", err)
 	}
 	if got := get(t)[0]; got.DismissedAt != nil {
@@ -165,7 +166,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 	// closed without discarding the preceding condition's hosts or last dismissal.
 	args.PipelineRunID = 5
 	args.NodeHostnames = nil
-	err = m.sendPipelineNotification(t.Context(), args)
+	err = m.sendPipelineNotification(sendCtx, args)
 	if err != nil {
 		t.Fatalf("send automatic clear: %v", err)
 	}
@@ -216,7 +217,7 @@ func TestPipelineNotificationAPILifecycle(t *testing.T) {
 
 	args.PipelineRunID = 6
 	args.NodeHostnames = []string{"node-1"}
-	err = m.sendPipelineNotification(t.Context(), args)
+	err = m.sendPipelineNotification(sendCtx, args)
 	if err != nil {
 		t.Fatalf("send condition observed after automatic clear: %v", err)
 	}
@@ -251,7 +252,7 @@ func TestPipelineNotificationScopeQueriesAndCounts(t *testing.T) {
 		args.RackName = rackName
 		args.NodeHostnames = []string{hostname}
 		args.PipelineRunID = runID
-		if err := m.sendPipelineNotification(t.Context(), args); err != nil {
+		if err := m.sendPipelineNotification(tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String()), args); err != nil {
 			t.Fatalf("send notification %q: %v", key, err)
 		}
 		return args
@@ -429,7 +430,7 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 
 	for _, tt := range []struct {
 		name, rack, open string
-		view, label      string
+		query, label     string
 		want, unwanted   []string
 	}{
 		{
@@ -448,20 +449,20 @@ func TestPipelineNotificationDomainSummary(t *testing.T) {
 			unwanted: []string{"Domain actions", "Rack actions", "Domain domain-a", "Rack rack-a", "node-domain-dismissed"},
 		},
 		{
-			name: "spec rack", rack: "rack-a", view: specResultsView, label: specResultsView, open: "1",
+			name: "spec rack", rack: "rack-a", query: "pipeline=" + specResultsView, label: specResultsView, open: "1",
 			want: []string{"node-spec"}, unwanted: []string{"node-3", "node-dismissed", "Notification history"},
 		},
 		{
-			name: "manual domain", view: screenTestResultsViewManual, label: "Manual / Other", open: "0",
+			name: "manual domain", query: "view=others", label: "Manual / Other", open: "0",
 			want: []string{"Notifications are only available for registered pipelines."}, unwanted: []string{"node-1", "Notification history"},
 		},
 		{
-			name: "manual rack", rack: "rack-a", view: screenTestResultsViewManual, label: "Manual / Other", open: "0",
+			name: "manual rack", rack: "rack-a", query: "view=others", label: "Manual / Other", open: "0",
 			want: []string{"Notifications are only available for registered pipelines."}, unwanted: []string{"node-3", "Notification history"},
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/notifications?pipeline="+tt.view, nil).WithContext(ctx)
+			req := httptest.NewRequest(http.MethodGet, "/notifications?"+tt.query, nil).WithContext(ctx)
 			req.SetPathValue("domain", "domain-a")
 			response := httptest.NewRecorder()
 			if tt.rack == "" {

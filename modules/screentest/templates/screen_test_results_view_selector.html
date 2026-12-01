@@ -3,14 +3,18 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 <div nve-layout="row gap:xs align:vertical-center">
+    <input
+        type="hidden"
+        class="filter-input"
+        name="{{.QueryParam}}"
+        value="{{.QueryValue}}"
+    />
     <nve-select fit-content>
         <select
-            class="filter-input"
             aria-label="ScreenTest results view"
-            name="pipeline"
             hx-get="{{.URL}}"
             hx-trigger="change"
-            hx-include="this"
+            hx-on::config-request="event.detail.path = this.value"
             hx-target="#screen-test-results-page"
             hx-select="#screen-test-results-page"
             hx-swap="outerHTML"
@@ -18,7 +22,7 @@
         >
             {{range .Choices}}
             <option
-                value="{{.Value}}"
+                value="{{.URL}}"
                 {{if
                 .Selected}}selected{{end}}
                 >{{.Label}}</option

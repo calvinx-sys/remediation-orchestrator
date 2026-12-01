@@ -73,7 +73,7 @@ func (m *Module) newDomainRacksTable(domain string, racks []*topology.Scope, res
 		FieldFormatters:   fieldFormatters,
 		DefaultSort:       &htmlutil.SortOption{Column: "rack", Direction: htmlutil.SortAsc},
 		ExtraQueryParams:  []string{tenant.QueryParam, "tab"},
-		ExtraFilterParams: []string{screenTestPipelineQueryParam, showPreResetRunsParam},
+		ExtraFilterParams: []string{screenTestPipelineQueryParam, screenTestResultsViewParam, showPreResetRunsParam},
 	}, htmlutil.FuncDataProvider(func(ctx context.Context, req htmlutil.TableRequest) (htmlutil.TableData, error) {
 		return m.getDomainRacksData(ctx, domain, racks, resultsView, req)
 	}))

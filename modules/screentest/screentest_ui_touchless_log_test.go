@@ -256,18 +256,19 @@ func TestTouchlessLogHonoursPipeline(t *testing.T) {
 	tests := []struct {
 		name          string
 		pipeline      string
+		view          string
 		wantHostnames []string
 	}{
 		// e2e_touchless_pipeline sorts ahead of e2e_touchless_spec_pipeline
 		{name: "omitted lands on the first registered", pipeline: "", wantHostnames: []string{"touchless-host"}},
 		{name: "named pipeline", pipeline: pipeline.E2ETouchlessSpecPipelineTag, wantHostnames: []string{"spec-host"}},
-		{name: "manual view", pipeline: screenTestResultsViewManual, wantHostnames: []string{}},
+		{name: "manual view", view: "others", wantHostnames: []string{}},
 	}
 	for _, tt := range tests {
 		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			req := htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: tt.pipeline}}
+			req := htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: tt.pipeline, screenTestResultsViewParam: tt.view}}
 			data, err := provider.GetData(ctx, req)
 			if err != nil {
 				t.Fatalf("GetData: %v", err)
@@ -291,12 +292,20 @@ func TestTouchlessLogHonoursPipeline(t *testing.T) {
 		})
 	}
 
-	t.Run("unknown pipeline is refused", func(t *testing.T) {
+	t.Run("unknown or contradicting view is refused", func(t *testing.T) {
 		t.Parallel()
-		rec := httptest.NewRecorder()
-		module.handleTouchlessPipelineLog(rec, httptest.NewRequest(http.MethodGet, touchlessLogBasePath+"?pipeline=unknown", nil).WithContext(ctx))
-		if rec.Code != http.StatusBadRequest {
-			t.Errorf("status = %d, want 400: %s", rec.Code, rec.Body.String())
+		for _, query := range []string{
+			"?pipeline=unknown",
+			// none names no registered pipeline here and is not the manual view
+			"?pipeline=none",
+			"?pipeline=" + pipeline.E2ETouchlessSpecPipelineTag + "&view=others",
+			"?view=none",
+		} {
+			rec := httptest.NewRecorder()
+			module.handleTouchlessPipelineLog(rec, httptest.NewRequest(http.MethodGet, touchlessLogBasePath+query, nil).WithContext(ctx))
+			if rec.Code != http.StatusBadRequest {
+				t.Errorf("%s: status = %d, want 400: %s", query, rec.Code, rec.Body.String())
+			}
 		}
 	})
 }
@@ -317,8 +326,8 @@ func TestTouchlessLogPageOffersRegisteredPipelines(t *testing.T) {
 	body := strings.Join(strings.Fields(rec.Body.String()), " ")
 	for _, want := range []string{
 		`aria-label="ScreenTest results view"`,
-		`value="` + pipeline.E2ETouchlessPipelineTag + `" >`,
-		`value="` + pipeline.E2ETouchlessSpecPipelineTag + `" selected`,
+		`value="` + touchlessLogBasePath + `?hostname=host-a&amp;latest_only=true&amp;pipeline=` + pipeline.E2ETouchlessPipelineTag + `" >`,
+		`value="` + touchlessLogBasePath + `?hostname=host-a&amp;latest_only=true&amp;pipeline=` + pipeline.E2ETouchlessSpecPipelineTag + `" selected`,
 		"Showing " + pipeline.E2ETouchlessSpecPipelineTag + " pipeline transitions.",
 		`hx-get="` + touchlessLogBasePath + `?hostname=host-a&amp;latest_only=true"`,
 	} {
@@ -329,7 +338,7 @@ func TestTouchlessLogPageOffersRegisteredPipelines(t *testing.T) {
 	// the selector and its help only, so unrelated page text cannot match
 	_, selector, _ := strings.Cut(body, `data-testid="screen-test-results-view"`)
 	selector, _, _ = strings.Cut(selector, "</section>")
-	for _, unwanted := range []string{`value="` + screenTestResultsViewManual + `"`, "Manual / Other", "runs", "resets"} {
+	for _, unwanted := range []string{"view=others", "Manual / Other", "runs", "resets"} {
 		if strings.Contains(selector, unwanted) {
 			t.Errorf("selector contains %q, want no manual view or run wording", unwanted)
 		}

@@ -50,7 +50,7 @@ export function Page({ graph, overviewStats }: PageProps) {
     // ready/running/failed -- one combined link off the overview tile, not one per tank.
     const missingLogHref =
         (overviewStats?.missingCount ?? 0) > 0
-            ? touchlessLogHrefForMissing(graph.pipelineName)
+            ? touchlessLogHrefForMissing(graph.pipeline)
             : undefined
 
     return (
@@ -67,7 +67,7 @@ export function Page({ graph, overviewStats }: PageProps) {
             <PipelineCanvas
                 graph={graph}
                 nodeHrefFromHostname={(hostname) =>
-                    touchlessLogHrefForHostname(graph.pipelineName, hostname)
+                    touchlessLogHrefForHostname(graph.pipeline, hostname)
                 }
             />
         </>

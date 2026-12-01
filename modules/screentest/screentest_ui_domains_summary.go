@@ -579,6 +579,7 @@ func (m *Module) handleDomainsSummary(w http.ResponseWriter, r *http.Request) {
 		DefaultSort:     &htmlutil.SortOption{Column: "domain", Direction: htmlutil.SortDesc},
 		ExtraFilterParams: []string{
 			screenTestPipelineQueryParam,
+			screenTestResultsViewParam,
 			showPreResetRunsParam,
 		},
 		RowContextMenuActions: []htmlutil.RowAction{{

@@ -186,10 +186,15 @@ func newTouchlessTestDB(t *testing.T) *pgxpool.Pool {
 	return pool
 }
 
-// resolvedTestView resolves name against module's registry, phase columns included
+// resolvedTestView resolves name against module's registry, phase columns
+// included; an empty name is the manual view
 func resolvedTestView(t *testing.T, ctx context.Context, module *Module, name string) screenTestResultsView {
 	t.Helper()
-	view, err := module.resolveScreenTestResultsView(ctx, name)
+	viewValue := ""
+	if name == "" {
+		viewValue = screenTestResultsViewOthers
+	}
+	view, err := module.resolveScreenTestResultsView(ctx, name, viewValue)
 	if err != nil {
 		t.Fatal(err)
 	}

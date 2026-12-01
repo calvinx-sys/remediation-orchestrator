@@ -212,10 +212,10 @@ func (m *Module) handleTouchlessPipelineLog(w http.ResponseWriter, r *http.Reque
 func newTouchlessLogViewSelector(r *http.Request, view screenTestResultsView) screenTestResultsViewSelector {
 	selector := newScreenTestResultsViewSelector(r, view)
 	selector.Choices = slices.DeleteFunc(selector.Choices, func(choice screenTestResultsViewChoice) bool {
-		return choice.Value == screenTestResultsViewManual
+		return choice.Manual
 	})
 	for i := range selector.Choices {
-		selector.Choices[i].Help = fmt.Sprintf("Node transitions the %s pipeline recorded.", selector.Choices[i].Value)
+		selector.Choices[i].Help = fmt.Sprintf("Node transitions the %s pipeline recorded.", selector.Choices[i].Label)
 	}
 	selector.Description = "Only a pipeline records transitions; choose one."
 	if view.selected != nil {
@@ -242,7 +242,7 @@ func (m *Module) createTouchlessPipelineLogTable() (*htmlutil.Table, error) {
 			{ID: "is_missing", Header: "Missing", Field: "IsMissing", Filterable: true, FilterType: "select", EnumOptions: touchlessLogIsMissingOptions, FilterDescription: "left its live slurm reservation without the pipeline observing the move", HiddenByDefault: true, Width: "100px", MinWidth: "100px"},
 		},
 		DefaultSort:       &htmlutil.SortOption{Column: "transition_at", Direction: htmlutil.SortDesc},
-		ExtraFilterParams: []string{screenTestPipelineQueryParam},
+		ExtraFilterParams: []string{screenTestPipelineQueryParam, screenTestResultsViewParam},
 		FieldFormatters: map[string]htmlutil.FieldFormatter{
 			"transition_at":   touchlessLogTime,
 			"phase":           func(value any) template.HTML { return touchlessLogBadge(value, touchlessLogPhaseMetadata) },

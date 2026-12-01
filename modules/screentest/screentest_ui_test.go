@@ -154,13 +154,10 @@ func TestHandleTouchlessPipelineStateSummary(t *testing.T) {
 	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}
-	if got.Pipeline != "touchless" {
-		t.Fatalf("pipeline = %q, want touchless", got.Pipeline)
-	}
 	// the page's log links select this name; without it they land on
 	// whichever registered pipeline sorts first
-	if got.PipelineName != pipeline.E2ETouchlessPipelineTag {
-		t.Fatalf("pipelineName = %q, want %q", got.PipelineName, pipeline.E2ETouchlessPipelineTag)
+	if got.Pipeline != pipeline.E2ETouchlessPipelineTag {
+		t.Fatalf("pipeline = %q, want %q", got.Pipeline, pipeline.E2ETouchlessPipelineTag)
 	}
 	if got.UpdatedAt == "" {
 		t.Fatal("updatedAt is empty")

@@ -17,6 +17,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/neilotoole/slogt"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
@@ -541,7 +542,7 @@ func TestSendPipelineNotificationOmitsInvalidLinks(t *testing.T) {
 				FooterLinkPath: tc.footerPath, FooterLinkLabel: "Custom details",
 			}
 			for range 2 {
-				if err := m.sendPipelineNotification(t.Context(), args); err != nil {
+				if err := m.sendPipelineNotification(tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String()), args); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -657,7 +658,7 @@ func TestSendPipelineNotificationsContinuesAfterItemFailure(t *testing.T) {
 		},
 	}
 
-	if _, err := activities.sendPipelineNotifications(t.Context(), args); err != nil {
+	if _, err := activities.sendPipelineNotifications(tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String()), args); err != nil {
 		t.Fatalf("send pipeline notifications: %v", err)
 	}
 	if len(slack.sent) != 1 {
@@ -737,7 +738,7 @@ func TestProcessPipelineNotificationsConcurrentlyBoundsConcurrency(t *testing.T)
 }
 
 func TestSendPipelineNotificationDeduplicatesAcrossRuns(t *testing.T) {
-	ctx := t.Context()
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
 	db := dbtest.NewMaestroTestDB(t)
 	defer db.Close()
 
@@ -827,7 +828,7 @@ func TestSendPipelineNotificationDeduplicatesAcrossRuns(t *testing.T) {
 }
 
 func TestSendPipelineNotificationRejectsTopologyScopeCollision(t *testing.T) {
-	ctx := t.Context()
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
 	db := dbtest.NewMaestroTestDB(t)
 	defer db.Close()
 
@@ -933,7 +934,7 @@ func TestSendPipelineNotificationRejectsTopologyScopeCollision(t *testing.T) {
 }
 
 func TestSendPipelineNotificationRetriesAfterSendFailure(t *testing.T) {
-	ctx := t.Context()
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
 	db := dbtest.NewMaestroTestDB(t)
 	defer db.Close()
 
@@ -963,7 +964,7 @@ func TestSendPipelineNotificationRetriesAfterSendFailure(t *testing.T) {
 }
 
 func TestSendPipelineNotificationCommitsAfterThreadFailure(t *testing.T) {
-	ctx := t.Context()
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
 	db := dbtest.NewMaestroTestDB(t)
 	defer db.Close()
 
@@ -1541,5 +1542,61 @@ func TestBatchedNotificationArgsCarriesEveryField(t *testing.T) {
 		if !reflect.DeepEqual(got.Field(i).Interface(), want.Interface()) {
 			t.Errorf("batchedNotificationArgs dropped %s: got %v, want %v", name, got.Field(i).Interface(), want.Interface())
 		}
+	}
+}
+
+// the pipeline name is read before the dedup transaction opens: read inside
+// it, the read needs a second connection, which a pool of one never frees
+func TestSendPipelineNotificationReadsPipelineNameOutsideTransaction(t *testing.T) {
+	t.Parallel()
+	db := dbtest.NewMaestroTestDB(t)
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.NewString())
+	seedTouchlessPipelines(t, ctx, db)
+	config := db.Config()
+	config.MaxConns = 1
+	single, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(single.Close)
+
+	slack := &fakeSlackDirectSender{}
+	m := &Module{pool: single, slackDirectSender: slack, maestroURL: "https://maestro.example"}
+	// a deadline turns the pre-fix wait for a second connection into a failure
+	// instead of a hung test
+	sendCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	if err := m.sendPipelineNotification(sendCtx, sendPipelineNotificationArgs{
+		Channel: "touchless-channel", Status: "NEEDS_ACTION",
+		ScriptName: liveTestScope.ScriptName, EntrypointName: liveTestScope.EntrypointName,
+		NodeHostnames: []string{"node-1"}, NotificationKey: "single-connection",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(slack.sent) != 1 || !strings.Contains(slack.sent[0].message, "pipeline="+liveResultsView) {
+		t.Errorf("sent %+v, want one message linking %s", slack.sent, liveResultsView)
+	}
+}
+
+// a failed registry read fails the send rather than posting a link that opens
+// the wrong view; the engine retries the send on a later tick
+func TestSendPipelineNotificationFailsWhenPipelineNameUnreadable(t *testing.T) {
+	t.Parallel()
+	db := dbtest.NewMaestroTestDB(t)
+	db.Close()
+	slack := &fakeSlackDirectSender{}
+	m := &Module{pool: db, slackDirectSender: slack, maestroURL: "https://maestro.example"}
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.NewString())
+	// no notification key: only the name read touches the database
+	err := m.sendPipelineNotification(ctx, sendPipelineNotificationArgs{
+		Channel: "touchless-channel", Status: "NEEDS_ACTION",
+		ScriptName: liveTestScope.ScriptName, EntrypointName: liveTestScope.EntrypointName,
+		NodeHostnames: []string{"node-1"},
+	})
+	if err == nil {
+		t.Fatal("send succeeded with an unreadable registry")
+	}
+	if len(slack.sent) != 0 {
+		t.Errorf("sent %d messages, want none", len(slack.sent))
 	}
 }

@@ -34,26 +34,32 @@ func TestResolveScreenTestResultsView(t *testing.T) {
 	module := &Module{pool: pool}
 
 	tests := []struct {
-		value   string
+		pipeline, view string
+		// want is the resolved pipeline, empty for the manual view
 		want    string
 		wantErr bool
 	}{
 		// an omitted view opens the first pipeline by name
-		{value: "", want: liveResultsView},
-		{value: liveResultsView, want: liveResultsView},
-		{value: specResultsView, want: specResultsView},
-		{value: "none", want: screenTestResultsViewManual},
+		{want: liveResultsView},
+		{pipeline: liveResultsView, want: liveResultsView},
+		{pipeline: specResultsView, want: specResultsView},
+		{view: "others", want: ""},
+		// none is a pipeline name like any other, not the manual view
+		{pipeline: "none", wantErr: true},
 		// catalog ids name no registered pipeline
-		{value: "touchless", wantErr: true},
-		{value: "unknown", wantErr: true},
+		{pipeline: "touchless", wantErr: true},
+		{pipeline: "unknown", wantErr: true},
+		{pipeline: liveResultsView, view: "others", wantErr: true},
+		{view: "manual", wantErr: true},
+		{view: liveResultsView, wantErr: true},
 	}
 	for _, tt := range tests {
 		tt := tt
-		t.Run(tt.value, func(t *testing.T) {
+		t.Run(tt.pipeline+"/"+tt.view, func(t *testing.T) {
 			t.Parallel()
-			got, err := module.resolveScreenTestResultsView(ctx, tt.value)
+			got, err := module.resolveScreenTestResultsView(ctx, tt.pipeline, tt.view)
 			if errors.Is(err, errUnknownResultsView) != tt.wantErr {
-				t.Fatalf("resolveScreenTestResultsView(%q) error = %v, wantErr %v", tt.value, err, tt.wantErr)
+				t.Fatalf("resolveScreenTestResultsView(%q, %q) error = %v, wantErr %v", tt.pipeline, tt.view, err, tt.wantErr)
 			}
 			if tt.wantErr {
 				return
@@ -62,12 +68,38 @@ func TestResolveScreenTestResultsView(t *testing.T) {
 				t.Fatal(err)
 			}
 			if got.Name != tt.want {
-				t.Errorf("resolveScreenTestResultsView(%q) = %q, want %q", tt.value, got.Name, tt.want)
+				t.Errorf("resolveScreenTestResultsView(%q, %q) = %q, want %q", tt.pipeline, tt.view, got.Name, tt.want)
 			}
-			if _, isPipeline := got.pipelineScope(); isPipeline != (tt.want != screenTestResultsViewManual) {
+			if _, isPipeline := got.pipelineScope(); isPipeline != (tt.want != "") {
 				t.Errorf("view %q is a pipeline = %t", got.Name, isPipeline)
 			}
 		})
+	}
+}
+
+// a pipeline may be named none: pipeline=none selects it and never opens the
+// manual view, which only view=others selects
+func TestResolveScreenTestResultsViewPipelineNamedNone(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.NewMaestroTestDB(t)
+	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
+	scope := pipeline.PipelineScope{ScriptName: "none.star", EntrypointName: "main"}
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, scope, "none", nil)
+	module := &Module{pool: pool}
+
+	view, err := module.resolveScreenTestResultsView(ctx, "none", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := view.pipelineScope(); !ok || got != scope || view.Name != "none" {
+		t.Errorf("pipeline=none resolved %+v, want the pipeline named none", view)
+	}
+	manual, err := module.resolveScreenTestResultsView(ctx, "", "others")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if manual.selected != nil || manual.Name != "" {
+		t.Errorf("view=others resolved %+v, want the manual view", manual)
 	}
 }
 
@@ -77,11 +109,11 @@ func TestResolveScreenTestResultsViewWithoutPipelines(t *testing.T) {
 	t.Parallel()
 	pool := dbtest.NewMaestroTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
-	view, err := (&Module{pool: pool}).resolveScreenTestResultsView(ctx, "")
+	view, err := (&Module{pool: pool}).resolveScreenTestResultsView(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Name != screenTestResultsViewManual || view.selected != nil || len(view.phaseColumns) != 0 {
+	if view.Name != "" || view.selected != nil || len(view.phaseColumns) != 0 {
 		t.Errorf("view = %+v, want the manual view without phase columns", view)
 	}
 }
@@ -92,18 +124,19 @@ func TestScreenTestResultsViewSelector(t *testing.T) {
 	if want := "/screen-test/domain/domain-a?filter_node=node-a&tenant=default"; selector.URL != want {
 		t.Errorf("selector URL = %q, want %q", selector.URL, want)
 	}
-	// a pipeline's label is its name
-	wantValues := map[string]string{
-		liveResultsView:  liveResultsView,
-		specResultsView:  specResultsView,
-		"Manual / Other": screenTestResultsViewManual,
+	// a pipeline's label is its name; a pipeline choice opens it by
+	// pipeline=, the manual choice by view=others and never both
+	wantURLs := map[string]string{
+		liveResultsView:  "/screen-test/domain/domain-a?filter_node=node-a&pipeline=" + liveResultsView + "&tenant=default",
+		specResultsView:  "/screen-test/domain/domain-a?filter_node=node-a&pipeline=" + specResultsView + "&tenant=default",
+		"Manual / Other": "/screen-test/domain/domain-a?filter_node=node-a&tenant=default&view=others",
 	}
-	if len(selector.Choices) != len(wantValues) {
-		t.Fatalf("selector choices = %d, want %d", len(selector.Choices), len(wantValues))
+	if len(selector.Choices) != len(wantURLs) {
+		t.Fatalf("selector choices = %d, want %d", len(selector.Choices), len(wantURLs))
 	}
 	for _, choice := range selector.Choices {
-		if choice.Value != wantValues[choice.Label] {
-			t.Errorf("%s value = %q, want %q", choice.Label, choice.Value, wantValues[choice.Label])
+		if choice.URL != wantURLs[choice.Label] {
+			t.Errorf("%s URL = %q, want %q", choice.Label, choice.URL, wantURLs[choice.Label])
 		}
 		if choice.Selected != (choice.Label == specResultsView) {
 			t.Errorf("%s selected = %v", choice.Label, choice.Selected)
@@ -123,8 +156,9 @@ func TestScreenTestResultsViewSelector(t *testing.T) {
 			for _, want := range []string{
 				`aria-label="ScreenTest results view"`,
 				`id="results-view-help"`,
-				`value="` + specResultsView + `" selected`,
+				`value="/screen-test/domain/domain-a?filter_node=node-a&amp;pipeline=` + specResultsView + `&amp;tenant=default" selected`,
 				`hx-get="/screen-test/domain/domain-a?filter_node=node-a&amp;tenant=default"`,
+				`class="filter-input" name="pipeline" value="` + specResultsView + `"`,
 				`&lt;b&gt;Other runs&lt;/b&gt;`,
 			} {
 				if count := strings.Count(body, want); count != 1 {
@@ -171,15 +205,15 @@ func TestTopologyHistoryOptionsRunSelection(t *testing.T) {
 	}{
 		{liveResultsView, []string{"shared", "tagged-main", "touchless"}},
 		{specResultsView, []string{"shared", "spec"}},
-		{screenTestResultsViewManual, []string{"manual", "other"}},
+		{"", []string{"manual", "other"}},
 	} {
 		for _, showPreReset := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/show_pre_reset=%t", tt.view, showPreReset), func(t *testing.T) {
 				options := topologyHistoryOptions(testResultsView(tt.view), showPreReset)
-				if want := tt.view != screenTestResultsViewManual && !showPreReset; options.ApplyResets != want {
+				if want := tt.view != "" && !showPreReset; options.ApplyResets != want {
 					t.Errorf("ApplyResets = %t, want %t", options.ApplyResets, want)
 				}
-				if tt.view == screenTestResultsViewManual && len(options.ResetScopes) != 0 {
+				if tt.view == "" && len(options.ResetScopes) != 0 {
 					t.Errorf("Manual / Other must not have reset scopes: %+v", options.ResetScopes)
 				}
 				statuses, err := history.GetLatestStatusesPerRun(ctx, pool, []string{nodeID}, options)
@@ -230,8 +264,8 @@ func TestManualViewExcludesRegisteredPipelineRuns(t *testing.T) {
 	}
 	module := &Module{pool: pool}
 	for view, wantRuns := range map[string][]string{
-		screenTestResultsViewManual: {"ad-hoc", "untagged"},
-		name:                        {"burn-in"},
+		"":   {"ad-hoc", "untagged"},
+		name: {"burn-in"},
 	} {
 		statuses, err := history.GetLatestStatusesPerRun(ctx, pool, []string{nodeID}, topologyHistoryOptions(resolvedTestView(t, ctx, module, view), false))
 		if err != nil {
@@ -359,7 +393,7 @@ func TestDomainsSummaryCellFormatters(t *testing.T) {
 		{"indicators invalid", string(formatDomainIndicatorsCell(nil)), "-"},
 		{"domain detail link", domainDetailHref("")(map[string]any{"domain": "domain/1", screenTestPipelineQueryParam: liveResultsView}), "/screen-test/domain/domain%2F1?pipeline=" + liveResultsView},
 		{"domain detail link preserves history view", domainDetailHref("")(map[string]any{"domain": "domain/1", screenTestPipelineQueryParam: liveResultsView, showPreResetRunsParam: true}), "/screen-test/domain/domain%2F1?pipeline=" + liveResultsView + "&show_pre_reset_runs=true"},
-		{"manual domain detail link drops history view", domainDetailHref("")(map[string]any{"domain": "domain/1", screenTestPipelineQueryParam: screenTestResultsViewManual, showPreResetRunsParam: true}), "/screen-test/domain/domain%2F1?pipeline=none"},
+		{"manual domain detail link drops history view", domainDetailHref("")(map[string]any{"domain": "domain/1", screenTestPipelineQueryParam: "", showPreResetRunsParam: true}), "/screen-test/domain/domain%2F1?view=others"},
 		{"domain detail link preserves selected pipeline and history view", domainDetailHref("")(map[string]any{
 			"domain":                     "domain/1",
 			screenTestPipelineQueryParam: specResultsView,
@@ -607,8 +641,12 @@ func TestGetDomainsSummaryData(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		for _, view := range []string{specResultsView, screenTestResultsViewManual} {
-			data, err := module.getDomainsSummaryData(ctx, htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{"pipeline": view, "domain": "dom1"}})
+		for _, view := range []string{specResultsView, ""} {
+			filters := map[string]string{"pipeline": view, "domain": "dom1"}
+			if view == "" {
+				filters = map[string]string{"view": "others", "domain": "dom1"}
+			}
+			data, err := module.getDomainsSummaryData(ctx, htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: filters})
 			if err != nil || len(data.Rows) != 1 {
 				t.Fatalf("get summary for %s: %+v, %v", view, data, err)
 			}
@@ -617,7 +655,7 @@ func TestGetDomainsSummaryData(t *testing.T) {
 			if cell.Notifications.totalOpen() != 0 {
 				t.Errorf("%s contains another pipeline's notifications: %+v", view, cell.Notifications)
 			}
-			if view == screenTestResultsViewManual {
+			if view == "" {
 				if len(cell.Overrides) != 0 {
 					t.Error("manual view contains threshold overrides")
 				}
@@ -978,7 +1016,7 @@ func TestDomainSummaryPhaseColumnsUnionsSpecPhases(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
 	seedTouchlessPipelines(t, ctx, pool)
-	view, err := (&Module{pool: pool}).resolveScreenTestResultsView(ctx, screenTestResultsViewManual)
+	view, err := (&Module{pool: pool}).resolveScreenTestResultsView(ctx, "", "others")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1018,7 +1056,7 @@ func TestDomainsSummaryShowsRegisteredPipeline(t *testing.T) {
 		nodeRegistryProvider: registry,
 	}
 
-	view, err := module.resolveScreenTestResultsView(ctx, "")
+	view, err := module.resolveScreenTestResultsView(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1031,7 +1069,7 @@ func TestDomainsSummaryShowsRegisteredPipeline(t *testing.T) {
 	}
 	selector := newScreenTestResultsViewSelector(httptest.NewRequest("GET", "/screen-test/domains-summary", nil), view)
 	if len(selector.Choices) != 2 || selector.Choices[0] != (screenTestResultsViewChoice{
-		Value: name, Label: name, Help: selector.Choices[0].Help, Selected: true,
+		URL: "/screen-test/domains-summary?pipeline=" + name, Label: name, Help: selector.Choices[0].Help, Selected: true,
 	}) {
 		t.Errorf("choices = %+v, want %q selected, then the manual view", selector.Choices, name)
 	}
@@ -1081,7 +1119,7 @@ func TestDomainsSummaryWithoutRegisteredPipelines(t *testing.T) {
 		t.Fatalf("rows = %d, want 1", len(data.Rows))
 	}
 	row := data.Rows[0].(map[string]any)
-	if row[screenTestPipelineQueryParam] != screenTestResultsViewManual {
+	if row[screenTestPipelineQueryParam] != "" {
 		t.Errorf("row view = %v, want the manual view", row[screenTestPipelineQueryParam])
 	}
 	for _, column := range []string{"snst", "wlst", "prod_ready", "healthy"} {

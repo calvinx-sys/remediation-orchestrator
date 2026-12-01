@@ -46,7 +46,7 @@ type revokeDomainThresholdOverrideConflictResponse struct {
 func (m *Module) thresholdOverrideScopeFromRequest(w http.ResponseWriter, r *http.Request) (pipeline.PipelineScope, bool) {
 	ctx := r.Context()
 	if name := r.URL.Query().Get(screenTestPipelineQueryParam); name != "" {
-		view, err := m.resolveScreenTestResultsView(ctx, name)
+		view, err := m.resolveScreenTestResultsView(ctx, name, "")
 		if err != nil && !errors.Is(err, errUnknownResultsView) {
 			slog.ErrorContext(ctx, "failed to resolve pipeline for threshold override", "error", err)
 			http.Error(w, "failed to read registered pipelines", http.StatusInternalServerError)

@@ -118,7 +118,7 @@ func (m *Module) newTopologyNodesTable(options topologyNodesTableOptions) (*html
 		FieldFormatters:   fieldFormatters,
 		DefaultSort:       &htmlutil.SortOption{Column: "node", Direction: htmlutil.SortAsc},
 		ExtraQueryParams:  []string{tenant.QueryParam, "tab"},
-		ExtraFilterParams: []string{screenTestPipelineQueryParam, showPreResetRunsParam},
+		ExtraFilterParams: []string{screenTestPipelineQueryParam, screenTestResultsViewParam, showPreResetRunsParam},
 	}, htmlutil.FuncDataProvider(func(ctx context.Context, req htmlutil.TableRequest) (htmlutil.TableData, error) {
 		return m.getTopologyNodeDetailData(ctx, options.ScopeType, options.ScopeName, options.Hostnames, options.ResultsView, req)
 	}))

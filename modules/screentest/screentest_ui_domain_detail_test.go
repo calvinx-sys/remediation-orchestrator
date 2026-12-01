@@ -346,7 +346,7 @@ func TestHandleDomainDetail(t *testing.T) {
 				t.Errorf("spec page contains Touchless content %q", unwanted)
 			}
 		}
-		manual := domainDetailPageWithQuery(t, module, "dom1", "pipeline=none", http.StatusOK)
+		manual := domainDetailPageWithQuery(t, module, "dom1", "view=others", http.StatusOK)
 		for _, unwanted := range []string{`data-threshold-overrides-panel`} {
 			if strings.Contains(manual, unwanted) {
 				t.Errorf("manual page contains pipeline panel %q", unwanted)

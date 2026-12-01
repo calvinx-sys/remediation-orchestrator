@@ -237,10 +237,21 @@ func (m *Module) sendPipelineNotification(ctx context.Context, args sendPipeline
 		if len(args.NodeHostnames) == 0 {
 			return nil
 		}
-		return m.postPipelineNotification(ctx, args)
+		pipelineName, err := m.notificationPipelineName(ctx, args)
+		if err != nil {
+			return err
+		}
+		return m.postPipelineNotification(ctx, args, pipelineName)
 	}
 	if m.pool == nil {
 		return errors.New("screentest pipeline notification deduplication requires a database")
+	}
+	// Read before the transaction: it holds a pool connection through the
+	// send, so a read on the pool inside it needs a second one and sends wait
+	// on each other when the pool runs out
+	pipelineName, err := m.notificationPipelineName(ctx, args)
+	if err != nil {
+		return err
 	}
 
 	// Holding the per-key row lock through the Slack send prevents concurrent ticks
@@ -263,7 +274,7 @@ func (m *Module) sendPipelineNotification(ctx context.Context, args sendPipeline
 		return nil
 	}
 
-	if err := m.postPipelineNotification(ctx, args); err != nil {
+	if err := m.postPipelineNotification(ctx, args, pipelineName); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -272,16 +283,11 @@ func (m *Module) sendPipelineNotification(ctx context.Context, args sendPipeline
 	return nil
 }
 
-func (m *Module) postPipelineNotification(ctx context.Context, args sendPipelineNotificationArgs) error {
+func (m *Module) postPipelineNotification(ctx context.Context, args sendPipelineNotificationArgs, pipelineName string) error {
 	if m.slackDirectSender == nil {
 		return errors.New("screentest pipeline notification configured but Slack direct sender is unavailable")
 	}
 
-	pipelineName, err := m.notificationPipelineName(ctx, args)
-	if err != nil && m.logger != nil {
-		// the link still opens the domain, in the default view
-		m.logger.WarnContext(ctx, "read the notifying pipeline's name", "error", err)
-	}
 	msg, err := buildPipelineNotificationMessage(
 		ctx,
 		args,
@@ -667,14 +673,16 @@ func pipelineNotificationTopologyURL(link, pipelineName string) string {
 }
 
 // notificationPipelineName is the registry name of the pipeline that sent
-// args, or "" for a sender no tick has registered
+// args, or "" for a sender no tick has registered. A failed read is an error
+// rather than "": the link would open the wrong view, and the failed send
+// lets the next tick retry with the right one
 func (m *Module) notificationPipelineName(ctx context.Context, args sendPipelineNotificationArgs) (string, error) {
 	if m.pool == nil {
 		return "", nil
 	}
 	registered, err := pipeline.ListPipelineRegistrations(ctx, m.pool)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("read the notifying pipeline's name: %w", err)
 	}
 	scope := pipeline.PipelineScope{ScriptName: args.ScriptName, EntrypointName: args.EntrypointName}
 	for _, r := range registered {
