@@ -158,6 +158,12 @@ managed_cluster_ids = ["`+touchlessReconciliationClusterID+`"]
 			env.T.Fatalf("SetSlurmDB: %v", err)
 		}
 
+		// the page's log links name the touchless pipeline, and the log refuses
+		// a pipeline the tenant has not registered; its tick registers it
+		if err := registerUITestPipelines(ctx, env.Pool); err != nil {
+			env.T.Fatal(err)
+		}
+
 		PassDataToPlaywrightTest(env.T, "screen-test-touchless-pipeline.spec.ts", map[string]string{
 			"RECONCILE_LIVE_HOST":  touchlessReconciliationLiveHost,
 			"RECONCILE_STALE_HOST": touchlessReconciliationStaleHost,
