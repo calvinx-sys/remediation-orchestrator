@@ -16,6 +16,7 @@ const (
 	MetricDeterminationHosts           = "maestro_determination_hosts"
 	MetricDeterminationOfflineDuration = "maestro_determination_offline_duration_seconds"
 	MetricRecidivousHostFailures       = "maestro_recidivious_host_failures"
+	MetricRecidivousHosts              = "maestro_recidivous_hosts"
 	MetricIrregularHosts               = "maestro_irregular_hosts"
 	MetricBreakFixValidationStatus     = "maestro_breakfix_validation_status_count"
 
@@ -98,6 +99,7 @@ func (mod *Module) defineMetrics() {
 	mod.metricsModule.DefineIntGauge(MetricDeterminationHosts, "Number of hosts in each determination and subdetermination")
 	mod.metricsModule.DefineIntGauge(MetricDeterminationOfflineDuration, "Duration of time hosts have spent offline in each determination and subdetermination")
 	mod.metricsModule.DefineIntGauge(MetricRecidivousHostFailures, "Number of repeat failures per recidivious host")
+	mod.metricsModule.DefineIntGauge(MetricRecidivousHosts, "Number of hosts currently meeting recidivism thresholds")
 	mod.metricsModule.DefineIntGauge(MetricIrregularHosts, "Number of hosts in each irregularity")
 
 	mod.metricsModule.DefineIntGauge(MetricSlurmReservationHosts, "Number of hosts in each Slurm reservation")

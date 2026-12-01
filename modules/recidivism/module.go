@@ -295,12 +295,20 @@ func (m *Module) ToStarDict(s *scriptrt.Session, logger *slog.Logger) scriptrt.S
 
 // GetRecidivists returns a map of recidivists that are already exceeding the threshold of repeat failures or same class failures.
 func (m *Module) GetRecidivists(ctx context.Context, now time.Time) (map[string]RecidivistStatus, error) {
+	recidivists, _, err := m.GetRecidivistsWithCount(ctx, now)
+	return recidivists, err
+}
+
+// GetRecidivistsWithCount returns the hostname-keyed recidivists and the number of
+// qualifying identities. The count can exceed the map length when identities share a hostname.
+func (m *Module) GetRecidivistsWithCount(ctx context.Context, now time.Time) (map[string]RecidivistStatus, int, error) {
 	recidivists := make(map[string]RecidivistStatus, 0) // key is hostname, value is the recidivist status
+	count := 0
 
 	// parse the time window duration
 	timeWindowDuration, timeErr := time.ParseDuration(m.cfg.TimeWindow)
 	if timeErr != nil {
-		return nil, fmt.Errorf("failed to parse time window %s: %w", m.cfg.TimeWindow, timeErr)
+		return nil, 0, fmt.Errorf("failed to parse time window %s: %w", m.cfg.TimeWindow, timeErr)
 	}
 
 	// Build query conditions
@@ -312,7 +320,7 @@ func (m *Module) GetRecidivists(ctx context.Context, now time.Time) (map[string]
 
 	_, records, err := m.historyModule.Query(ctx, queryConditions)
 	if err != nil {
-		return nil, fmt.Errorf("failed to query node history: %w", err)
+		return nil, 0, fmt.Errorf("failed to query node history: %w", err)
 	}
 
 	// build a map of history records by full unique identifier (clusterID+hostname or stableID)
@@ -388,6 +396,7 @@ func (m *Module) GetRecidivists(ctx context.Context, now time.Time) (map[string]
 		}
 
 		if isRecidivist {
+			count++
 			recidivistStatus := RecidivistStatus{
 				IsRecidivist:            isRecidivist,
 				RecidivistIDField:       m.cfg.StableIDField,
@@ -403,5 +412,5 @@ func (m *Module) GetRecidivists(ctx context.Context, now time.Time) (map[string]
 		}
 	}
 
-	return recidivists, nil
+	return recidivists, count, nil
 }

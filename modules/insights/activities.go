@@ -149,9 +149,17 @@ func (mod *Module) activityRecidivism(ctx context.Context, args recidivismInputA
 		return &recidivismOutputArgs{}, nil
 	}
 
-	recidivists, err := mod.recidivismModule.GetRecidivists(ctx, args.Now)
+	recidivists, count, err := mod.recidivismModule.GetRecidivistsWithCount(ctx, args.Now)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get recidivists: %w", err)
+	}
+
+	// Publish zero as well, so consumers can distinguish an empty result from a failed calculation.
+	if _, err := mod.metricsModule.SetIntGauge(ctx, metrics.SetIntGaugeArgs{
+		GaugeName:  MetricRecidivousHosts,
+		GaugeValue: int64(count),
+	}); err != nil {
+		return nil, fmt.Errorf("failed to record recidivous host count: %w", err)
 	}
 
 	for hostname, recidivist := range recidivists {
