@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/testnames"
-	"github.com/jackc/pgx/v5"
 )
 
 // ResetDomainFromPhaseArgs pins the affected phases and exact node selection before Temporal retries the write.
@@ -69,24 +68,8 @@ func ResetDomainFromPhase(ctx context.Context, db txBeginner, args ResetDomainFr
 	if err = InsertResetTransitions(ctx, tx, resetTargets.Scope, args.DatacenterNodeIDs, args.DatacenterNodeHostnames, args.DomainName, "", args.CreatedBy, target, args.ResetAt); err != nil {
 		return err
 	}
-	// Link to the same marker on every retry. A later transition wins even if
-	// its timestamp ties the reset's at PostgreSQL precision.
-	_, err = tx.Exec(ctx, `
-		UPDATE screentest_pipeline_node_state ns
-		SET current_phase = t.phase, current_phase_status = 'DISCOVERED', next_step = t.phase,
-			current_test_workflow_name = NULL, current_screentest_orchestration_id = NULL,
-			last_transition_at = t.created_at, last_transition_id = t.id, updated_at = t.created_at
-		FROM screentest_pipeline_node_transitions t
-		WHERE t.tenant_uuid = @tenant AND t.script_name = @script AND t.entrypoint_name = @entrypoint
-			AND t.datacenter_node_id = ANY(@nodes::text[]) AND t.transition_type = 'RESET'
-			AND t.created_at = @reset_at AND t.phase = @target
-			AND ns.tenant_uuid = t.tenant_uuid AND ns.script_name = t.script_name
-			AND ns.entrypoint_name = t.entrypoint_name AND ns.datacenter_node_id = t.datacenter_node_id
-			AND ns.current_phase = ANY(@phases::text[])
-			AND (ns.last_transition_at, COALESCE(ns.last_transition_id,0)) < (t.created_at,t.id)`,
-		pgx.NamedArgs{"tenant": tenant, "script": resetTargets.Scope.ScriptName, "entrypoint": resetTargets.Scope.EntrypointName, "nodes": args.DatacenterNodeIDs, "phases": phases, "target": target, "reset_at": args.ResetAt})
-	if err != nil {
-		return fmt.Errorf("rewind pipeline state to %s: %w", target, err)
+	if err := rewindNodeStateFromPhase(ctx, tx, tenant, resetTargets.Scope, args.DatacenterNodeIDs, phases, args.ResetAt); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
