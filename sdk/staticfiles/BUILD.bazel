@@ -458,6 +458,7 @@ ts_project(
         "//:node_modules/rollup-plugin-visualizer",
         "//:node_modules/vite",
         "//:node_modules/vite-plugin-compression2",
+        "//ui/webcomponents:frontend_component_types",
     ],
 )
 

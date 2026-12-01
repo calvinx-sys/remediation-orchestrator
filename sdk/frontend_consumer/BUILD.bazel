@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 load("@aspect_rules_jest//jest:defs.bzl", "jest_test")
-load("@aspect_rules_js//js:defs.bzl", "js_test")
+load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
 load("@aspect_rules_js//npm:defs.bzl", "npm_link_package")
 load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
 load("@npm//:vite/package_json.bzl", vite_bin = "bin")
@@ -80,6 +80,11 @@ js_test(
     ],
 )
 
+js_library(
+    name = "tsconfig_bin",
+    srcs = ["tsconfig.json"],
+)
+
 ts_project(
     name = "consumer_types",
     srcs = glob([
@@ -92,6 +97,7 @@ ts_project(
     tsconfig = "tsconfig.json",
     deps = [
         ":node_modules/@nvidia/remediation-orchestrator-frontend",
+        ":tsconfig_bin",
         "//:node_modules/@types/node",
         "//:node_modules/@types/react",
         "//:node_modules/@types/react-dom",
