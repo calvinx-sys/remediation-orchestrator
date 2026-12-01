@@ -297,9 +297,15 @@ func (sta *screentestActivities) sendCompletionNotificationV2(ctx context.Contex
 }
 
 func (sta *screentestActivities) sendPipelineNotification(ctx context.Context, args sendPipelineNotificationArgs) (*sendPipelineNotificationResult, error) {
-	// Pipeline notifications are deliberately single-attempt best effort. Logging
-	// and returning success prevents Slack delivery from delaying or failing the caller workflow.
-	if err := sta.module.sendPipelineNotification(ctx, args); err != nil && sta.module.logger != nil {
+	// A failed pipeline name read fails the attempt so Temporal retries it:
+	// nothing was claimed or posted yet, and an unkeyed notification has no
+	// dedup state a later tick could resend from. Any other failure is
+	// logged-not-raised so Slack delivery never delays or fails the caller
+	pipelineName, err := sta.module.notificationPipelineName(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	if err := sta.module.sendNamedPipelineNotification(ctx, args, pipelineName); err != nil && sta.module.logger != nil {
 		sta.module.logger.Warn("failed to send screentest pipeline notification",
 			"channel", args.Channel,
 			"pipeline_run_id", args.PipelineRunID,
@@ -320,9 +326,17 @@ func (sta *screentestActivities) listRaisedPipelineNotifications(ctx context.Con
 }
 
 func (sta *screentestActivities) sendPipelineNotifications(ctx context.Context, args sendPipelineNotificationsArgs) (*sendPipelineNotificationsResult, error) {
+	// one read for the batch, before any send: the scope is the batch's, and a
+	// failure retried after some notices posted would post the unkeyed ones twice
+	pipelineName, err := sta.module.notificationPipelineName(ctx, sendPipelineNotificationArgs{
+		ScriptName: args.ScriptName, EntrypointName: args.EntrypointName,
+	})
+	if err != nil {
+		return nil, err
+	}
 	processPipelineNotificationsConcurrently(ctx, args.Notifications, func(notification pipelineNotificationArgs) {
 		notificationArgs := batchedNotificationArgs(args, notification)
-		if err := sta.module.sendPipelineNotification(ctx, notificationArgs); err != nil && sta.module.logger != nil {
+		if err := sta.module.sendNamedPipelineNotification(ctx, notificationArgs, pipelineName); err != nil && sta.module.logger != nil {
 			sta.module.logger.Warn("failed to send batched screentest pipeline notification",
 				"channel", args.Channel,
 				"pipeline_run_id", args.PipelineRunID,

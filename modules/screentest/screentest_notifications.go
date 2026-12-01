@@ -226,6 +226,18 @@ func shouldSendCompletionNotification(runTags, excludedTags []string) bool {
 }
 
 func (m *Module) sendPipelineNotification(ctx context.Context, args sendPipelineNotificationArgs) error {
+	pipelineName, err := m.notificationPipelineName(ctx, args)
+	if err != nil {
+		return err
+	}
+	return m.sendNamedPipelineNotification(ctx, args, pipelineName)
+}
+
+// sendNamedPipelineNotification sends args under a pipeline name already
+// read. The name is read before the dedup transaction opens: the transaction
+// holds a pool connection through the send, so a read on the pool inside it
+// needs a second one and sends wait on each other when the pool runs out
+func (m *Module) sendNamedPipelineNotification(ctx context.Context, args sendPipelineNotificationArgs, pipelineName string) error {
 	if err := validatePipelineNotificationScope(args.DomainName, args.RackName); err != nil {
 		return err
 	}
@@ -237,21 +249,10 @@ func (m *Module) sendPipelineNotification(ctx context.Context, args sendPipeline
 		if len(args.NodeHostnames) == 0 {
 			return nil
 		}
-		pipelineName, err := m.notificationPipelineName(ctx, args)
-		if err != nil {
-			return err
-		}
 		return m.postPipelineNotification(ctx, args, pipelineName)
 	}
 	if m.pool == nil {
 		return errors.New("screentest pipeline notification deduplication requires a database")
-	}
-	// Read before the transaction: it holds a pool connection through the
-	// send, so a read on the pool inside it needs a second one and sends wait
-	// on each other when the pool runs out
-	pipelineName, err := m.notificationPipelineName(ctx, args)
-	if err != nil {
-		return err
 	}
 
 	// Holding the per-key row lock through the Slack send prevents concurrent ticks
@@ -674,8 +675,8 @@ func pipelineNotificationTopologyURL(link, pipelineName string) string {
 
 // notificationPipelineName is the registry name of the pipeline that sent
 // args, or "" for a sender no tick has registered. A failed read is an error
-// rather than "": the link would open the wrong view, and the failed send
-// lets the next tick retry with the right one
+// rather than "": the link would open the wrong view, so the send activity
+// fails and Temporal retries it
 func (m *Module) notificationPipelineName(ctx context.Context, args sendPipelineNotificationArgs) (string, error) {
 	if m.pool == nil {
 		return "", nil

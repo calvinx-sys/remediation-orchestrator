@@ -1579,7 +1579,7 @@ func TestSendPipelineNotificationReadsPipelineNameOutsideTransaction(t *testing.
 }
 
 // a failed registry read fails the send rather than posting a link that opens
-// the wrong view; the engine retries the send on a later tick
+// the wrong view
 func TestSendPipelineNotificationFailsWhenPipelineNameUnreadable(t *testing.T) {
 	t.Parallel()
 	db := dbtest.NewMaestroTestDB(t)
@@ -1598,5 +1598,62 @@ func TestSendPipelineNotificationFailsWhenPipelineNameUnreadable(t *testing.T) {
 	}
 	if len(slack.sent) != 0 {
 		t.Errorf("sent %d messages, want none", len(slack.sent))
+	}
+}
+
+// a failed registry read fails the activity so Temporal retries it: an
+// unkeyed notification has no dedup state a later tick could resend from, so
+// swallowing the error would drop it. The retry posts once
+func TestPipelineNotificationActivitiesRetryUnreadablePipelineName(t *testing.T) {
+	t.Parallel()
+	args := sendPipelineNotificationArgs{
+		Channel: "touchless-channel", Status: "NEEDS_ACTION",
+		ScriptName: liveTestScope.ScriptName, EntrypointName: liveTestScope.EntrypointName,
+		NodeHostnames: []string{"node-1"},
+	}
+	sends := map[string]func(*screentestActivities, context.Context) error{
+		"single": func(sta *screentestActivities, ctx context.Context) error {
+			_, err := sta.sendPipelineNotification(ctx, args)
+			return err
+		},
+		"batch": func(sta *screentestActivities, ctx context.Context) error {
+			_, err := sta.sendPipelineNotifications(ctx, sendPipelineNotificationsArgs{
+				Channel: args.Channel, ScriptName: args.ScriptName, EntrypointName: args.EntrypointName,
+				Notifications: []pipelineNotificationArgs{{Status: args.Status, NodeHostnames: args.NodeHostnames}},
+			})
+			return err
+		},
+	}
+	for name, send := range sends {
+		send := send
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := dbtest.NewMaestroTestDB(t)
+			ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.NewString())
+			seedTouchlessPipelines(t, ctx, db)
+			broken, err := pgxpool.NewWithConfig(ctx, db.Config())
+			if err != nil {
+				t.Fatal(err)
+			}
+			broken.Close()
+
+			slack := &fakeSlackDirectSender{}
+			m := &Module{pool: broken, logger: slogt.New(t), slackDirectSender: slack, maestroURL: "https://maestro.example"}
+			sta := &screentestActivities{module: m}
+			if err := send(sta, ctx); err == nil {
+				t.Fatal("activity succeeded with an unreadable registry")
+			}
+			if len(slack.sent) != 0 {
+				t.Fatalf("sent %d messages on the failed attempt, want none", len(slack.sent))
+			}
+
+			m.pool = db
+			if err := send(sta, ctx); err != nil {
+				t.Fatalf("retry: %v", err)
+			}
+			if len(slack.sent) != 1 || !strings.Contains(slack.sent[0].message, "pipeline="+liveResultsView) {
+				t.Errorf("sent %+v, want one message linking %s", slack.sent, liveResultsView)
+			}
+		})
 	}
 }
