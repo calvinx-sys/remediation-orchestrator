@@ -12,7 +12,7 @@ test.beforeEach(async ({ page, testData }) => {
     const domain = testData['DOMAIN']
     expect(domain, 'DOMAIN must be seeded').toBeTruthy()
     await page.goto(
-        `/screen-test/domain/${domain}/rack/${domain}?pipeline=touchless&tab=action-notifications&tenant=default`
+        `/screen-test/domain/${domain}/rack/${domain}?pipeline=e2e_touchless_pipeline&tab=action-notifications&tenant=default`
     )
     const panel = page.getByRole('tabpanel', { name: /Action notifications/ })
     const history = panel.getByTestId('notification-history')
@@ -82,22 +82,22 @@ test('rack actions reuse dismiss and reopen without touching the Domain', async 
         const selector = page.getByRole('combobox', {
             name: 'ScreenTest results view',
         })
-        await selector.selectOption('touchless-spec-testing')
+        await selector.selectOption('e2e_touchless_spec_pipeline')
         await notificationsTab.click()
         await expect(
             openNotifications.getByTestId('open-notification')
         ).toHaveCount(1)
         await expect(openNotifications).toContainText(
-            'Touchless spec (testing): Rack'
+            'e2e_touchless_spec_pipeline: Rack'
         )
         await expect(cleared).toHaveCount(1)
         await expect(cleared).toContainText(
-            'Touchless spec (testing): MRST passed'
+            'e2e_touchless_spec_pipeline: MRST passed'
         )
         await page.reload()
         await notificationsTab.click()
         await expect(openNotifications).toContainText(
-            'Touchless spec (testing): Rack'
+            'e2e_touchless_spec_pipeline: Rack'
         )
 
         await page.goto(DOMAINS_SUMMARY_URL)
@@ -110,7 +110,7 @@ test('rack actions reuse dismiss and reopen without touching the Domain', async 
         await expect(refreshedRow).toContainText('Domain actions: 1')
         await expect(refreshedRow).not.toContainText('Rack actions:')
 
-        await selector.selectOption('touchless-spec-testing')
+        await selector.selectOption('e2e_touchless_spec_pipeline')
         await expect(refreshedRow).toContainText('Domain actions: 1')
         await expect(refreshedRow).toContainText('Rack actions: 1')
 

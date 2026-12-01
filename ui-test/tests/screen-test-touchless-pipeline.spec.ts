@@ -147,7 +147,7 @@ const mockOverviewStats = {
 }
 
 const mockTopology = {
-    pipeline: 'touchless',
+    pipeline: 'e2e_touchless_pipeline',
     phases: [
         {
             id: 'SNST',

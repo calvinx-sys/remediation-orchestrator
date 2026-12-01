@@ -22,7 +22,7 @@ test('Domain Summary indicators preserve notification and override navigation co
     const domain = testData['DOMAIN']
     expect(domain, 'DOMAIN must be seeded').toBeTruthy()
     await page.goto(
-        `${DOMAINS_SUMMARY_URL}?tenant=default&pipeline=touchless&show_pre_reset_runs=true`
+        `${DOMAINS_SUMMARY_URL}?tenant=default&pipeline=e2e_touchless_pipeline&show_pre_reset_runs=true`
     )
     const table = await expectTable(page, { tableSelector: TABLE_SELECTOR })
     const row = table.locator('nve-grid-row').filter({ hasText: domain })
@@ -55,7 +55,7 @@ test('Domain Summary indicators preserve notification and override navigation co
     })
     await page
         .getByRole('combobox', { name: 'ScreenTest results view' })
-        .selectOption('touchless-spec-testing')
+        .selectOption('e2e_touchless_spec_pipeline')
     await expect(
         indicators.getByRole('button', {
             name: 'Domain actions: 1',
@@ -63,20 +63,23 @@ test('Domain Summary indicators preserve notification and override navigation co
         })
     ).toHaveAttribute(
         'data-topology-indicator-url',
-        /pipeline=touchless-spec-testing&/
+        /pipeline=e2e_touchless_spec_pipeline&/
     )
     await indicators
         .getByRole('button', { name: 'Domain actions: 1', exact: true })
         .click()
-    await expect(page).toHaveURL(/pipeline=touchless-spec-testing/)
+    await expect(page).toHaveURL(/pipeline=e2e_touchless_spec_pipeline/)
     await expect(page).toHaveURL(/tab=action-notifications/)
     await page.goBack()
     await page
         .getByRole('combobox', { name: 'ScreenTest results view' })
-        .selectOption('touchless')
+        .selectOption('e2e_touchless_pipeline')
     await expect(
         indicators.getByRole('button', { name: 'Rack actions: 1', exact: true })
-    ).toHaveAttribute('data-topology-indicator-url', /pipeline=touchless&/)
+    ).toHaveAttribute(
+        'data-topology-indicator-url',
+        /pipeline=e2e_touchless_pipeline&/
+    )
     await page.getByRole('checkbox', { name: 'Show pre-reset runs' }).check()
     await expect(
         indicators.getByRole('button', { name: 'Rack actions: 1', exact: true })
@@ -103,7 +106,7 @@ test('Domain Summary indicators preserve notification and override navigation co
         .press('Enter')
     await expect(page).toHaveURL(/tab=action-notifications/)
     await expect(page).toHaveURL(/tenant=default/)
-    await expect(page).toHaveURL(/pipeline=touchless\b/)
+    await expect(page).toHaveURL(/pipeline=e2e_touchless_pipeline\b/)
     await expect(page).toHaveURL(/show_pre_reset_runs=true/)
     const notificationsPanel = page.getByRole('tabpanel', {
         name: /Action notifications/,
@@ -120,7 +123,7 @@ test('Domain and Rack detail pages keep notification scopes separate', async ({
     const domain = testData['DOMAIN']
     expect(domain, 'DOMAIN must be seeded').toBeTruthy()
     await page.goto(
-        `/screen-test/domain/${domain}?tenant=default&pipeline=touchless&show_pre_reset_runs=true&tab=action-notifications`
+        `/screen-test/domain/${domain}?tenant=default&pipeline=e2e_touchless_pipeline&show_pre_reset_runs=true&tab=action-notifications`
     )
     const detailTabs = page.getByLabel(/^(Domain|Rack) detail sections$/)
     const notificationsTab = detailTabs.getByText('Action notifications', {
@@ -167,7 +170,7 @@ test('Domain and Rack detail pages keep notification scopes separate', async ({
     await expect(notificationsPanel).not.toContainText('Needs action')
     await expect(notificationsPanel).not.toContainText('Domain actions:')
     await expect(
-        notificationsPanel.getByText('Touchless', { exact: true })
+        notificationsPanel.getByText('e2e_touchless_pipeline', { exact: true })
     ).toBeVisible()
     const historyAccordion = notificationsPanel.getByTestId(
         'notification-history'
@@ -195,7 +198,7 @@ test('Domain and Rack detail pages keep notification scopes separate', async ({
             name: 'ScreenTest results view',
         })
         for (const [value, label] of [
-            ['touchless-spec-testing', 'Touchless spec (testing)'],
+            ['e2e_touchless_spec_pipeline', 'e2e_touchless_spec_pipeline'],
         ]) {
             await selector.selectOption(value)
             await notificationsTab.click()
@@ -212,7 +215,7 @@ test('Domain and Rack detail pages keep notification scopes separate', async ({
                 page.locator('[data-open-notifications-count]')
             ).toHaveText('1 open')
         }
-        await selector.selectOption('none')
+        await selector.selectOption({ label: 'Manual / Other' })
         await notificationsTab.click()
         await expect(notificationsPanel).toContainText(
             'Notifications are only available for registered pipelines.'
@@ -225,9 +228,11 @@ test('Domain and Rack detail pages keep notification scopes separate', async ({
             page.locator('[data-open-notifications-count]')
         ).toHaveText('0 open')
 
-        await selector.selectOption('touchless')
+        await selector.selectOption('e2e_touchless_pipeline')
         await notificationsTab.click()
-        await expect(openNotifications).toContainText('Touchless: Domain')
+        await expect(openNotifications).toContainText(
+            'e2e_touchless_pipeline: Domain'
+        )
     })
     await test.step('rack notifications stay on the rack detail page', async () => {
         await detailTabs.getByText('Domain status', { exact: true }).click()
@@ -316,7 +321,7 @@ test('switches Domain Summary results between Touchless, Touchless spec, and Man
         const header = table.locator('nve-grid-header')
 
         await expect(resultsViewSelect.locator('option:checked')).toHaveText(
-            'Touchless'
+            'e2e_touchless_pipeline'
         )
         await expect(
             header.getByText('Pipeline Status', { exact: true })
@@ -333,9 +338,9 @@ test('switches Domain Summary results between Touchless, Touchless spec, and Man
 
     await test.step('Touchless spec changes the phase set and drill-down context', async () => {
         await resultsViewSelect.selectOption({
-            label: 'Touchless spec (testing)',
+            label: 'e2e_touchless_spec_pipeline',
         })
-        await expect(page).toHaveURL(/\bpipeline=touchless-spec-testing\b/)
+        await expect(page).toHaveURL(/\bpipeline=e2e_touchless_spec_pipeline\b/)
 
         const table = await expectTable(page, { tableSelector: TABLE_SELECTOR })
         const header = table.locator('nve-grid-header')
@@ -353,15 +358,20 @@ test('switches Domain Summary results between Touchless, Touchless spec, and Man
         const domainLink = row.getByRole('link', { name: domain })
         await expect(domainLink).toHaveAttribute(
             'href',
-            /pipeline=touchless-spec-testing/
+            /pipeline=e2e_touchless_spec_pipeline/
         )
         await expect(domainLink).toHaveAttribute('href', /tenant=default/)
     })
 
-    for (const selected of [{ id: 'touchless-spec-testing', phase: 'MNST' }]) {
+    for (const selected of [
+        { id: 'e2e_touchless_spec_pipeline', phase: 'MNST' },
+    ]) {
         await test.step(`${selected.id} preserves override and notification scope on table refresh`, async () => {
             // Reselecting the current view starts a redundant page swap that can overwrite the sort response.
-            if ((await resultsViewSelect.inputValue()) !== selected.id) {
+            const current = await resultsViewSelect
+                .locator('option:checked')
+                .textContent()
+            if (current?.trim() !== selected.id) {
                 await resultsViewSelect.selectOption(selected.id)
             }
             const table = await expectTable(page, {
@@ -437,7 +447,7 @@ test('switches Domain Summary results between Touchless, Touchless spec, and Man
 
     await test.step('Manual / Other excludes pipeline runs and has no reset control', async () => {
         await resultsViewSelect.selectOption({ label: 'Manual / Other' })
-        await expect(page).toHaveURL(/\bpipeline=none\b/)
+        await expect(page).toHaveURL(/\bview=others\b/)
         await expect(page).not.toHaveURL(/show_pre_reset_runs=true/)
         await expect(
             page.getByRole('checkbox', { name: 'Show pre-reset runs' })
@@ -466,14 +476,14 @@ test('switches Domain Summary results between Touchless, Touchless spec, and Man
             .click()
 
         await expect(page).toHaveURL(/filter_in_cluster=yes/)
-        await expect(page).toHaveURL(/\bpipeline=none\b/)
-        await expect(resultsViewSelect).toHaveValue('none')
+        await expect(page).toHaveURL(/\bview=others\b/)
+        await expect(resultsViewSelect).toHaveValue(/[?&]view=others\b/)
         const table = await expectTable(page, { tableSelector: TABLE_SELECTOR })
         const row = table.locator('nve-grid-row').filter({ hasText: domain })
         await expect(row.locator('[data-col-id="snst"]')).toContainText('cxl')
         await expect(row.getByRole('link', { name: domain })).toHaveAttribute(
             'href',
-            /pipeline=none/
+            /view=others/
         )
         await expect(
             table
@@ -533,7 +543,7 @@ test('history controls wait for table initialization on Summary, Domain, and Rac
             })
             try {
                 await page.goto(
-                    `${path}?pipeline=touchless&show_pre_reset_runs=true`,
+                    `${path}?pipeline=e2e_touchless_pipeline&show_pre_reset_runs=true`,
                     {
                         waitUntil: 'commit',
                     }
@@ -571,9 +581,9 @@ test('history controls wait for table initialization on Summary, Domain, and Rac
             const selector = page.getByRole('combobox', {
                 name: 'ScreenTest results view',
             })
-            await selector.selectOption('none')
+            await selector.selectOption({ label: 'Manual / Other' })
             await expect(toggle).toHaveCount(0)
-            await selector.selectOption('touchless')
+            await selector.selectOption('e2e_touchless_pipeline')
             await toggle.check()
             await expect(phaseResult).toBeVisible()
         })
@@ -630,7 +640,7 @@ test('pre-reset runs are hidden by default and can be shown', async ({
 
     await test.step('the history view is inherited by the Domain and Rack pages', async () => {
         await row.getByRole('link', { name: domain, exact: true }).click()
-        await expect(page).toHaveURL(/\bpipeline=touchless\b/)
+        await expect(page).toHaveURL(/\bpipeline=e2e_touchless_pipeline\b/)
         await expect(page).toHaveURL(
             new RegExp(
                 `/screen-test/domain/${domain}\\?.*show_pre_reset_runs=true`
@@ -666,7 +676,7 @@ test('pre-reset runs are hidden by default and can be shown', async ({
         ).toBeVisible()
 
         await rackRow.getByRole('link', { name: domain, exact: true }).click()
-        await expect(page).toHaveURL(/\bpipeline=touchless\b/)
+        await expect(page).toHaveURL(/\bpipeline=e2e_touchless_pipeline\b/)
         await expect(page).toHaveURL(
             new RegExp(
                 `/screen-test/domain/${domain}/rack/${domain}\\?.*show_pre_reset_runs=true`

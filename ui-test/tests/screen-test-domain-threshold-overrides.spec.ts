@@ -61,7 +61,7 @@ async function addThresholdOverride(
         .getByText('Add override', { exact: true })
         .click()
     const dialog = await expectDialog(page, {
-        header: `Add threshold override: ${options.expectedDomain} (${options.pipelineLabel ?? 'Touchless'})`,
+        header: `Add threshold override: ${options.expectedDomain} (${options.pipelineLabel ?? 'e2e_touchless_pipeline'})`,
         ignoreStep: true,
     })
     if (options.expectReplacementWarning) {
@@ -194,8 +194,8 @@ test('domain threshold override create and revoke stay in the selected tenant an
 
     for (const selected of [
         {
-            id: 'touchless-spec-testing',
-            label: 'Touchless spec (testing)',
+            id: 'e2e_touchless_spec_pipeline',
+            label: 'e2e_touchless_spec_pipeline',
             phase: 'MRST',
         },
     ]) {
@@ -280,7 +280,7 @@ test('domain threshold override create and revoke stay in the selected tenant an
                     includeHidden: true,
                 })
             ).toHaveCount(0)
-            await selector.selectOption({ label: 'Touchless' })
+            await selector.selectOption({ label: 'e2e_touchless_pipeline' })
             await openThresholdOverridesTab(page)
             await expect(thresholdCount).toHaveText('1 active')
             await expect(
@@ -313,7 +313,7 @@ test('domain threshold override create and revoke stay in the selected tenant an
     await revokeAction.click()
 
     const dialog = await expectDialog(page, {
-        header: 'Revoke MRST threshold override (Touchless)?',
+        header: 'Revoke MRST threshold override (e2e_touchless_pipeline)?',
         ignoreStep: true,
     })
     const responsePromise = page.waitForResponse(function isRevoke(response) {
@@ -419,7 +419,7 @@ test('revoke reports when the pipeline consumed the override first', async ({
     await revokeAction.click()
 
     const dialog = await expectDialog(page, {
-        header: 'Revoke MNST threshold override (Touchless)?',
+        header: 'Revoke MNST threshold override (e2e_touchless_pipeline)?',
         ignoreStep: true,
     })
     const consumeResponse = await page.request.post(

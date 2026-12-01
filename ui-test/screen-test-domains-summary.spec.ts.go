@@ -238,10 +238,10 @@ nodes_per_rack = 1
 			run := env.RunWorkflow("domain-summary-notifications.star", "seed_notifications", map[string]any{
 				"domain": domainsSummaryDomain, "hostname": domainsSummaryHostname,
 				"script_name": registered.Scope.ScriptName, "entrypoint_name": registered.Scope.EntrypointName,
-				"label": registered.Label,
+				"label": registered.RunSelectionTags[0],
 			})
 			if err := run.Get(ctx, nil); err != nil {
-				env.T.Fatalf("failed to seed %s notifications: %v", registered.Label, err)
+				env.T.Fatalf("failed to seed %s notifications: %v", registered.ID, err)
 			}
 		}
 
