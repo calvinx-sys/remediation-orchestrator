@@ -34,18 +34,18 @@ type domainSummaryPhaseColumn struct {
 	Phase pipeline.PhaseType
 }
 
-// specPhaseColumn keeps the lowercased spec phase as the column ID, so a
-// pipeline view's sort links and saved column choices stay as they were
-func specPhaseColumn(phase pipeline.PhaseType) domainSummaryPhaseColumn {
-	return domainSummaryPhaseColumn{ID: strings.ToLower(string(phase)), Phase: phase}
+// newPhaseColumn is the column for phase in either view. The ID is prefixed
+// so a phase name can never collide with a fixed column such as domain or
+// node, and keeps the name's case so two recorded names differing only in
+// case stay two columns
+func newPhaseColumn(phase pipeline.PhaseType) domainSummaryPhaseColumn {
+	return domainSummaryPhaseColumn{ID: "phase:" + string(phase), Phase: phase}
 }
 
 // manualPhaseColumns returns the manual view's phase columns: every phase_name
 // its runs record, exactly as recorded, since without a spec nothing says two
 // names are one phase. They are ordered by when each name was first recorded,
-// which a page's sort and pagination cannot reorder. The ID is prefixed so a
-// recorded name can neither collide with a fixed column nor with another name
-// differing only in case
+// which a page's sort and pagination cannot reorder
 func (m *Module) manualPhaseColumns(ctx context.Context, view screenTestResultsView) ([]domainSummaryPhaseColumn, error) {
 	names, err := history.GetPhaseNamesByFirstSeen(ctx, m.pool, topologyHistoryOptions(view, false))
 	if err != nil {
@@ -53,7 +53,7 @@ func (m *Module) manualPhaseColumns(ctx context.Context, view screenTestResultsV
 	}
 	columns := make([]domainSummaryPhaseColumn, len(names))
 	for i, name := range names {
-		columns[i] = domainSummaryPhaseColumn{ID: "phase:" + name, Phase: pipeline.PhaseType(name)}
+		columns[i] = newPhaseColumn(pipeline.PhaseType(name))
 	}
 	return columns, nil
 }

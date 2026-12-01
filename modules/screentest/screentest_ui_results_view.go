@@ -140,7 +140,7 @@ func specViewPhases(phases []pipeline.SpecPhase) ([]domainSummaryPhaseColumn, ma
 	columns := make([]domainSummaryPhaseColumn, len(phases))
 	runPhases := make(map[pipeline.SpecRun]pipeline.PhaseType)
 	for i, phase := range phases {
-		columns[i] = specPhaseColumn(phase.Name)
+		columns[i] = newPhaseColumn(phase.Name)
 		for _, run := range phase.Runs {
 			runPhases[run] = phase.Name
 		}

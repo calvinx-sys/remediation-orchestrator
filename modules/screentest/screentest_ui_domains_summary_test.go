@@ -149,7 +149,7 @@ func TestResolveScreenTestResultsViewWithoutPipelines(t *testing.T) {
 }
 
 func TestScreenTestResultsViewSelector(t *testing.T) {
-	req := httptest.NewRequest("GET", "/screen-test/domain/domain-a?tenant=default&pipeline="+specResultsView+"&show_pre_reset_runs=true&page=2&sort=snst&dir=desc&filter_node=node-a", nil)
+	req := httptest.NewRequest("GET", "/screen-test/domain/domain-a?tenant=default&pipeline="+specResultsView+"&show_pre_reset_runs=true&page=2&sort=phase:SNST&dir=desc&filter_node=node-a", nil)
 	selector := newScreenTestResultsViewSelector(req, testResultsView(specResultsView))
 	if want := "/screen-test/domain/domain-a?filter_node=node-a&tenant=default"; selector.URL != want {
 		t.Errorf("selector URL = %q, want %q", selector.URL, want)
@@ -711,12 +711,12 @@ func TestGetDomainsSummaryData(t *testing.T) {
 		t.Fatalf("getDomainsSummaryData failed: %v", err)
 	}
 	wantRows := []map[string]any{
-		{"domain": "dom1", "in_cluster": "yes", "healthy": "-", "snst": "pass", "mnst": "-", "mrst": "fail 1", "wlst": "-", "last_activity": now.Add(-2 * time.Hour), "notifications": "Domain actions: 1; Rack actions: 1; MNST override (min 1); MRST override (min 1)"},
-		{"domain": "dom2", "in_cluster": "yes", "healthy": "-", "snst": "pass", "mnst": "part 1/2", "mrst": "-", "wlst": "part 1/2", "last_activity": now.Add(-30 * time.Minute), "notifications": "-"},
+		{"domain": "dom1", "in_cluster": "yes", "healthy": "-", "phase:SNST": "pass", "phase:MNST": "-", "phase:MRST": "fail 1", "phase:WLST": "-", "last_activity": now.Add(-2 * time.Hour), "notifications": "Domain actions: 1; Rack actions: 1; MNST override (min 1); MRST override (min 1)"},
+		{"domain": "dom2", "in_cluster": "yes", "healthy": "-", "phase:SNST": "pass", "phase:MNST": "part 1/2", "phase:MRST": "-", "phase:WLST": "part 1/2", "last_activity": now.Add(-30 * time.Minute), "notifications": "-"},
 		// dom3 and dom4 have no topology block; dom4's history is months old
 		// and it still gets a row.
-		{"domain": "dom3", "in_cluster": "no", "healthy": "-", "snst": "-", "mnst": "-", "mrst": "-", "wlst": "fail 1", "last_activity": now.Add(-24 * time.Hour), "notifications": "-"},
-		{"domain": "dom4", "in_cluster": "no", "healthy": "-", "snst": "-", "mnst": "-", "mrst": "-", "wlst": "pass", "last_activity": now.Add(-oldDepartedHistoryAge), "notifications": "-"},
+		{"domain": "dom3", "in_cluster": "no", "healthy": "-", "phase:SNST": "-", "phase:MNST": "-", "phase:MRST": "-", "phase:WLST": "fail 1", "last_activity": now.Add(-24 * time.Hour), "notifications": "-"},
+		{"domain": "dom4", "in_cluster": "no", "healthy": "-", "phase:SNST": "-", "phase:MNST": "-", "phase:MRST": "-", "phase:WLST": "pass", "last_activity": now.Add(-oldDepartedHistoryAge), "notifications": "-"},
 	}
 	if data.TotalItems != len(wantRows) || len(data.Rows) != len(wantRows) {
 		t.Fatalf("got total %d and %d rows, want %d", data.TotalItems, len(data.Rows), len(wantRows))
@@ -755,9 +755,9 @@ func TestGetDomainsSummaryData(t *testing.T) {
 		}{
 			// dom3 failed WLST, dom2 is partway through it, dom1 never ran it,
 			// dom4 passed it.
-			{"wlst", []string{"dom3", "dom2", "dom1", "dom4"}},
+			{"phase:WLST", []string{"dom3", "dom2", "dom1", "dom4"}},
 			// Only dom1 has an MRST result; the other three tie and fall back to name.
-			{"mrst", []string{"dom1", "dom2", "dom3", "dom4"}},
+			{"phase:MRST", []string{"dom1", "dom2", "dom3", "dom4"}},
 		}
 		for _, tt := range tests {
 			t.Run(tt.column, func(t *testing.T) {
@@ -924,7 +924,7 @@ func TestGetDomainsSummaryData(t *testing.T) {
 			t.Fatalf("got %d rows after reset, want dom1", len(resetData.Rows))
 		}
 		row := resetData.Rows[0].(map[string]any)
-		for phase, want := range map[string]string{"snst": "-", "mrst": "-"} {
+		for phase, want := range map[string]string{"phase:SNST": "-", "phase:MRST": "-"} {
 			cell, ok := row[phase].(fmt.Stringer)
 			if !ok || cell.String() != want {
 				t.Errorf("%s after reset = %v, want %s", phase, row[phase], want)
@@ -942,7 +942,7 @@ func TestGetDomainsSummaryData(t *testing.T) {
 			t.Fatalf("getDomainsSummaryData with pre-reset runs failed: %v", err)
 		}
 		preResetRow := preResetData.Rows[0].(map[string]any)
-		for phase, want := range map[string]string{"snst": "pass", "mrst": "fail 1"} {
+		for phase, want := range map[string]string{"phase:SNST": "pass", "phase:MRST": "fail 1"} {
 			cell, ok := preResetRow[phase].(fmt.Stringer)
 			if !ok || cell.String() != want {
 				t.Errorf("%s with pre-reset runs = %v, want %s", phase, preResetRow[phase], want)
@@ -1071,7 +1071,7 @@ func TestDomainsSummaryShowsRegisteredPipeline(t *testing.T) {
 	if view.Name != name {
 		t.Fatalf("default view = %q, want the only registered pipeline %q", view.Name, name)
 	}
-	wantColumns := []domainSummaryPhaseColumn{specPhaseColumn(pipeline.PhaseFastInRack), specPhaseColumn(pipeline.PhaseWLST)}
+	wantColumns := []domainSummaryPhaseColumn{newPhaseColumn(pipeline.PhaseFastInRack), newPhaseColumn(pipeline.PhaseWLST)}
 	columns, err := module.phaseColumns(ctx, view)
 	if err != nil {
 		t.Fatal(err)
@@ -1094,16 +1094,79 @@ func TestDomainsSummaryShowsRegisteredPipeline(t *testing.T) {
 		t.Fatalf("rows = %d, want 1", len(data.Rows))
 	}
 	row := data.Rows[0].(map[string]any)
-	for _, column := range []string{"fast_in_rack", "wlst", "prod_ready"} {
+	for _, column := range []string{"phase:FAST_IN_RACK", "phase:WLST", "prod_ready"} {
 		if _, ok := row[column]; !ok {
 			t.Errorf("row has no %s column: %v", column, row)
 		}
 	}
-	if _, ok := row["snst"]; ok {
+	if _, ok := row["phase:SNST"]; ok {
 		t.Errorf("row shows a phase the spec does not run: %v", row)
 	}
 	if row[screenTestPipelineQueryParam] != name {
 		t.Errorf("row links view %v, want %q", row[screenTestPipelineQueryParam], name)
+	}
+}
+
+// a spec phase named like a fixed column gets its own column: its cells
+// must not overwrite the domain or node a row is about
+func TestSpecPhaseNamedLikeFixedColumnKeepsFixedColumn(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.NewMaestroTestDB(t)
+	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
+	const name = "colliding_phases"
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.PipelineScope{ScriptName: "colliding.star", EntrypointName: "main"}, name, []pipeline.SpecPhase{
+		{Name: "DOMAIN", ScopeLevel: pipeline.ScopeLevelDomain},
+		{Name: "NODE", ScopeLevel: pipeline.ScopeLevelDomain},
+	})
+	block := topology.NewBlock(0, "dom1", "", []string{"n1"})
+	block.DomainName = "dom1"
+	registry := newMockNodeRegistryProvider()
+	registry.AddNode("", "n1", "dcn-n1")
+	module := &Module{
+		logger:               slogt.New(t),
+		pool:                 pool,
+		topologyProvider:     &mockTopologyProvider{topology: &topology.Topology{Blocks: []*topology.Block{block}}},
+		nodeRegistryProvider: registry,
+	}
+
+	summary, err := module.getDomainsSummaryData(ctx, htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{screenTestPipelineQueryParam: name}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(summary.Rows) != 1 {
+		t.Fatalf("summary rows = %d, want 1", len(summary.Rows))
+	}
+	summaryRow := summary.Rows[0].(map[string]any)
+	if summaryRow["domain"] != "dom1" {
+		t.Errorf("domain column = %v, want dom1", summaryRow["domain"])
+	}
+	for _, column := range []string{"phase:DOMAIN", "phase:NODE"} {
+		if _, ok := summaryRow[column].(domainPhaseCell); !ok {
+			t.Errorf("summary row has no phase cell %s: %v", column, summaryRow)
+		}
+	}
+
+	view, err := module.resolveScreenTestResultsView(ctx, name, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns, err := module.phaseColumns(ctx, view)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nodes, err := module.getTopologyNodeDetailData(ctx, "domain", "dom1", []string{"n1"}, view, columns, htmlutil.TableRequest{Page: 1, PageSize: 50, Filters: map[string]string{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes.Rows) != 1 {
+		t.Fatalf("node rows = %d, want 1", len(nodes.Rows))
+	}
+	nodeRow := nodes.Rows[0].(map[string]any)
+	if nodeRow["node"] != "n1" {
+		t.Errorf("node column = %v, want n1", nodeRow["node"])
+	}
+	if _, ok := nodeRow["phase:NODE"].(domainDetailPhaseCell); !ok {
+		t.Errorf("node row has no phase cell phase:NODE: %v", nodeRow)
 	}
 }
 
@@ -1134,7 +1197,7 @@ func TestDomainsSummaryWithoutRegisteredPipelines(t *testing.T) {
 	if row[screenTestPipelineQueryParam] != "" {
 		t.Errorf("row view = %v, want the manual view", row[screenTestPipelineQueryParam])
 	}
-	for _, column := range []string{"snst", "wlst", "prod_ready", "healthy"} {
+	for _, column := range []string{"phase:SNST", "phase:WLST", "prod_ready", "healthy"} {
 		if _, ok := row[column]; ok {
 			t.Errorf("row has a pipeline column %s: %v", column, row)
 		}
@@ -1201,10 +1264,10 @@ func TestGetDomainsSummaryDataSpecViewFilesRunsBySpecSuite(t *testing.T) {
 	if !ok {
 		t.Fatalf("row is not a map: %T", data.Rows[0])
 	}
-	if got := row["snst"].(fmt.Stringer).String(); got != "-" {
+	if got := row["phase:SNST"].(fmt.Stringer).String(); got != "-" {
 		t.Errorf("SNST = %q, want -", got)
 	}
-	if got := row["fast_cross_domain"].(fmt.Stringer).String(); got != "pass" {
+	if got := row["phase:FAST_CROSS_DOMAIN"].(fmt.Stringer).String(); got != "pass" {
 		t.Errorf("FAST_CROSS_DOMAIN = %q, want pass", got)
 	}
 }

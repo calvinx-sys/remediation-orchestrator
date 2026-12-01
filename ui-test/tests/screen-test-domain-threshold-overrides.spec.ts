@@ -361,13 +361,13 @@ test('domain threshold override create and revoke stay in the selected tenant an
             const url = new URL(response.url())
             return (
                 url.pathname === `/screen-test/domain/${domain}` &&
-                url.searchParams.get('sort') === 'snst'
+                url.searchParams.get('sort') === 'phase:SNST'
             )
         }
     )
     await page
         .getByTestId('topology-status-tab-panel')
-        .locator('nve-grid-column[data-col-id="snst"] nve-sort-button')
+        .locator('nve-grid-column[data-col-id="phase:SNST"] nve-sort-button')
         .click()
     await sortResponsePromise
     await expect(page).toHaveURL(/[?&]tab=topology-status(?:&|$)/)
@@ -381,7 +381,7 @@ test('domain threshold override create and revoke stay in the selected tenant an
 
     await selectDomainDetailTab(page, 'Domain status')
     const restoredDomainURL = new URL(page.url())
-    expect.soft(restoredDomainURL.searchParams.get('sort')).toBe('snst')
+    expect.soft(restoredDomainURL.searchParams.get('sort')).toBe('phase:SNST')
     expect.soft(restoredDomainURL.searchParams.get('dir')).toBe('asc')
     expect.soft(restoredDomainURL.searchParams.get('page')).toBe('1')
     expect.soft(restoredDomainURL.searchParams.get('page_size')).toBe('25')
