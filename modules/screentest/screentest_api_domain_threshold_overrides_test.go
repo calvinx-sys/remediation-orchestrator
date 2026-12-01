@@ -226,6 +226,8 @@ func TestDomainThresholdOverrideRequiresRegisteredPipeline(t *testing.T) {
 		{name: "missing pipeline", seed: true, query: ""},
 		{name: "unknown pipeline", seed: true, query: "?pipeline=unknown"},
 		{name: "manual view", seed: true, query: "?view=others"},
+		{name: "pipeline with manual view", seed: true, query: "?pipeline=" + liveResultsView + "&view=others"},
+		{name: "pipeline with unknown view", seed: true, query: "?pipeline=" + liveResultsView + "&view=bogus"},
 		{name: "none registered", query: ""},
 		{name: "none registered naming one", query: "?pipeline=" + liveResultsView},
 	}
