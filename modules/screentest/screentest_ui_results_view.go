@@ -92,7 +92,7 @@ func (m *Module) resolveScreenTestResultsView(ctx context.Context, pipelineName,
 	case pipelineName != "" && viewValue != "":
 		return screenTestResultsView{}, fmt.Errorf("%w: choose a pipeline or view=%s, not both", errUnknownResultsView, screenTestResultsViewOthers)
 	case viewValue != "" && viewValue != screenTestResultsViewOthers:
-		return screenTestResultsView{}, fmt.Errorf("%w %q", errUnknownResultsView, viewValue)
+		return screenTestResultsView{}, fmt.Errorf("%w %q: use view=%s for runs outside any pipeline, or pipeline=<registered name> without view", errUnknownResultsView, viewValue, screenTestResultsViewOthers)
 	}
 	registered, err := pipeline.ListPipelineRegistrations(ctx, m.pool)
 	if err != nil {
