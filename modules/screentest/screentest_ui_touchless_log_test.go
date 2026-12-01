@@ -362,3 +362,47 @@ func TestTouchlessLogPageOffersRegisteredPipelines(t *testing.T) {
 		}
 	}
 }
+
+func TestTouchlessLogPhaseFilterOffersSelectedSpecPhases(t *testing.T) {
+	t.Parallel()
+	pool := dbtest.NewMaestroTestDB(t)
+	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), uuid.New().String())
+	domain := func(name pipeline.PhaseType) pipeline.SpecPhase {
+		return pipeline.SpecPhase{Name: name, ScopeLevel: pipeline.ScopeLevelDomain}
+	}
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, []pipeline.SpecPhase{
+		domain(pipeline.PhaseSNST), domain(pipeline.PhaseMNST),
+	})
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineSpecScope(), pipeline.E2ETouchlessSpecPipelineTag, []pipeline.SpecPhase{
+		domain(pipeline.PhaseSNST),
+		{Name: pipeline.PhaseFastInRack, ScopeLevel: pipeline.ScopeLevelRack},
+	})
+	module := &Module{logger: slogt.New(t), pool: pool}
+
+	for _, tt := range []struct {
+		pipeline string
+		want     []string
+		unwanted []string
+	}{
+		// a phase outside the template is offered by its name
+		{pipeline: pipeline.E2ETouchlessSpecPipelineTag, want: []string{"SNST", "FAST_IN_RACK", "NONE"}, unwanted: []string{"MNST"}},
+		{pipeline: pipeline.E2ETouchlessPipelineTag, want: []string{"SNST", "MNST", "NONE"}, unwanted: []string{"FAST_IN_RACK"}},
+	} {
+		rec := httptest.NewRecorder()
+		module.handleTouchlessPipelineLog(rec, httptest.NewRequest(http.MethodGet, touchlessLogBasePath+"?pipeline="+tt.pipeline, nil).WithContext(ctx))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200: %s", tt.pipeline, rec.Code, rec.Body.String())
+		}
+		body := strings.Join(strings.Fields(rec.Body.String()), " ")
+		for _, phase := range tt.want {
+			if !strings.Contains(body, `<option value="`+phase+`"`) {
+				t.Errorf("%s: phase filter does not offer %s", tt.pipeline, phase)
+			}
+		}
+		for _, phase := range tt.unwanted {
+			if strings.Contains(body, `<option value="`+phase+`"`) {
+				t.Errorf("%s: phase filter offers %s, which its spec does not run", tt.pipeline, phase)
+			}
+		}
+	}
+}

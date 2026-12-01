@@ -151,7 +151,6 @@ var touchlessLogReasonCodeMetadata = map[string]touchlessLogEnumMetadata{
 }
 
 var (
-	touchlessLogPhaseOptions      = touchlessLogEnumOptions(touchlessLogPhaseMetadata)
 	touchlessLogTransitionOptions = touchlessLogEnumOptions(touchlessLogTransitionMetadata)
 	touchlessLogReasonCodeOptions = touchlessLogEnumOptions(touchlessLogReasonCodeMetadata)
 )
@@ -193,7 +192,7 @@ func (m *Module) handleTouchlessPipelineLog(w http.ResponseWriter, r *http.Reque
 	if !ok {
 		return
 	}
-	table, err := m.createTouchlessPipelineLogTable()
+	table, err := m.createTouchlessPipelineLogTable(touchlessLogPhaseOptions(resultsView))
 	if err != nil {
 		m.logger.Error("failed to create touchless log table", "error", err)
 		htmlutil.WriteInternalServerError(w, r, "failed to create touchless log table")
@@ -232,7 +231,24 @@ func newTouchlessLogViewSelector(r *http.Request, view screenTestResultsView) sc
 	return selector
 }
 
-func (m *Module) createTouchlessPipelineLogTable() (*htmlutil.Table, error) {
+// touchlessLogPhaseOptions offers the phases of the selected pipeline's
+// registered spec, which the view read when it resolved, and None, the phase a
+// reset records. A phase the metadata labels keeps that label; any other spec
+// phase is offered by its name
+func touchlessLogPhaseOptions(view screenTestResultsView) map[string]string {
+	none := string(pipeline.PhaseNone)
+	options := map[string]string{none: touchlessLogPhaseMetadata[none].optionLabel}
+	for _, column := range view.specColumns {
+		phase := string(column.Phase)
+		options[phase] = phase
+		if metadata, ok := touchlessLogPhaseMetadata[phase]; ok {
+			options[phase] = metadata.optionLabel
+		}
+	}
+	return options
+}
+
+func (m *Module) createTouchlessPipelineLogTable(phaseOptions map[string]string) (*htmlutil.Table, error) {
 	return htmlutil.NewTable(htmlutil.TableOptions{
 		ID:       "screentest-touchless-log-table",
 		BasePath: touchlessLogBasePath,
@@ -240,7 +256,7 @@ func (m *Module) createTouchlessPipelineLogTable() (*htmlutil.Table, error) {
 			{ID: "transition_at", Header: "Transition At", Field: "TransitionAt", Sortable: true, Width: htmlutil.TimestampColumnWidth, MinWidth: htmlutil.TimestampColumnWidth},
 			{ID: "hostname", Header: "Hostname", Field: "Hostname", Filterable: true, FilterType: "text", FilterDescription: "exact hostname, comma-separated for multiple", Groupable: true, Width: "140px", MinWidth: "140px", WrapContent: true, ShowInlineFilterButton: true},
 			{ID: "domain_name", Header: "Domain", Field: "DomainName", Filterable: true, FilterType: "text", FilterDescription: htmlutil.RegexFilterDescription, Groupable: true, Width: "120px", MinWidth: "120px", WrapContent: true, ShowInlineFilterButton: true},
-			{ID: "phase", Header: "Phase", Field: "Phase", Sortable: true, Filterable: true, FilterType: "select", EnumOptions: touchlessLogPhaseOptions, Groupable: true, Width: "165px", MinWidth: "165px", WrapContent: true},
+			{ID: "phase", Header: "Phase", Field: "Phase", Sortable: true, Filterable: true, FilterType: "select", EnumOptions: phaseOptions, Groupable: true, Width: "165px", MinWidth: "165px", WrapContent: true},
 			{ID: "transition_type", Header: "Type", Field: "TransitionType", Sortable: true, Filterable: true, FilterType: "select", EnumOptions: touchlessLogTransitionOptions, Groupable: true, GroupByLabel: "Type", Width: "240px", MinWidth: "240px", WrapContent: true},
 			{ID: "reason_code", Header: "Reason Code", Field: "ReasonCode", Filterable: true, FilterType: "select", EnumOptions: touchlessLogReasonCodeOptions, Groupable: true, Width: "240px", MinWidth: "240px", WrapContent: true},
 			{ID: "reason", Header: "Reason", Field: "Reason", Sortable: true, Filterable: true, FilterType: "text", FilterDescription: htmlutil.RegexFilterDescription, MinWidth: "240px", WrapContent: true},
