@@ -6,8 +6,12 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/testnames"
 )
@@ -57,6 +61,33 @@ func ResetDomainFromPhase(ctx context.Context, db txBeginner, args ResetDomainFr
 	if _, err = getNodeStatesForUpdate(ctx, tx, args.DatacenterNodeIDs, resetTargets.Scope); err != nil {
 		return err
 	}
+	handoffs, err := GetNodeLastTransitions(ctx, tx, LatestHandoffArgs(resetTargets.Scope, args.DatacenterNodeIDs))
+	if err != nil {
+		return err
+	}
+	var away []string
+	for _, handoff := range handoffs {
+		if handoff.TransitionType == NodeTransitionRoutedToBreakfix {
+			host := args.DatacenterNodeHostnames[handoff.DatacenterNodeID]
+			if host == "" {
+				host = handoff.DatacenterNodeID
+			}
+			away = append(away, host)
+		}
+	}
+	if len(away) != 0 {
+		// A committed reset may be retried after a new handoff. Its pinned
+		// markers and cutoffs were written atomically for the entire selection.
+		committed, lookupErr := phaseResetCommitted(ctx, tx, tenant, args)
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if committed {
+			return nil
+		}
+		slices.Sort(away)
+		return fmt.Errorf("%w: outstanding breakfix handoff for %s; retry after the pipeline records the return", ErrResetValidation, strings.Join(away, ", "))
+	}
 	phases := make([]string, 0, len(resetTargets.Phases))
 	for _, part := range resetTargets.Phases {
 		if !part.Phase.Valid() || part.Phase == PhaseNone || len(part.Validators) == 0 {
@@ -85,4 +116,24 @@ func ResetDomainFromPhase(ctx context.Context, db txBeginner, args ResetDomainFr
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func phaseResetCommitted(ctx context.Context, tx pgx.Tx, tenant uuid.UUID, args ResetDomainFromPhaseArgs) (bool, error) {
+	resetTargets := args.ResetTargets
+	var committed bool
+	err := tx.QueryRow(ctx, `
+		SELECT count(DISTINCT t.datacenter_node_id) = cardinality(@nodes::text[])
+		FROM screentest_pipeline_node_transitions t
+		JOIN screentest_pipeline_resets r USING (tenant_uuid, script_name, entrypoint_name, datacenter_node_id)
+		WHERE t.tenant_uuid = @tenant AND t.script_name = @script AND t.entrypoint_name = @entrypoint
+			AND t.datacenter_node_id = ANY(@nodes::text[]) AND t.transition_type = 'RESET'
+			AND t.created_at = @at AND t.phase = @target AND t.created_by = @actor
+			AND r.reset_at = t.created_at AND r.reset_phase = t.phase`, pgx.NamedArgs{
+		"tenant": tenant, "script": resetTargets.Scope.ScriptName, "entrypoint": resetTargets.Scope.EntrypointName,
+		"nodes": args.DatacenterNodeIDs, "at": args.ResetAt, "target": resetTargets.Phases[0].Phase, "actor": args.CreatedBy,
+	}).Scan(&committed)
+	if err != nil {
+		return false, fmt.Errorf("check for previously committed phase reset: %w", err)
+	}
+	return committed, nil
 }

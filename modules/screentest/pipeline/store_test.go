@@ -5510,3 +5510,56 @@ func TestResetFromPhasePreservesEarlierPass(t *testing.T) {
 		t.Fatalf("manual phase reset counted as remediation retest: %+v: %v", marks, err)
 	}
 }
+
+func TestResetFromPhaseRejectsOutstandingBreakfixHandoff(t *testing.T) {
+	pool := dbtest.NewMaestroTestDB(t)
+	tenant := uuid.New()
+	ctx := ctxWithTenant(t, tenant)
+	run := createPipelineRun(t, ctx, pool, tenant, "breakfix-reset")
+	scope := testPipelineScope()
+	record := func(node string, transition NodeTransitionType, status PhaseStatusType) {
+		t.Helper()
+		applyTransitionForTest(t, ctx, pool, baseTransitionArgs(run.ID, node, transition, PhaseMNST), baseStateArgs(node, PhaseMNST, status, PhaseNone))
+	}
+	record("peer", NodeTransitionPhasePassed, PhaseStatusPassed)
+	record("away", NodeTransitionRoutedToBreakfix, PhaseStatusFailed)
+	// A newer status row must not hide the outstanding handoff.
+	record("away", NodeTransitionPhaseSkipped, PhaseStatusSkipped)
+	args := ResetDomainFromPhaseArgs{
+		ResetTargets: PipelinePhases{Scope: scope, Phases: []PhaseValidators{
+			{Phase: PhaseMNST, Validators: []Validator{{ScriptName: "test.star", WorkflowName: "mnst"}}},
+		}},
+		CreatedBy: "operator", DomainName: "domain-a", ResetAt: time.Now().UTC().Truncate(time.Microsecond),
+		DatacenterNodeIDs: []string{"peer", "away"}, DatacenterNodeHostnames: map[string]string{"peer": "peer-host", "away": "away-host"},
+	}
+	err := ResetDomainFromPhase(ctx, pool, args)
+	if !errors.Is(err, ErrResetValidation) || !strings.Contains(err.Error(), "away-host") {
+		t.Fatalf("outstanding handoff: got %v, want validation error naming away-host", err)
+	}
+	var cutoffs, markers int
+	err = pool.QueryRow(ctx, `SELECT (SELECT count(*) FROM screentest_pipeline_resets WHERE tenant_uuid=$1),
+		(SELECT count(*) FROM screentest_pipeline_node_transitions WHERE tenant_uuid=$1 AND transition_type='RESET')`, tenant).Scan(&cutoffs, &markers)
+	if err != nil || cutoffs != 0 || markers != 0 {
+		t.Fatalf("rejected reset wrote %d cutoffs and %d markers: %v", cutoffs, markers, err)
+	}
+	for id, want := range map[string]PhaseStatusType{"peer": PhaseStatusPassed, "away": PhaseStatusSkipped} {
+		state, err := GetNodeState(ctx, pool, id, scope)
+		if err != nil || state.CurrentPhaseStatus != want {
+			t.Fatalf("state of %s after refusal = %+v, %v", id, state, err)
+		}
+	}
+
+	record("away", NodeTransitionMovedToNextPhaseReservation, PhaseStatusInProgress)
+	args.ResetAt = time.Now().UTC().Truncate(time.Microsecond)
+	if err := ResetDomainFromPhase(ctx, pool, args); err != nil {
+		t.Fatalf("reset after recorded return: %v", err)
+	}
+	record("peer", NodeTransitionRoutedToBreakfix, PhaseStatusFailed)
+	if err := ResetDomainFromPhase(ctx, pool, args); err != nil {
+		t.Fatalf("retry of committed reset after a new handoff: %v", err)
+	}
+	args.ResetAt = time.Now().UTC().Truncate(time.Microsecond)
+	if err := ResetDomainFromPhase(ctx, pool, args); !errors.Is(err, ErrResetValidation) || !strings.Contains(err.Error(), "peer-host") {
+		t.Fatalf("new reset during second handoff: %v", err)
+	}
+}

@@ -2386,7 +2386,7 @@ func (m *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.StarDi
 			},
 		),
 		"pipeline_reset_from_phase": scriptrt.MakeStarFn(
-			"Resets progress for the selected hosts from the specified phase onward in one transaction. The selected phase and its successors require fresh evidence. Earlier phases retain their progress.",
+			"Resets progress for the selected hosts from the specified phase onward in one transaction. The selected phase and its successors require fresh evidence. Earlier phases retain their progress. An outstanding breakfix handoff on any selected host blocks the entire reset.",
 			[]scriptrt.Param{
 				{Name: "pipeline_name", Doc: "Name of the registered pipeline."},
 				{Name: "nodes", Doc: "Slurm hostlist selecting exact hosts in one topology domain."},

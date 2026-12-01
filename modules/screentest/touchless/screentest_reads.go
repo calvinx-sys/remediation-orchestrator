@@ -158,18 +158,7 @@ func (e *pipelineEvidence) RecordedStories(ctx workflow.Context, scope pipeline.
 func (e *pipelineEvidence) RoutedNodes(ctx workflow.Context, scope pipeline.ResolvedScope, datacenterNodeIDs []string) (map[string]bool, error) {
 	routed := map[string]bool{}
 	for chunk := range slices.Chunk(datacenterNodeIDs, readChunkSize) {
-		result, err := e.screentest.GetNodeLastTransitions(ctx, pipeline.GetNodeLastTransitionsArgs{
-			Scope:             scope.Scope(),
-			DatacenterNodeIDs: chunk,
-			// a routing a reset disowned must not nominate the node
-			ApplyResets: true,
-			// a hold or wait row written after the routing must not end the
-			// nomination; only a later handoff does
-			TransitionTypes: []pipeline.NodeTransitionType{
-				pipeline.NodeTransitionRoutedToBreakfix, pipeline.NodeTransitionRoutedToUnhealthy,
-				pipeline.NodeTransitionMovedToHealthy, pipeline.NodeTransitionMovedToNextPhaseReservation,
-			},
-		})
+		result, err := e.screentest.GetNodeLastTransitions(ctx, pipeline.LatestHandoffArgs(scope.Scope(), chunk))
 		if err != nil {
 			return nil, fmt.Errorf("read routed nodes among %d nodes: %w", len(chunk), err)
 		}

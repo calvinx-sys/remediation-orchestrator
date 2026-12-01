@@ -534,6 +534,8 @@ route) when they judge.
 
 `screentest.pipeline_reset_from_phase("my_pipeline", "node[01-04],node09", phase="MNST")`
 resets progress for those five hosts from MNST onward, including MNST itself and every successor
-in the active definition. All hosts must belong to one topology domain. A host
-still working on a prerequisite finishes it first. Test events timestamped at
+in the active definition. All hosts must belong to one topology domain. If any
+selected host has an outstanding breakfix handoff, the whole reset is rejected.
+Retry after the pipeline records the host's return. A host still working on a
+prerequisite finishes it first. Test events timestamped at
 or after the reset count, including completions of runs already in flight.

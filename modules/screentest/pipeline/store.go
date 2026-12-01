@@ -1842,6 +1842,18 @@ type GetNodeLastTransitionsArgs struct {
 	TransitionTypes []NodeTransitionType
 }
 
+// LatestHandoffArgs selects the routing record used to pick up a returning host.
+// A later hold or wait can update the projection while breakfix still owns it.
+func LatestHandoffArgs(scope PipelineScope, nodeIDs []string) GetNodeLastTransitionsArgs {
+	return GetNodeLastTransitionsArgs{
+		Scope: scope, DatacenterNodeIDs: nodeIDs, ApplyResets: true,
+		TransitionTypes: []NodeTransitionType{
+			NodeTransitionRoutedToBreakfix, NodeTransitionRoutedToUnhealthy,
+			NodeTransitionMovedToHealthy, NodeTransitionMovedToNextPhaseReservation,
+		},
+	}
+}
+
 // GetNodeLastTransitions returns, for each given datacenter node ID with a
 // state row in scope, that current state and the transition its projection
 // points at. Nodes without a state row (never seen by the pipeline, or reset)
