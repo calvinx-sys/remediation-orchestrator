@@ -169,7 +169,12 @@ export const TagsInput = ({
     filterOnly = false,
 }: TagsInputProps) => {
     const fetcherRef = useRef(fetcher)
-    fetcherRef.current = fetcher
+    useLayoutEffect(
+        function publishClient() {
+            fetcherRef.current = fetcher
+        },
+        [fetcher]
+    )
     const [newTag, setNewTag] = useState<string>('')
     const [addButtonHovered, setAddButtonHovered] = useState(false)
     const addButtonAnchorRef = useRef<HTMLSpanElement>(null)

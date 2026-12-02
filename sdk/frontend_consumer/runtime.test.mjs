@@ -18,6 +18,7 @@ import { setTimeout } from 'node:timers'
 const { window, document, HTMLInputElement, Event } = globalThis
 
 let mountFixture
+let mountSuspendedClientFixture
 let mountTagsFixture
 let root
 const cleanupListeners = []
@@ -39,6 +40,7 @@ beforeAll(async function loadBuiltConsumer() {
     )
     mountFixture = consumer.mountFixture
     mountTagsFixture = consumer.mountTagsFixture
+    mountSuspendedClientFixture = consumer.mountSuspendedClientFixture
 })
 beforeEach(function resetTheme() {
     document.cookie = 'nveTheme=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/'
@@ -147,4 +149,45 @@ test('JavaScript callers missing either suggestion prop never use a default clie
     } finally {
         globalThis.fetch = original
     }
+})
+
+test('discarded renders cannot publish a different suggestion client', async function committedClient() {
+    const committed = jest.fn(async function suggestions() {
+        return {
+            ok: true,
+            async json() {
+                return { tags: [] }
+            },
+        }
+    })
+    const discarded = jest.fn(async function suggestions() {
+        return {
+            ok: true,
+            async json() {
+                return { tags: [] }
+            },
+        }
+    })
+    const suspended = jest.fn()
+    const container = document.createElement('div')
+    document.body.append(container)
+    root = mountSuspendedClientFixture(
+        container,
+        committed,
+        discarded,
+        suspended
+    )
+    const input = document.querySelector('input')
+    Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value'
+    ).set.call(input, 'data')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await wait(30)
+    document.getElementById('speculate').click()
+    await wait(80)
+    expect(suspended).toHaveBeenCalled()
+    await wait(400)
+    expect(committed).toHaveBeenCalledTimes(1)
+    expect(discarded).not.toHaveBeenCalled()
 })

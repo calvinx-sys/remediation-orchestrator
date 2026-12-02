@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { useState } from 'react'
+import { Suspense, startTransition, use, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import {
@@ -140,4 +140,53 @@ export function mountTagsFixture(
             root.unmount()
         },
     }
+}
+
+export function mountSuspendedClientFixture(
+    container: HTMLElement,
+    committed: typeof fetch,
+    discarded: typeof fetch,
+    onSuspend: () => void
+) {
+    const tags: string[] = []
+    const pending = new Promise<never>(function pendingRender() {
+        // This render remains suspended until the fixture unmounts.
+    })
+    function Suspend(): never {
+        onSuspend()
+        return use(pending)
+    }
+    function Fixture() {
+        const [speculate, setSpeculate] = useState(false)
+        return (
+            <>
+                <button
+                    id="speculate"
+                    onClick={function speculateClient() {
+                        startTransition(function beginRender() {
+                            setSpeculate(true)
+                        })
+                    }}
+                >
+                    Speculate
+                </button>
+                <Suspense fallback={<span>Pending</span>}>
+                    <TagsInput
+                        tags={tags}
+                        setTags={function keepTags() {
+                            return undefined
+                        }}
+                        suggestionsEndpoint="/committed"
+                        fetcher={speculate ? discarded : committed}
+                    />
+                    {speculate ? <Suspend /> : null}
+                </Suspense>
+            </>
+        )
+    }
+    const root = createRoot(container)
+    flushSync(function mount() {
+        root.render(<Fixture />)
+    })
+    return root
 }
