@@ -153,9 +153,13 @@ imports do not perform runtime registration.
 `TagsInput` enables suggestions only when both `suggestionsEndpoint` and `fetcher`
 are supplied. TypeScript requires them as a pair; JavaScript callers missing
 either get no suggestion requests. Supply the application client with its
-authentication and tenant routing. `onDuplicateTag` is an optional notification
-callback. The main application's adapter retains its existing tenant-aware
-client, suggestions endpoint, and duplicate notifications.
+authentication and tenant routing. Client identity changes do not refresh
+suggestions; each request uses the latest committed client. When authentication
+or tenant context changes, remount the control (for example, with a React `key`)
+to clear its input and suggestions. `onDuplicateTag` is an optional notification
+callback; without it, duplicate input is cleared silently. The main application's
+adapter retains its existing tenant-aware client, suggestions endpoint, and
+duplicate notifications.
 
 `styles.css` includes the shared design-system styles and scans only component
 sources for Tailwind utilities. Add explicit Tailwind `@source` directives for

@@ -121,13 +121,16 @@ const tooltipPanelStyle: React.CSSProperties = {
     boxShadow: 'var(--nve-sys-shadow-popover, 0 4px 24px rgba(0, 0, 0, 0.12))',
 }
 
-// Suggestions always use the caller's client, including authentication and routing.
+/** Suggestions use the caller's authenticated, routed client. Changing the
+ * client's identity does not refresh suggestions. Remount the control when
+ * switching authentication or tenant context to reset suggestion state. */
 export type TagsSuggestionsProps =
     | { suggestionsEndpoint: string; fetcher: typeof fetch }
     | { suggestionsEndpoint?: undefined; fetcher?: undefined }
 
 // Tags Input Component - reusable across modules
 export type TagsInputProps = {
+    /** Called after clearing duplicate input; omitted callbacks leave duplicates silent. */
     onDuplicateTag?: () => void
     tags: string[]
     setTags: (tags: string[]) => void
