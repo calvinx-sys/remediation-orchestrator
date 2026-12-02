@@ -85,6 +85,15 @@ func (t *tickRun) runBatchActions(ctx workflow.Context, pacing *launchPacing) ([
 	if changeVersion(ctx, phaseWideRecordsChangeID) != workflow.DefaultVersion {
 		t.recordObservations(ctx, reports, errs, rest)
 	}
+	// after the observations, so a batch whose observation failed sends no launch
+	var launches []PlannedAction
+	var owners []int
+	// TODO: delete the serial launch path with this version gate once no
+	// history recorded before it is retained: the seam's LaunchScreenTest, the
+	// launcher's per-launch Launch and its callers in the action loop
+	if changeVersion(ctx, touchlessBatchLaunchChangeID) != workflow.DefaultVersion {
+		launches, owners = t.takeLaunches(reports, errs, rest)
+	}
 	for {
 		var movers []int
 		var requests []moveRequest
@@ -114,6 +123,12 @@ func (t *tickRun) runBatchActions(ctx workflow.Context, pacing *launchPacing) ([
 			moves = append(moves, move)
 			requests = append(requests, moveRequest{Hostnames: hostnamesOf(move.Nodes), ToRole: move.ToRole, Reason: move.Reason})
 		}
+		// round 1, after every batch's records and resets and before its first
+		// move: where each launch ran when launches ran one at a time
+		if len(launches) > 0 {
+			exec.launchAll(ctx, t.tick.scope, launches, owners, reports, errs, pacing.launched)
+			launches = nil
+		}
 		if len(movers) == 0 {
 			return reports, errs
 		}
@@ -130,6 +145,39 @@ func (t *tickRun) runBatchActions(ctx workflow.Context, pacing *launchPacing) ([
 			reports[i].Performed = append(reports[i].Performed, move)
 		}
 	}
+}
+
+// takeLaunches lifts every batch's launches out for the phase's one launch
+// call, answering which batch each belongs to. A batch that mixes launches
+// with other actions is refused whole, since sending its launches early would
+// run them out of the order they were planned in. Launches that disagree on
+// their stagger are refused too, because one call paces at one stagger
+func (t *tickRun) takeLaunches(reports []*runReport, errs []error, rest [][]PlannedAction) (launches []PlannedAction, owners []int) {
+	isLaunch := func(a PlannedAction) bool { return a.Kind == ActionLaunch }
+	for i := range rest {
+		if !slices.ContainsFunc(rest[i], isLaunch) {
+			continue
+		}
+		if slices.ContainsFunc(rest[i], func(a PlannedAction) bool { return !isLaunch(a) }) {
+			reports[i].Skipped = append(reports[i].Skipped, rest[i]...)
+			errs[i], rest[i] = fmt.Errorf("batch %s mixes launches with other actions; refusing a producer bug", t.batches[i].label), nil
+			continue
+		}
+		launches = append(launches, rest[i]...)
+		for range rest[i] {
+			owners = append(owners, i)
+		}
+		rest[i] = nil
+	}
+	if slices.ContainsFunc(launches, func(a PlannedAction) bool { return a.StaggerSeconds != launches[0].StaggerSeconds }) {
+		err := fmt.Errorf("phase %s launches carry differing staggers; refusing a producer bug", t.phase.Name)
+		for k, i := range owners {
+			reports[i].Skipped = append(reports[i].Skipped, launches[k])
+			errs[i] = err
+		}
+		return nil, nil
+	}
+	return launches, owners
 }
 
 // recordObservations writes every batch's leading records, the ones planned
@@ -270,6 +318,9 @@ func (t *tickRun) collectExecutions(reports []*runReport, runErrs []error) []pen
 		pending[i] = pendingReceipts{execution: execution, receipts: receipts, receiptErr: receiptErr}
 		for _, launch := range report.Launches {
 			t.outcome.Launched = append(t.outcome.Launched, launch.Outcome.Launched...)
+			if launch.Outcome.Unknown {
+				t.unknownLaunchCount++
+			}
 			if !launch.Outcome.IsRefused {
 				continue
 			}
@@ -531,6 +582,11 @@ func (t *tickRun) observeTickMetrics(ctx workflow.Context) {
 	// launch, not per member group its raise fans out to
 	for i := 0; i < t.refusedLaunchCount; i++ {
 		increment("touchless_launches_refused", phaseLabel)
+	}
+	// a start that may have happened is neither performed nor refused, so
+	// only this counter shows how often a phase launched blind
+	for i := 0; i < t.unknownLaunchCount; i++ {
+		increment("touchless_launches_unknown", phaseLabel)
 	}
 	// node movement at the phase boundary: Increment always adds exactly
 	// one and takes no count, so one node's transition needs its own call;

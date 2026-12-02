@@ -280,6 +280,128 @@ func TestExecuteTestRoundsSummarizesRunningAndCanceled(t *testing.T) {
 	}
 }
 
+// Once running evidence confirms an ambiguous start, subsequent ticks keep
+// both the correction and any original acknowledged start receipt intact.
+func TestReconcileRunningReports(t *testing.T) {
+	cluster := newFakeCluster()
+	module, spec, phase := engineFixture(t, cluster)
+	for _, host := range []string{"n1", "n2"} {
+		cluster.withTestStatus("st/snst", "d-"+host, nodeTestStatus{LatestEvent: EventRunning, NumberOfRuns: 1})
+	}
+	cluster.stories["d-n1"] = RecordedStory{Phase: phase.Name, Transition: pipeline.NodeTransitionPhaseErrored, Status: pipeline.PhaseStatusErrored}
+	cluster.stories["d-n2"] = RecordedStory{Phase: phase.Name, Transition: pipeline.NodeTransitionPhaseStarted, Status: pipeline.PhaseStatusInProgress, Reason: "started snst"}
+	for range 2 {
+		_, _, err := module.executeTestRounds(nil, retick(t, module, spec), phase, engineDiscovery("n1", "n2"), engineSelect(2, "n1", "n2"))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := recordedTransitionsFor(cluster, "n1"); !reflect.DeepEqual(got, []pipeline.NodeTransitionType{pipeline.NodeTransitionPhaseStarted}) {
+		t.Errorf("n1 transitions = %v, want one corrected start", got)
+	}
+	if got := recordedTransitionsFor(cluster, "n2"); len(got) != 0 {
+		t.Errorf("n2 transitions = %v, want the original start receipt preserved", got)
+	}
+}
+
+// the launch tick writes its receipt, then two running ticks: an acknowledged
+// start already tells the status, and a lost acknowledgement is corrected once
+func TestReconcileRunningReportsAfterLaunchReceipt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		unknown bool
+		want    []pipeline.NodeTransitionType
+	}{
+		{"acknowledged start writes no correction", false, []pipeline.NodeTransitionType{pipeline.NodeTransitionPhaseStarted}},
+		{"unknown launch is corrected exactly once", true, []pipeline.NodeTransitionType{pipeline.NodeTransitionPhaseErrored, pipeline.NodeTransitionPhaseStarted}},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cluster := newFakeCluster()
+			if tc.unknown {
+				cluster.unknownHosts = map[string]bool{"n1": true}
+			}
+			module, spec, phase := engineFixture(t, cluster)
+			tick := func() {
+				t.Helper()
+				if _, _, err := module.executeTestRounds(nil, retick(t, module, spec), phase, engineDiscovery("n1"), engineSelect(1, "n1")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tick()
+			if launched := len(cluster.launchCalls); launched != 1 {
+				t.Fatalf("launch calls = %d, want the first tick to launch once", launched)
+			}
+			cluster.withTestStatus("st/snst", "d-n1", nodeTestStatus{LatestEvent: EventRunning, NumberOfRuns: 1})
+			tick()
+			tick()
+			if got := recordedTransitionsFor(cluster, "n1"); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("n1 transitions = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// settlement owns what an out-of-cohort member records; reporting only adds
+// the running observation beside it, so the running bucket stays single
+func TestReconcileRunningReportsOutOfCohortAppendsToSettlement(t *testing.T) {
+	t.Parallel()
+	cluster := newFakeCluster().
+		withTestStatus("st/snst", "d-n1", nodeTestStatus{LatestEvent: EventRunning, NumberOfRuns: 1}).
+		withTestStatus("st/snst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
+	module, spec, phase := engineFixture(t, cluster)
+	cluster.stories["d-n1"] = RecordedStory{Phase: phase.Name, Transition: pipeline.NodeTransitionPhaseErrored, Status: pipeline.PhaseStatusErrored}
+	discovered := &DiscoverResult{Phase: "SNST"}
+	for _, host := range []string{"n1", "n2"} {
+		discovered.Nodes = append(discovered.Nodes, NodeClassification{
+			NodeRef: NodeRef{Hostname: host, DatacenterNodeID: "d-" + host, Domain: "dom1"}, Group: "dom1", Launchability: NonLaunchable,
+		})
+	}
+
+	outcome, _, err := module.executeTestRounds(nil, retick(t, module, spec), phase, discovered, &SelectResult{Phase: "SNST"})
+	if err != nil {
+		t.Fatalf("executeTestRounds: %v", err)
+	}
+	if got := recordedTransitionsFor(cluster, "n1"); !reflect.DeepEqual(got, []pipeline.NodeTransitionType{pipeline.NodeTransitionPhaseStarted}) {
+		t.Errorf("n1 transitions = %v, want one observed start", got)
+	}
+	if got := recordedTransitionsFor(cluster, "n2"); !reflect.DeepEqual(got, []pipeline.NodeTransitionType{pipeline.NodeTransitionPhasePassed}) {
+		t.Errorf("n2 transitions = %v, want its held pass settlement unchanged", got)
+	}
+	if !reflect.DeepEqual(outcome.Running, []string{"n1"}) {
+		t.Errorf("running = %v, want n1 summarized once", outcome.Running)
+	}
+}
+
+// a tick recorded before the change replays without reporting records
+func TestReconcileRunningReportsGateOffWritesNothing(t *testing.T) {
+	t.Parallel()
+	cluster := newFakeCluster().
+		withTestStatus("st/snst", "d-n1", nodeTestStatus{LatestEvent: EventRunning, NumberOfRuns: 1})
+	module, spec, phase := engineFixture(t, cluster)
+	cluster.stories["d-n1"] = RecordedStory{Phase: phase.Name, Transition: pipeline.NodeTransitionPhaseErrored, Status: pipeline.PhaseStatusErrored}
+	env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
+	testWf := func(ctx workflow.Context) error {
+		tick, tickErr := module.beginTick(ctx, spec.spec, liveScope(t), false)
+		if tickErr != nil {
+			return tickErr
+		}
+		_, _, roundsErr := module.executeTestRounds(ctx, tick, phase, engineDiscovery("n1"), engineSelect(1, "n1"))
+		return roundsErr
+	}
+	env.OnGetVersion(reconcileRunningReportsChangeID, workflow.DefaultVersion, 1).Return(workflow.DefaultVersion)
+	env.RegisterWorkflow(testWf)
+	env.ExecuteWorkflow(testWf)
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatal(err)
+	}
+	if got := recordedTransitionsFor(cluster, "n1"); len(got) != 0 {
+		t.Errorf("n1 transitions = %v, want none before the change", got)
+	}
+}
+
 // the gate excludes an unlaunchable node from its group, but a running test
 // still only waits: it must land in Running exactly once, the same as a
 // counted member's own running test

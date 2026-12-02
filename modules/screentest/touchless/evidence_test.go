@@ -166,6 +166,7 @@ func TestStoryFieldDecisionIsExplicit(t *testing.T) {
 		"Phase":            "compared",
 		"PhaseStatus":      "compared",
 		"ReasonCode":       "compared",
+		"restatedByStatus": "excluded: selects the status-only comparison",
 		"Reason":           "compared",
 		"Kind":             "excluded: always ActionRecord where stories apply",
 		"Nodes":            "excluded: identity is the comparison's key",
@@ -207,6 +208,36 @@ func TestDropRestatedRecordsDropsRestatedNodes(t *testing.T) {
 	thinned := dropRestatedRecords([]PlannedAction{action}, recorded)
 	if len(thinned) != 1 || len(thinned[0].Nodes) != 1 || thinned[0].Nodes[0].Hostname != "n2" {
 		t.Errorf("kept = %+v, want only n2: n1's projection already tells this story", thinned)
+	}
+}
+
+// only a status-asserting record may ignore its reason; any other record
+// differing by reason alone is a new story
+func TestDropRestatedRecordsStatusAssertingIgnoresReason(t *testing.T) {
+	t.Parallel()
+	node := NodeRef{DatacenterNodeID: "d1", Hostname: "n1"}
+	recorded := map[string]RecordedStory{"d1": {
+		Phase: "SNST", Transition: pipeline.NodeTransitionPhaseStarted, Status: pipeline.PhaseStatusInProgress, Reason: "started snst",
+	}}
+	plain := newRecordAction("SNST", []NodeRef{node}, pipeline.NodeTransitionPhaseStarted, pipeline.PhaseStatusInProgress, pipeline.ReasonCodeNone, "attempt 2 of 3")
+	asserting := plain
+	asserting.restatedByStatus = true
+	for _, tc := range []struct {
+		name     string
+		action   PlannedAction
+		wantKept bool
+	}{
+		{"status-asserting record dropped", asserting, false},
+		{"plain record differing by reason kept", plain, true},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			kept := dropRestatedRecords([]PlannedAction{tc.action}, recorded)
+			if (len(kept) == 1) != tc.wantKept {
+				t.Errorf("kept = %+v, want kept = %v", kept, tc.wantKept)
+			}
+		})
 	}
 }
 

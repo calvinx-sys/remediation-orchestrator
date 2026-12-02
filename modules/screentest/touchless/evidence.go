@@ -398,12 +398,32 @@ type holdSeat struct {
 	Phase  pipeline.PhaseType
 }
 
+// planReportReconciliation repairs the projection from the evidence the phase
+// already waits on: a launch whose acknowledgement was lost may be running
+func planReportReconciliation(phase pipeline.PhaseType, snapshot nodePhaseSnapshot) []PlannedAction {
+	if snapshot.Disposition != dispositionWaitRunning {
+		return nil
+	}
+	record := newRecordAction(phase, []NodeRef{snapshot.NodeRef}, pipeline.NodeTransitionPhaseStarted,
+		pipeline.PhaseStatusInProgress, pipeline.ReasonCodeNone, "observed running test")
+	record.NextPhase = phase
+	record.restatedByStatus = true
+	return []PlannedAction{record}
+}
+
+// statusEquals compares only what a status-asserting record states: phase,
+// transition and status
+func (r RecordedStory) statusEquals(other RecordedStory) bool {
+	return r.Phase == other.Phase && r.Transition == other.Transition && r.Status == other.Status
+}
+
 // dropRestatedRecords is the delta rule: a record whose story the node's
 // projection already tells is not re-emitted, per node — the store's dedup
 // is per pipeline run and every tick mints its own run, so a parked node's
 // settled story would otherwise land one duplicate row per tick. Stories
-// compare on the fields a record states, never on PassedPhases; effects pass
-// through untouched
+// compare on the fields a record states, never on PassedPhases, except that a
+// status-asserting record compares only phase, transition and status; effects
+// pass through untouched
 func dropRestatedRecords(actions []PlannedAction, recorded map[string]RecordedStory) []PlannedAction {
 	out := make([]PlannedAction, 0, len(actions))
 	for _, action := range actions {
@@ -414,7 +434,7 @@ func dropRestatedRecords(actions []PlannedAction, recorded map[string]RecordedSt
 		story := storyOf(action)
 		kept := make([]NodeRef, 0, len(action.Nodes))
 		for _, node := range action.Nodes {
-			if current, ok := recorded[node.DatacenterNodeID]; ok && current.storyContentEquals(story) {
+			if current, ok := recorded[node.DatacenterNodeID]; ok && (current.storyContentEquals(story) || action.restatedByStatus && current.statusEquals(story)) {
 				continue
 			}
 			kept = append(kept, node)

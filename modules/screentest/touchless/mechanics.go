@@ -164,6 +164,7 @@ type LaunchRequest struct {
 	SuiteName        string
 	Invocations      []specInvocation
 	Phase            pipeline.PhaseType
+	Group            string
 	// RunTags are the plan-stated tags plus whatever the tick composed above;
 	// the wrapper adds only the pipeline's identity tag
 	RunTags []string
@@ -182,6 +183,16 @@ type LaunchOutcome struct {
 	IsRefused  bool
 	Blocked    []string
 	Reason     string
+	// Unknown is a start that may have happened. Launched names every
+	// requested node, so the rest of the tick reads them as in flight
+	Unknown bool
+}
+
+// LaunchAnswer is one request's fate in a batch launch: an outcome, or the
+// error that kept its start from being sent
+type LaunchAnswer struct {
+	Outcome LaunchOutcome
+	Err     error
 }
 
 // ScreenTestCapability dispatches and resets planned tests
@@ -192,6 +203,11 @@ type ScreenTestCapability interface {
 	ResolveTests(ctx workflow.Context, phase pipeline.PhaseType, tests []suite) error
 
 	Launch(ctx workflow.Context, scope pipeline.ResolvedScope, req LaunchRequest) (*LaunchOutcome, error)
+
+	// LaunchAll sends a phase's launches as one call, answering one LaunchAnswer
+	// per request in request order. startedEarlier says a test already started
+	// this phase, so the first start waits out the stagger too
+	LaunchAll(ctx workflow.Context, scope pipeline.ResolvedScope, reqs []LaunchRequest, staggerSeconds int, startedEarlier bool) []LaunchAnswer
 
 	// RegisterPipeline records the tick's pipeline and the spec it ticks with,
 	// so readers without the spec in hand learn them
@@ -716,6 +732,87 @@ func (e *executor) moveGroups(ctx workflow.Context, requests []moveRequest) []mo
 	return moveGroups(ctx, e.deps.Placement, requests)
 }
 
+// launchAll is the one batch launch path, so the effect mark has one writer.
+// It books each action's report to the batch owners names for it. An answer
+// that cannot be paired with its requests may still have started any of them,
+// so each reads unknown
+func (e *executor) launchAll(ctx workflow.Context, scope pipeline.ResolvedScope, actions []PlannedAction, owners []int, reports []*runReport, errs []error, startedEarlier bool) {
+	e.effected = true
+	requests := make([]LaunchRequest, len(actions))
+	for i, action := range actions {
+		requests[i] = launchRequestOf(action)
+	}
+	answers := e.deps.ScreenTest.LaunchAll(ctx, scope, requests, actions[0].StaggerSeconds, startedEarlier)
+	launches := make([]launchReport, len(actions))
+	for i, action := range actions {
+		launches[i].Action = action
+		switch {
+		case len(answers) != len(actions):
+			launches[i].Outcome = unknownOutcome(hostnamesOf(action.Nodes), fmt.Sprintf("launch call answered %d results for %d requests", len(answers), len(actions)))
+		case answers[i].Err != nil:
+			launches[i].Failure = launchFailure(action, answers[i].Err)
+		default:
+			launches[i].Outcome = answers[i].Outcome
+		}
+	}
+	bookLaunches(launches, owners, reports, errs)
+}
+
+// bookLaunches books each launch to its own batch: a start performed, a
+// refusal skipped, and an error or a start that may have happened failed. A
+// batch's error stays plain, so its failure names every failed launch's nodes.
+// It stays apart from run's per-launch booking: there a failure stops the
+// batch and is its error, and the per-launch call never answers unknown
+func bookLaunches(launches []launchReport, owners []int, reports []*runReport, errs []error) {
+	failed := make([]int, len(reports))
+	for k, launch := range launches {
+		report := reports[owners[k]]
+		report.Launches = append(report.Launches, launch)
+		switch {
+		case launch.Failure != nil:
+			report.Failed = append(report.Failed, actionFailure{action: launch.Action, cause: launch.Failure})
+			failed[owners[k]]++
+		case launch.Outcome.Unknown:
+			cause := launchFailure(launch.Action, fmt.Errorf("outcome unknown: %s", launch.Outcome.Reason))
+			report.Failed = append(report.Failed, actionFailure{action: launch.Action, cause: cause})
+			failed[owners[k]]++
+		case launch.Outcome.IsRefused:
+			report.Skipped = append(report.Skipped, launch.Action)
+		default:
+			report.Performed = append(report.Performed, launch.Action)
+		}
+	}
+	for i, n := range failed {
+		if n > 0 {
+			errs[i] = fmt.Errorf("%d launches failed or may have started", n)
+		}
+	}
+}
+
+// unknownOutcome names every requested node as launched, since any of them
+// may be under test
+func unknownOutcome(hostnames []string, reason string) LaunchOutcome {
+	return LaunchOutcome{Unknown: true, Launched: hostnames, Reason: reason}
+}
+
+func launchRequestOf(action PlannedAction) LaunchRequest {
+	return LaunchRequest{
+		Nodes:            action.Nodes,
+		TestScriptName:   action.TestScriptName,
+		TestWorkflowName: action.TestWorkflowName,
+		SuiteName:        action.SuiteName,
+		Invocations:      action.Invocations,
+		Phase:            action.Phase,
+		Group:            action.Group,
+		RunTags:          action.RunTags,
+		MinLaunchable:    action.MinLaunchable,
+	}
+}
+
+func launchFailure(action PlannedAction, err error) error {
+	return fmt.Errorf("launch %s (%s/%s) for group %s: %w", action.SuiteName, action.TestScriptName, action.TestWorkflowName, action.Group, err)
+}
+
 func (e *executor) takeEffected() bool {
 	effected := e.effected
 	e.effected = false
@@ -746,6 +843,12 @@ const (
 	// a phase's observation records and its receipts each ride one write
 	// across all groups instead of one write per group
 	phaseWideRecordsChangeID = "touchless_phase_wide_records"
+	// a phase's launches go out as one batch call, and every run's workflow ID
+	// names the pipeline
+	touchlessBatchLaunchChangeID = "touchless_batch_launch"
+	// a node whose phase evidence shows running work gets an in-progress
+	// record when its recorded story says otherwise, e.g. an unknown launch
+	reconcileRunningReportsChangeID = "touchless_reconcile_running_reports"
 )
 
 // changeVersion takes the new behavior under a nil ctx, which engine unit
@@ -863,16 +966,7 @@ func (e *executor) run(ctx workflow.Context, scope pipeline.ResolvedScope, pipel
 					return report, fmt.Errorf("stagger before launching %s: %w", action.Group, err)
 				}
 			}
-			outcome, err := e.deps.ScreenTest.Launch(ctx, scope, LaunchRequest{
-				Nodes:            action.Nodes,
-				TestScriptName:   action.TestScriptName,
-				TestWorkflowName: action.TestWorkflowName,
-				SuiteName:        action.SuiteName,
-				Invocations:      action.Invocations,
-				Phase:            action.Phase,
-				RunTags:          action.RunTags,
-				MinLaunchable:    action.MinLaunchable,
-			})
+			outcome, err := e.deps.ScreenTest.Launch(ctx, scope, launchRequestOf(action))
 			if err == nil && outcome == nil {
 				// world mutations are never performed on trust: a wrapper
 				// answering neither an outcome nor an error is a bug, and
@@ -880,7 +974,7 @@ func (e *executor) run(ctx workflow.Context, scope pipeline.ResolvedScope, pipel
 				err = fmt.Errorf("launch of %s returned neither an outcome nor an error; refusing a producer bug", action.SuiteName)
 			}
 			if err != nil {
-				effectErr = fmt.Errorf("launch %s (%s/%s) for group %s: %w", action.SuiteName, action.TestScriptName, action.TestWorkflowName, action.Group, err)
+				effectErr = launchFailure(action, err)
 				report.Launches = append(report.Launches, launchReport{Action: action, Failure: effectErr})
 			} else {
 				report.Launches = append(report.Launches, launchReport{Action: action, Outcome: *outcome})

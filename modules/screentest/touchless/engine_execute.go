@@ -94,9 +94,10 @@ type tickRun struct {
 	// members is the phase's one record per member, the one the gate judged
 	members *phaseMembers
 
-	outcome    *PhaseOutcome
-	conditions []NotificationCondition
-	batches    []groupBatch
+	reconcileReporting bool
+	outcome            *PhaseOutcome
+	conditions         []NotificationCondition
+	batches            []groupBatch
 
 	groups map[string]*groupTick
 	// dueGroups orders the groups with a due launch plan, for composition
@@ -107,6 +108,8 @@ type tickRun struct {
 	// batch's member-group fan-out: a pair's refusal reaches every member
 	// group's raise, but the launch itself refused once
 	refusedLaunchCount int
+	// unknownLaunchCount counts one per launch whose start may have happened
+	unknownLaunchCount int
 	// failures collects what could not be performed; they leave the tick as
 	// outcome data, never as the primitive's error
 	failures    []error
@@ -227,7 +230,10 @@ func (m *Module) executeTestRounds(
 	classificationByHostname := discovered.byHostname()
 	t := &tickRun{
 		m: m, tick: tick, phase: phase,
-		failureRoute:             route,
+		failureRoute: route,
+		// TODO: delete this gate and the reconcileReporting field once no
+		// history recorded before it is retained; reconciliation then always runs
+		reconcileReporting:       changeVersion(ctx, reconcileRunningReportsChangeID) != workflow.DefaultVersion,
 		classificationByHostname: classificationByHostname,
 		members:                  members,
 		outcome:                  newPhaseOutcome(),

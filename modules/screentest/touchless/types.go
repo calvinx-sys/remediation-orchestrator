@@ -190,6 +190,11 @@ type PlannedAction struct {
 	// projection, it cannot be derived from TransitionType
 	NextPhase pipeline.PhaseType
 
+	// restatedByStatus marks a record that asserts a node's current status: it
+	// counts as restated when the node's recorded story already has the same
+	// phase, transition and status, whatever its reason or reason code
+	restatedByStatus bool
+
 	// Reason is the human-readable explanation attached to a record or a notification
 	Reason string
 	// Group is the grouping-unit label the action is scoped to (domain, rack, node)
