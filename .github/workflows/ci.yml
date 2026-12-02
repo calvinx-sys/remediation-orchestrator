@@ -362,16 +362,16 @@ jobs:
         include:
           - group: heavy
             query: >-
-              filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", attr("tags", "no-remote", tests(//integration/...)))
+              filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", tests(//integration:all))
           - group: stable
             query: >-
-              filter(".*stable_integration_bucket_.*", attr("tags", "no-remote", tests(//integration/...))) except filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", attr("tags", "no-remote", tests(//integration/...)))
+              filter(".*stable_integration_bucket_.*", tests(//integration:all)) except filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", tests(//integration:all))
           - group: script
             query: >-
-              filter(".*script_.*", attr("tags", "no-remote", tests(//integration/...))) except filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", attr("tags", "no-remote", tests(//integration/...))) except filter(".*stable_integration_bucket_.*", attr("tags", "no-remote", tests(//integration/...)))
+              filter(".*script_.*", tests(//integration:all)) except filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", tests(//integration:all)) except filter(".*stable_integration_bucket_.*", tests(//integration:all))
           - group: other
             query: >-
-              attr("tags", "no-remote", tests(//integration/...)) except filter(".*stable_integration_bucket_.*", attr("tags", "no-remote", tests(//integration/...))) except filter(".*script_.*", attr("tags", "no-remote", tests(//integration/...))) except filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", attr("tags", "no-remote", tests(//integration/...)))
+              tests(//integration:all) except filter(".*stable_integration_bucket_.*", tests(//integration:all)) except filter(".*script_.*", tests(//integration:all)) except filter(".*(kubernetes|docker|minislurm|ssh|slurm|sniff).*", tests(//integration:all))
     permissions:
       contents: read
       # Publishing the test report creates a check run.
