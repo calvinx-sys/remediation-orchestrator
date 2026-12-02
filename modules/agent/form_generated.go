@@ -55,6 +55,22 @@ func (ModuleConfig) ConfigDescriptor() modules.ModuleConfigDescriptor {
 							HelpText: "How long one agent run may take, as a duration such as 4h. The default is 4h.",
 						},
 					}},
+					{Fields: []modules.FormField{
+						{
+							JSONPath: "approval_timeout",
+							Label:    "Approval Timeout",
+							Type:     "duration",
+							HelpText: "Bounds how long a tool call waits for a person, as a duration such as 30m. Zero keeps the wait open until the workflow itself times out.",
+						},
+					}},
+					{Fields: []modules.FormField{
+						{
+							JSONPath: "approval_notify",
+							Label:    "Approval Notify",
+							Type:     "text",
+							HelpText: "A Slack channel or user id that receives a message when a tool call starts waiting for approval, when that wait ends, when the policy engine refuses the call, and when the run ends. It needs the slack module; empty disables notifications. A failed post never fails the run.",
+						},
+					}},
 				},
 			},
 		},

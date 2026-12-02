@@ -1780,6 +1780,32 @@
                 "Required": false
               }
             ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "agent-approval-timeout",
+                "JSONPath": "approval_timeout",
+                "Label": "Approval Timeout",
+                "Type": "duration",
+                "Placeholder": "",
+                "HelpText": "Bounds how long a tool call waits for a person, as a duration such as 30m. Zero keeps the wait open until the workflow itself times out.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "agent-approval-notify",
+                "JSONPath": "approval_notify",
+                "Label": "Approval Notify",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "A Slack channel or user id that receives a message when a tool call starts waiting for approval, when that wait ends, when the policy engine refuses the call, and when the run ends. It needs the slack module; empty disables notifications. A failed post never fails the run.",
+                "Required": false
+              }
+            ]
           }
         ]
       }

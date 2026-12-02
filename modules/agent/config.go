@@ -35,8 +35,9 @@ type ModuleConfig struct {
 	// as 4h. The default is 4h.
 	WorkflowTimeout time.Duration `toml:"workflow_timeout"`
 
-	// ApprovalTimeout bounds how long a tool call waits for a person. Zero
-	// keeps the wait open until the workflow itself times out.
+	// ApprovalTimeout bounds how long a tool call waits for a person, as a
+	// duration such as 30m. Zero keeps the wait open until the workflow itself
+	// times out.
 	ApprovalTimeout time.Duration `toml:"approval_timeout"`
 
 	// PolicyDataFile is the path of the policy engine's data document: a JSON
@@ -47,7 +48,12 @@ type ModuleConfig struct {
 	// evaluated after the approval and before execution, and runs only on an
 	// explicit allow; the file is re-read whenever it changes. Empty disables
 	// the gate.
-	PolicyDataFile string `toml:"policy_data_file"`
+	//
+	// The policy settings (this one, PolicyRulesDir, PolicyTimeout, PolicyQuery
+	// and PolicyFirst) are not on the onboarding form: they name files that the
+	// deployment mounts, or act only with those files, so whoever runs the
+	// deployment sets them in the configuration file.
+	PolicyDataFile string `toml:"policy_data_file" form:"-"`
 
 	// PolicyRulesDir, when set, is a directory of .rego files the policy engine
 	// loads instead of the rules compiled into the binary (for example a
@@ -55,22 +61,22 @@ type ModuleConfig struct {
 	// replaces the embedded rules as a whole and is re-read whenever a file in
 	// it changes; a directory without rules, or rules that do not compile,
 	// refuses every reviewed call until fixed. Empty keeps the embedded rules.
-	PolicyRulesDir string `toml:"policy_rules_dir"`
+	PolicyRulesDir string `toml:"policy_rules_dir" form:"-"`
 
 	// PolicyTimeout bounds one policy call; the default is five seconds.
-	PolicyTimeout time.Duration `toml:"policy_timeout"`
+	PolicyTimeout time.Duration `toml:"policy_timeout" form:"-"`
 
 	// PolicyQuery names the decision document the engine evaluates, for example
 	// "data.maestro.ops.decision" for the host operations rules. Empty means the
 	// rules for the lakehouse pipeline tools, "data.maestro.cdc.decision".
-	PolicyQuery string `toml:"policy_query"`
+	PolicyQuery string `toml:"policy_query" form:"-"`
 
 	// PolicyFirst asks the policy about a marked tool call before any person is
 	// asked. A policy that answers allow lets the call run without a question, a
 	// refusal ends it without one, and every other answer goes on to the approval
 	// wait as before. It needs a policy whose decision carries an answer; with
 	// the switch off, or with rules that give no answer, the order is unchanged.
-	PolicyFirst bool `toml:"policy_first"`
+	PolicyFirst bool `toml:"policy_first" form:"-"`
 
 	// ApprovalNotify is a Slack channel or user id that receives a message when
 	// a tool call starts waiting for approval, when that wait ends, when the
