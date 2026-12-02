@@ -211,7 +211,7 @@ authentication, exposure and runtime options.
 | `temporal.uiUrl` | Link to the namespace in the Temporal UI; derived when the proxy is on. Its rules are below the table. |
 | `temporal.ui.service`, `temporal.uiProxy.enabled` | Temporal UI Service and the nginx `/temporal` proxy. `temporal.uiProxy.image` takes exactly one of tag or digest. |
 | `auth.mode`, `auth.dex.*`, `auth.teleport.*`, `auth.trustedJwtIssuers` | How users sign in: `dex` (default), `developmentNone`, `nvproxy`, `teleport` or `oidcProxy`. `auth.dex` and `auth.teleport` hold the settings of those two modes, and `auth.trustedJwtIssuers` the token issuers of `nvproxy` and `oidcProxy`; see [Authentication modes](#authentication-modes). |
-| `auth.authorizationProvider`, `auth.siteAdminGroups`, `auth.allowEmptySiteAdminGroups` | Who administers NRO; see [Authorization](#authorization). |
+| `auth.authorizationProvider`, `auth.siteAdminGroups`, `auth.allowEmptySiteAdminGroups`, `auth.siteRoleMappings` | Who administers NRO and which roles apply in every tenant; see [Authorization](#authorization). |
 | `config.mode`, `config.toml`, `config.extraToml`, `config.existingConfigMap` | Tenant configuration source. |
 | `relatedEnvironments` | Links to other NRO environments, rendered as `[[environments]]`. |
 | `telemetry.metricsEndpoint`, `telemetry.tracesEndpoint` | OTLP/HTTP `host:port`; unset when empty. |
@@ -474,6 +474,29 @@ exceptions are in [Environment by mode](#environment-by-mode) and
 provider, always renders `none` and rejects `auth.allowEmptySiteAdminGroups: true`.
 Outside developmentNone mode, `helm install` and `helm upgrade` warn when authorization
 is disabled or the administrator group list is explicitly allowed to be empty.
+
+`auth.siteRoleMappings` grants a role in every tenant, for example to an operations
+group that works across all of them. The chart writes the mappings to a ConfigMap,
+mounts it read-only at `/etc/remediation-orchestrator-site/site.toml` and points
+`MAESTRO_SITE_CONFIG_FILE` there. The service reads the file only at startup, so a
+`checksum/site-config` annotation rolls the pods when the mappings change:
+
+```yaml
+auth:
+  siteRoleMappings:
+    groupMappings:
+      - group: platform-operators
+        role: operator
+    roleMappings: []
+    clientMappings: []
+```
+
+A tenant's own mappings take precedence over these. With no tenant match, the service
+checks `groupMappings`, then `roleMappings`, then `clientMappings`, and within a list the
+first match wins. Mappings must be empty with `auth.authorizationProvider: none` and in
+developmentNone mode. Keys match token claims exactly, so the render fails on a key repeated
+within one list and on a key with surrounding whitespace or a control character. Without
+mappings, the chart mounts nothing and leaves `MAESTRO_SITE_CONFIG_FILE` unset.
 
 ### Temporal credentials
 
@@ -802,8 +825,8 @@ For extra environment variables and volumes:
   configuration.
 - `extraEnv` names must be unique, cannot start with `MAESTRO_` and cannot repeat an
   extension's env name.
-- `extraVolumes` cannot use `tmp`, `config`, `temporal-tls` or an extension's volume
-  names.
+- `extraVolumes` cannot use `tmp`, `config`, `temporal-tls`, `site-config` or an extension's
+  volume names.
 - `extraVolumeMounts` cannot overlap the chart's paths or an extension's mounts.
 
 ## NetworkPolicy
@@ -866,6 +889,10 @@ Helm deletes a key set to `null` in a later values file instead of restoring the
 default. The schema therefore requires every key that has a default, at every level, and
 a null override fails with `at '/path': missing property 'key'`. Remove the override
 instead. Schema validation is required; `--skip-schema-validation` is unsupported.
+
+For the same reason, `helm upgrade --reuse-values` fails once a newer chart adds a key,
+because Helm keeps the previous chart's defaults and the new key is missing. Upgrade with
+`--reset-then-reuse-values`, or pass your values files and every `--set` override again.
 
 Null is allowed only in these places:
 

@@ -21,7 +21,10 @@ import (
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/moduleloader"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/bcm"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/llm"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/mqtt"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/objectstore"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/ssh"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/authz"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/rbac"
@@ -934,6 +937,108 @@ func TestHandleCreateNewTenant_RejectsAModuleWithOnlyAConstructor(t *testing.T) 
 	}
 }
 
+// Named tables such as bcm_primary have no registration of their own, so
+// create parses each through its family's config and activates it under its
+// own name, in a config the loaders accept.
+func TestHandleCreateNewTenant_AcceptsNamedFamilyMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		key     string
+		value   any
+		wantErr string
+	}{
+		{name: "module_configs", key: "module_configs", value: []map[string]any{
+			{"module": "bcm_primary", "config": map[string]any{"url": "https://bcm.example.com"}},
+			{"module": "objectstore_artifacts", "config": map[string]any{
+				"bucket_name":       "artifacts",
+				"access_key_id":     "key",
+				"secret_access_key": "secret",
+				"base_endpoint":     "https://s3.example.com",
+			}},
+			{"module": "llm_fast", "config": map[string]any{"api_key": "key", "base_url": "https://llm.example.com", "default_model": "fast"}},
+		}},
+		{name: "module_configs_toml", key: "module_configs_toml", value: `
+[bcm_primary]
+url = "https://bcm.example.com"
+
+[objectstore_artifacts]
+bucket_name = "artifacts"
+access_key_id = "key"
+secret_access_key = "secret"
+base_endpoint = "https://s3.example.com"
+
+[llm_fast]
+api_key = "key"
+base_url = "https://llm.example.com"
+default_model = "fast"
+`},
+		// The family's Validate runs on the member, so a table missing its
+		// bucket fails the way an objectstore table would.
+		{
+			name: "member missing a required value", key: "module_configs_toml",
+			value:   "[objectstore_artifacts]\naccess_key_id = \"key\"\n",
+			wantErr: "bucket name must be specified",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tenantstore.NewMockTenantStore()
+			srv := NewServer(slogt.New(t), store)
+			body := map[string]any{
+				"id":           "tenant-family-members",
+				"display_name": "Family Members Tenant",
+				"cluster_name": "family-members-cluster",
+				"created_by":   "ops@example.com",
+				tc.key:         tc.value,
+			}
+
+			rec := postJSON(t, srv, http.MethodPost, "/api/v1/tenant", body)
+
+			if tc.wantErr != "" {
+				if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.wantErr) {
+					t.Fatalf("got status %d %q, want %d containing %q", rec.Code, rec.Body.String(), http.StatusBadRequest, tc.wantErr)
+				}
+				if len(store.Tenants) != 0 || len(store.Configs) != 0 {
+					t.Fatal("an invalid member persisted a tenant or config")
+				}
+				return
+			}
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("got status %d, want %d: %s", rec.Code, http.StatusCreated, rec.Body.String())
+			}
+			var response tenantResponse
+			if err := json.NewDecoder(rec.Body).Decode(&response); err != nil {
+				t.Fatalf("decode tenant response: %v", err)
+			}
+			id, err := uuid.Parse(response.UUID)
+			if err != nil {
+				t.Fatalf("created tenant UUID: %v", err)
+			}
+			active, err := store.GetActiveConfig(t.Context(), id)
+			if err != nil {
+				t.Fatalf("read the activated config: %v", err)
+			}
+			parsed, err := moduleloader.NewConfigFromTOML(active.ConfigTOML)
+			if err != nil {
+				t.Fatalf("parse activated TOML: %v", err)
+			}
+			var bcmPrimary bcm.ModuleConfig
+			var artifacts objectstore.ModuleConfig
+			var fast llm.ModuleConfig
+			for member, dest := range map[string]modules.ModuleConfig{"bcm_primary": &bcmPrimary, "objectstore_artifacts": &artifacts, "llm_fast": &fast} {
+				if err := parsed.GetModuleConfig(member, dest); err != nil {
+					t.Fatalf("read activated %s: %v", member, err)
+				}
+			}
+			if bcmPrimary.URL != "https://bcm.example.com" || artifacts.BucketName != "artifacts" || fast.BaseURL != "https://llm.example.com" {
+				t.Fatalf("activated url, bucket and base_url = %q, %q, %q; want the request's values", bcmPrimary.URL, artifacts.BucketName, fast.BaseURL)
+			}
+			if err := moduleloader.ValidateConfiguredModuleConfigs(parsed); err != nil {
+				t.Fatalf("the loaders reject the activated config: %v", err)
+			}
+		})
+	}
+}
+
 func TestHandleCreateNewTenant_ValidateOnly(t *testing.T) {
 	logger := slogt.New(t)
 	srv := NewServer(logger, &failingTenantStore{})
@@ -976,6 +1081,18 @@ func TestHandleCreateNewTenant_ValidateOnly(t *testing.T) {
 			},
 			wantValid: false,
 			wantErr:   "must be a table",
+		},
+		{
+			// Only a form card's empty table skips validation, so an empty
+			// member from Advanced Config fails its family's Validate here
+			// instead of after activation.
+			name: "empty named family member",
+			body: map[string]any{
+				"validate_only":       true,
+				"module_configs_toml": "[bcm_primary]\n",
+			},
+			wantValid: false,
+			wantErr:   "BCM config must have url",
 		},
 		{
 			name: "unknown module",
@@ -1521,6 +1638,83 @@ func TestHandleCreateNewTenant_ValidateOnly_MissingDependency(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(resp.Error), []byte("missing module dependencies")) {
 		t.Errorf("Error %q does not mention missing module dependencies", resp.Error)
+	}
+}
+
+// The Advanced Config check sends only the textarea, so card_modules carries
+// the modules the form cards will save with it. A dependency a card supplies
+// is met there, and nowhere else, since the create and step saves send every
+// table themselves.
+func TestHandleCreateNewTenant_CardModulesMeetDependenciesOnlyInValidateOnly(t *testing.T) {
+	const tunneledBCM = "[bcm_primary]\nurl = \"https://bcm.example.com\"\nuse_ssh_tunnel = true\n"
+	const wantMissing = `module "bcm_primary" requires "ssh"`
+	for _, tc := range []struct {
+		name        string
+		body        map[string]any
+		wantStatus  int
+		wantValid   bool
+		wantErr     string
+		wantModules []string
+	}{
+		{
+			name:        "validate_only with the ssh card",
+			body:        map[string]any{"validate_only": true, "module_configs_toml": tunneledBCM, "card_modules": []string{" ssh "}},
+			wantStatus:  http.StatusOK,
+			wantValid:   true,
+			wantModules: []string{"bcm_primary"},
+		},
+		{
+			name:       "validate_only with another card",
+			body:       map[string]any{"validate_only": true, "module_configs_toml": tunneledBCM, "card_modules": []string{"slurm"}},
+			wantStatus: http.StatusOK,
+			wantErr:    wantMissing,
+		},
+		{
+			name:       "validate_only without cards",
+			body:       map[string]any{"validate_only": true, "module_configs_toml": tunneledBCM},
+			wantStatus: http.StatusOK,
+			wantErr:    wantMissing,
+		},
+		{
+			name: "create ignores card_modules",
+			body: map[string]any{
+				"id":                  "tenant-card-modules",
+				"display_name":        "Card Modules Tenant",
+				"cluster_name":        "card-modules-cluster",
+				"created_by":          "ops@example.com",
+				"module_configs_toml": tunneledBCM,
+				"card_modules":        []string{"ssh"},
+			},
+			wantStatus: http.StatusBadRequest,
+			wantErr:    wantMissing,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := tenantstore.NewMockTenantStore()
+			srv := NewServer(slogt.New(t), store)
+
+			rec := postJSON(t, srv, http.MethodPost, "/api/v1/tenant", tc.body)
+
+			if rec.Code != tc.wantStatus {
+				t.Fatalf("got status %d, want %d: %s", rec.Code, tc.wantStatus, rec.Body.String())
+			}
+			if len(store.Tenants) != 0 || len(store.Configs) != 0 {
+				t.Fatal("the request persisted a tenant or config")
+			}
+			if tc.wantStatus != http.StatusOK {
+				if !strings.Contains(rec.Body.String(), tc.wantErr) {
+					t.Fatalf("body %q does not contain %q", rec.Body.String(), tc.wantErr)
+				}
+				return
+			}
+			var resp validateOnlyResponse
+			if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if resp.Valid != tc.wantValid || !strings.Contains(resp.Error, tc.wantErr) || !slices.Equal(resp.Modules, tc.wantModules) {
+				t.Fatalf("got %+v, want valid=%v error containing %q modules=%v", resp, tc.wantValid, tc.wantErr, tc.wantModules)
+			}
+		})
 	}
 }
 

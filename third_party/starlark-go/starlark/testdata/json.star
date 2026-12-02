@@ -111,6 +111,11 @@ decode_error('{"one": 1,', "unexpected end of file")
 decode_error('{"one": 1, }', "unexpected character '}'")
 decode_error('{"one": 1]', "in object, got ']', want ',' or '}'")
 
+decode_error("[" * 10001, "input nests deeper than 10000 levels")
+decode_error('{"a":' * 10001, "input nests deeper than 10000 levels")
+assert.eq(len(json.decode("[" * 10000 + "]" * 10000)), 1)
+assert.eq(len(json.decode("[" + "[]," * 10000 + "[]]")), 10001)
+
 ## json.decode with default specified
 
 assert.eq(json.decode('{"valid": "json"}', default = "default value"), {"valid": "json"})

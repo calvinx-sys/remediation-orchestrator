@@ -19,19 +19,29 @@ type CustomFields struct {
 	ResourceInfo ResourceInfo `json:"resource_info"`
 }
 
-// DeviceScope is the deployment's device boundary from [modules.nautobot],
-// exposed to scripts so ad-hoc Nautobot queries scope themselves with the
-// same vlans and compute models as the topology and registry providers.
+// DeviceScope contains the configured Nautobot locations and device boundary
+// from [modules.nautobot], exposed to scripts for queries and workflow logic.
 type DeviceScope struct {
+	Locations     []string `json:"locations"`
 	Vlans         []string `json:"vlans"`
 	ComputeModels []string `json:"compute_models"`
 }
 
 func (s DeviceScope) Attrs() scriptrt.StarDict {
 	return scriptrt.StarDict{
+		"locations":      scriptrt.MakeStarValue("Configured Nautobot locations, or an empty list when unset", s.Locations),
 		"vlans":          scriptrt.MakeStarValue("Untagged VLANs scoping devices to this deployment", s.Vlans),
 		"compute_models": scriptrt.MakeStarValue("Nautobot device_type models counted as compute, sorted", s.ComputeModels),
 	}
+}
+
+// computeModelSet adapts the resolved models for provider membership checks.
+func (s DeviceScope) computeModelSet() map[string]struct{} {
+	models := make(map[string]struct{}, len(s.ComputeModels))
+	for _, model := range s.ComputeModels {
+		models[model] = struct{}{}
+	}
+	return models
 }
 
 // Filterable is a generic object that can be filtered on that exposes no activities.

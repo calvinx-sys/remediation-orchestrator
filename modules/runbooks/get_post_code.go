@@ -64,7 +64,7 @@ func getPostCodeImpl(ctx workflow.Context, m *Module, args *GetPostCodeArgs) (*G
 		Command: "sudo",
 		Args: []string{
 			"ipmitool",
-			"-H", fmt.Sprintf("%s.%s", hostname, args.config.BmcNetwork),
+			"-H", command.ShellQuote(fmt.Sprintf("%s.%s", hostname, args.config.BmcNetwork)),
 			"-U", args.config.BmcRedfishUser,
 			"-P", "$REDFISH_PASSWORD",
 			"-L", "OPERATOR",

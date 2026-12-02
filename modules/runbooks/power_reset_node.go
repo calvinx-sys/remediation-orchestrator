@@ -64,7 +64,7 @@ func powerResetNode(ctx workflow.Context, runbookModule *Module, args *PowerRese
 		Command: "sudo",
 		Args: []string{
 			"ipmitool",
-			"-H", fmt.Sprintf("%s.%s", hostname, bmcNetwork),
+			"-H", command.ShellQuote(fmt.Sprintf("%s.%s", hostname, bmcNetwork)),
 			"-U", redfishUser,
 			"-P", "$REDFISH_PASSWORD",
 			"-L", "OPERATOR",

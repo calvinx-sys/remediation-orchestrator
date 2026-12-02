@@ -76,5 +76,5 @@ See [`docker-compose-maestro.yml`](../../docker-compose-maestro.yml) for details
 UI tests (Playwright) always run against the **production build**, not the dev server. The test harness sets `staticfiles.StaticDir` to the built `dist/` artifact. Tests and config live in [`ui-test/`](../../ui-test/):
 
 ```sh
-bazel test //ui-test
+bazel test //ui-test/tests:ui-test
 ```

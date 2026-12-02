@@ -747,10 +747,10 @@ func TestHobbitsValidationFailureBoundaries(t *testing.T) {
 				}
 				return &objectstore.CreateWritePresignedPostResult{Post: &objectstore.PresignedPost{URL: "https://storage.example.test/upload", Fields: map[string]string{"key": "synthetic"}}}, nil
 			}, activity.RegisterOptions{Name: "objectstore/create_write_presigned_post"})
-			m := &Module{objectstore: storage, nodeRegistry: &noderegistry.MockNodeRegistry{Nodes: []*noderegistry.DatacenterNode{{DatacenterNodeID: "node", Hostname: "host.example.test"}}}}
+			m := &Module{objectstore: storage, nodeRegistry: &noderegistry.MockNodeRegistry{Nodes: []*noderegistry.DatacenterNode{{DatacenterNodeID: "node", Hostname: "host'$(id)'"}}}}
 			m.ssh = &mockCommandModule{executeCommandFunc: func(_ workflow.Context, a command.ExecuteCommandArgs) (*command.ExecuteCommandResult, error) {
 				commands++
-				if a.NodeID != "control-1" || a.Timeout != 17*time.Second || !strings.Contains(a.Command, "python3 /operator/validate --target-node 'host.example.test'") {
+				if a.NodeID != "control-1" || a.Timeout != 17*time.Second || !strings.Contains(a.Command, `python3 /operator/validate --target-node 'host'"'"'$(id)'"'"'' `) {
 					t.Errorf("command=%+v", a)
 				}
 				if mode == "transport failure" {

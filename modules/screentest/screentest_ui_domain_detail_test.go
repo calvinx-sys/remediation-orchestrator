@@ -19,6 +19,7 @@ import (
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/history"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline/pipelinetest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/rbac"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/store/mockstore"
@@ -187,6 +188,14 @@ func TestHandleDomainDetail(t *testing.T) {
 		topologyProvider:     topologyProvider,
 		nodeRegistryProvider: registry,
 	}
+	// the overrides below are writes, which need the pipelines registered
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, []pipeline.SpecPhase{
+		{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
+	})
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineSpecScope(), pipeline.E2ETouchlessSpecPipelineTag, []pipeline.SpecPhase{
+		{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
+		{Name: pipeline.PhaseFastInDomain, ScopeLevel: pipeline.ScopeLevelDomain},
+	})
 	createdOverride, err := pipeline.CreatePipelineDomainThresholdOverride(ctx, pool, "operator@example.com", pipeline.CreatePipelineDomainThresholdOverrideArgs{
 		Scope:          pipeline.TouchlessPipelineScope(),
 		DomainName:     "dom1",

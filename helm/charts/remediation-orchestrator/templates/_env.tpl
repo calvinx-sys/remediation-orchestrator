@@ -68,6 +68,8 @@ Every other mode requires UI auth, which refuses REPL sessions to a caller witho
 {{- if and $teleport .Values.auth.teleport.jwksUrl }}{{- $_ := set $env "MAESTRO_TELEPORT_JWKS_URL" .Values.auth.teleport.jwksUrl }}{{- end }}
 {{- if .Values.telemetry.metricsEndpoint }}{{- $_ := set $env "MAESTRO_OPEN_TELEMETRY_METRICS_DESTINATION" .Values.telemetry.metricsEndpoint }}{{- end }}
 {{- if .Values.telemetry.tracesEndpoint }}{{- $_ := set $env "MAESTRO_OPEN_TELEMETRY_TRACES_DESTINATION" .Values.telemetry.tracesEndpoint }}{{- end }}
+{{- /* Unset without mappings, so an extraEnvFrom source can still supply a site file. */ -}}
+{{- if include "remediation-orchestrator.siteConfig" . }}{{- $_ := set $env "MAESTRO_SITE_CONFIG_FILE" "/etc/remediation-orchestrator-site/site.toml" }}{{- end }}
 {{- if gt (int .Values.database.poolMaxConnections) 0 }}{{- $_ := set $env "MAESTRO_DB_POOL_MAX_CONNECTIONS" (toString (int .Values.database.poolMaxConnections)) }}{{- end }}
 {{- toJson $env -}}
 {{- end -}}

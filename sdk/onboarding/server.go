@@ -375,6 +375,10 @@ type createNewTenantRequest struct {
 	ModuleConfigsTOML   string              `json:"module_configs_toml,omitempty"` // Optional TOML form of module configs; each top-level table becomes a module entry. Set this or module_configs, not both.
 	ValidateOnly        bool                `json:"validate_only,omitempty"`       // If true, the handler only validates module_configs / module_configs_toml and returns a validation result without persisting anything. Other fields are not required in this mode.
 	PreserveAdvanced    bool                `json:"preserve_advanced_modules,omitempty"`
+	// CardModules names the modules the wizard's form cards will save next to
+	// module_configs_toml. Only validate_only reads it, so the Advanced Config
+	// check does not report a dependency that a card supplies.
+	CardModules []string `json:"card_modules,omitempty"`
 }
 
 // moduleConfigInput is one entry in the module_configs array.
@@ -430,7 +434,8 @@ func (m *moduleConfigInput) opaqueConverter() (modules.ModuleConfig, error) {
 }
 
 // moduleConfigsFromRequest converts each module_configs entry into a moduleConfigEntry
-// by dispatching to the registered module parser. Unregistered modules are rejected.
+// by dispatching to the registered module parser, or to the family config of a
+// member such as bcm_primary. Other unregistered names are rejected.
 // ModuleConfigsTOML, when set, is parsed in place of ModuleConfigs, and a
 // request that sets both is rejected.
 // Modules that declare dependencies via DependencyDeclarer must have those
@@ -464,9 +469,10 @@ func moduleConfigsFromRequestMode(req *createNewTenantRequest, preserveAdvanced 
 		if name == "" {
 			return nil, errors.New("each module_configs entry must have a non-empty module name")
 		}
+		_, hasForm := modules.GetModuleConfigDescriptor(name)
 		var cfg modules.ModuleConfig
 		var err error
-		if _, hasForm := modules.GetModuleConfigDescriptor(name); preserveAdvanced && !hasForm {
+		if preserveAdvanced && !hasForm {
 			cfg, err = m.opaqueConverter()
 		} else {
 			cfg, err = m.converter()
@@ -481,8 +487,10 @@ func moduleConfigsFromRequestMode(req *createNewTenantRequest, preserveAdvanced 
 		// would otherwise parse cleanly, get marked "Saved", and only fail when
 		// the activated config is loaded at runtime. Skip the empty `{}` the
 		// wizard sends for a default/dependency module so the incremental flow
-		// is not rejected before the user fills it in.
-		if hasConfigContent(m.Config) && len(modules.ListSmokeTestsForModule(name)) == 0 {
+		// is not rejected before the user fills it in. Only a form card gets
+		// that `{}`, so a table without a form, such as bcm_primary from
+		// Advanced Config, is validated even when empty.
+		if (hasConfigContent(m.Config) || !hasForm) && len(modules.ListSmokeTestsForModule(name)) == 0 {
 			if err := cfg.Validate(); err != nil {
 				return nil, fmt.Errorf("module_configs entry %q: %w", name, err)
 			}
@@ -492,10 +500,20 @@ func moduleConfigsFromRequestMode(req *createNewTenantRequest, preserveAdvanced 
 			Config: cfg,
 		})
 	}
-	if err := checkModuleDependencies(entries); err != nil {
+	if err := checkModuleDependencies(entries, cardModulesForCheck(req)...); err != nil {
 		return nil, err
 	}
 	return entries, nil
+}
+
+// cardModulesForCheck returns the modules the wizard's cards supply. Only a
+// validate_only request counts them: it checks Advanced Config alone, the step
+// save then sends cards and textarea together, and nothing it sees is stored.
+func cardModulesForCheck(req *createNewTenantRequest) []string {
+	if !req.ValidateOnly {
+		return nil
+	}
+	return req.CardModules
 }
 
 // hasConfigContent reports whether raw is a JSON object with at least one key.
@@ -512,14 +530,17 @@ func hasConfigContent(raw json.RawMessage) bool {
 // checkModuleDependencies verifies that every module in entries also has each
 // of its declared dependencies present. The error message lists each missing
 // dependency along with the module that requires it so callers can fix the
-// request in one shot.
-func checkModuleDependencies(entries []moduleConfigEntry) error {
+// request in one shot. A name in supplied counts as present without an entry.
+func checkModuleDependencies(entries []moduleConfigEntry, supplied ...string) error {
 	if len(entries) == 0 {
 		return nil
 	}
-	present := make(map[string]bool, len(entries))
+	present := make(map[string]bool, len(entries)+len(supplied))
 	for _, e := range entries {
 		present[e.Name] = true
+	}
+	for _, name := range supplied {
+		present[strings.TrimSpace(name)] = true
 	}
 	var missing []string
 	seen := map[string]bool{}

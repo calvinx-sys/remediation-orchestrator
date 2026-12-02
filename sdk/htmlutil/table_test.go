@@ -67,6 +67,42 @@ func TestTablePageErrors(t *testing.T) {
 	}
 }
 
+func TestTableFitWidth(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		for _, serveHTTP := range []bool{false, true} {
+			t.Run(fmt.Sprintf("enabled=%t/serveHTTP=%t", enabled, serveHTTP), func(t *testing.T) {
+				table, err := NewTable(TableOptions{
+					ID: "fit-width-table", BasePath: "/table",
+					FitWidth: enabled, ResizableColumns: true,
+					Columns: []Column{{ID: "name", Header: "Name", Field: "name"}},
+				}, &MockDataProvider{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(http.MethodGet, "/table", nil)
+				var body string
+				if serveHTTP {
+					rec := httptest.NewRecorder()
+					table.ServeHTTP(rec, req)
+					if rec.Code != http.StatusOK {
+						t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+					}
+					body = rec.Body.String()
+				} else {
+					rendered, err := table.RenderWithRequest(req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					body = string(rendered)
+				}
+				if strings.Contains(body, "data-fit-width") != enabled {
+					t.Errorf("fit-width attribute does not match option: %s", body)
+				}
+			})
+		}
+	}
+}
+
 func TestTablePageRejectsMalformedQuery(t *testing.T) {
 	table, err := NewTable(TableOptions{
 		ID:       "bad-query-table",

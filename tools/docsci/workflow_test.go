@@ -123,6 +123,74 @@ func TestFernPublishingIsolatesHistoricalCodeAndCredentials(t *testing.T) {
 	}
 }
 
+func TestFernSummaryIdentifiesValidatedRevisionBeforeApproval(t *testing.T) {
+	var workflow struct {
+		Jobs map[string]struct {
+			Needs       string     `yaml:"needs"`
+			Environment any        `yaml:"environment"`
+			Steps       []docsStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal(publicFile(t, ".github/workflows/fern.yml"), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	validate, publish := workflow.Jobs["validate"], workflow.Jobs["publish"]
+	if publish.Needs != "validate" || publish.Environment == nil {
+		t.Fatal("deployment approval must follow completed publication validation")
+	}
+	policyIndex, summaryIndex, artifactIndex := -1, -1, -1
+	var summary docsStep
+	for i, step := range validate.Steps {
+		switch step.Name {
+		case "Require current validation policy":
+			policyIndex = i
+		case "Summarize publication revision":
+			summaryIndex, summary = i, step
+		case "Upload validated documentation":
+			artifactIndex = i
+		}
+	}
+	if policyIndex < 0 || summaryIndex <= policyIndex || artifactIndex <= summaryIndex {
+		t.Fatal("publication summary must identify the independently validated revision before upload and approval")
+	}
+	if len(summary.Env) != 2 || summary.Env["DOCS_TARGET"] != "${{ inputs.target || 'preview' }}" || summary.Env["REVISION"] != "${{ steps.candidate.outputs.revision }}" {
+		t.Fatal("summary must use the validated SHA and publishing target without receiving publishing credentials")
+	}
+	if summary.If != "" || summary.Uses != "" || summary.Run == "" {
+		t.Fatal("both publication destinations must produce a revision summary")
+	}
+	for _, target := range []string{"preview", "production"} {
+		t.Run(target, func(t *testing.T) {
+			root := t.TempDir()
+			file := filepath.Join(root, "summary.md")
+			const earlier = "Earlier validation summary\n"
+			if err := os.WriteFile(file, []byte(earlier), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			revision := strings.Repeat("a", 40)
+			const server = "https://github.example.invalid"
+			const repository = "example/docs"
+			cmd := exec.Command("bash", "-euc", summary.Run)
+			cmd.Dir = root
+			cmd.Env = append(os.Environ(), "DOCS_TARGET="+target, "REVISION="+revision,
+				"GITHUB_SERVER_URL="+server, "GITHUB_REPOSITORY="+repository,
+				"GITHUB_STEP_SUMMARY="+file, "FERN_TOKEN=", "FERN_TOKEN_AUTHED=")
+			if output, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("publication summary: %v: %s", err, output)
+			}
+			contents, err := os.ReadFile(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(contents)
+			link := "[" + revision + "](" + server + "/" + repository + "/commit/" + revision + ")"
+			if !strings.HasPrefix(text, earlier) || !strings.Contains(text, target) || !strings.Contains(text, link) {
+				t.Fatalf("summary must append the publishing target and linked validated SHA: %s", text)
+			}
+		})
+	}
+}
+
 func TestFernHistoricalGenerationAndArtifactValidation(t *testing.T) {
 	var workflow struct {
 		Jobs map[string]struct {

@@ -42,6 +42,9 @@ func fieldDiagsGpuProdRunbook(ctx workflow.Context, m *Module, args *fieldDiagsG
 	if err != nil {
 		return nil, fmt.Errorf("failed to get node info: %v", err)
 	}
+	if err = checkHostname(string(args.nodeID), node.Hostname); err != nil {
+		return nil, err
+	}
 	logPath := filepath.Join(logOutputPath, fmt.Sprintf("%s-%s", node.Hostname, ts))
 	outputPath := filepath.Join(logOutputPath, fmt.Sprintf("%s-%s-fieldiag.out", node.Hostname, ts))
 

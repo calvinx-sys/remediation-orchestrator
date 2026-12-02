@@ -74,7 +74,7 @@ func TestTriageGpuTempHistory(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "test-node.mgmt",
+						"-H", "'test-node.mgmt'",
 						"-U", "admin",
 						"-P", "$REDFISH_PASSWORD",
 						"-L", "OPERATOR",
@@ -130,7 +130,7 @@ func TestTriageGpuTempHistory(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "test-node.mgmt",
+						"-H", "'test-node.mgmt'",
 						"-U", "admin",
 						"-P", "$REDFISH_PASSWORD",
 						"-L", "OPERATOR",
@@ -335,7 +335,7 @@ func TestTriageGpuTempHistory(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "test-node.mgmt",
+						"-H", "'test-node.mgmt'",
 						"-U", "admin",
 						"-P", "$REDFISH_PASSWORD",
 						"-L", "OPERATOR",
@@ -387,7 +387,7 @@ func TestTriageGpuTempHistory(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "test-node.mgmt",
+						"-H", "'test-node.mgmt'",
 						"-U", "admin",
 						"-P", "$REDFISH_PASSWORD",
 						"-L", "OPERATOR",
@@ -442,7 +442,7 @@ func TestTriageGpuTempHistory(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "test-node.mgmt",
+						"-H", "'test-node.mgmt'",
 						"-U", "admin",
 						"-P", "$REDFISH_PASSWORD",
 						"-L", "OPERATOR",

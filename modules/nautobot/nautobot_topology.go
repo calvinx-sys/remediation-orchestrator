@@ -69,12 +69,8 @@ type topologyProvider struct {
 	computeModels map[string]struct{}
 }
 
-func newTopologyProvider(a *nautobotActivities, pool *pgxpool.Pool, mc *ModuleConfig) (*topologyProvider, error) {
-	syncInterval, err := mc.TopologyConfig.Validate()
-	if err != nil {
-		return nil, err
-	}
-	vlans, computeModels, err := mc.deviceScope()
+func newTopologyProvider(a *nautobotActivities, pool *pgxpool.Pool, config *TopologyConfig, scope *DeviceScope) (*topologyProvider, error) {
+	syncInterval, err := config.Validate()
 	if err != nil {
 		return nil, err
 	}
@@ -83,9 +79,9 @@ func newTopologyProvider(a *nautobotActivities, pool *pgxpool.Pool, mc *ModuleCo
 	return &topologyProvider{
 		activities:    a,
 		pool:          pool,
-		vlans:         vlans,
+		vlans:         scope.Vlans,
 		syncInterval:  syncInterval,
-		computeModels: computeModels,
+		computeModels: scope.computeModelSet(),
 	}, nil
 }
 

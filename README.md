@@ -243,24 +243,49 @@ Every deployment requires the NRO service, Temporal, and PostgreSQL. Integration
 modules connect workflows to external systems as needed.
 
 ```mermaid
-flowchart LR
-    callers["Callers: operators, HTTP API, schedules, events"] -->|start| api["API and UI: scripts, runs, controls"]
-    subgraph maestro["Remediation Orchestrator service: one Go codebase, deployment-specific configuration"]
-        api --> core["Core: arguments, deduplication, circuit breakers"]
-        core --> worker["Temporal worker: script-workflow and activities"]
-        worker --> runtime["Starlark runtime and observability"]
+flowchart TB
+    callers["Callers:<br/>operators, HTTP API, schedules, events"]
+
+    subgraph maestro["Remediation Orchestrator service"]
+        api["API and UI:<br/>scripts, runs, controls"]
+        core["Core:<br/>arguments, deduplication, circuit breakers"]
+        worker["Temporal worker:<br/>script-workflow and activities"]
+        api --> core
+        core --> worker
     end
-    worker -->|call| modules["Optional modules"]
-    modules --> systems["External systems: Jira, Slurm, SSH, cloud APIs, and LLMs"]
-    runtime -. required .-> temporal["Temporal"]
-    runtime -. required .-> postgres["Postgres"]
+
+    temporal("Temporal:<br/>workflow engine")
+    modules["Optional modules"]
+    postgres[("PostgreSQL")]
+    systems["External systems:<br/>Jira, Slurm, SSH, cloud APIs, and LLMs"]
+
+    callers -->|start| api
+    worker -. required .-> temporal
+    worker -->|call| modules
+    worker -. required .-> postgres
+    modules --> systems
+
+    classDef caller fill:#E1D5E7,stroke:#9673A6,color:#000
+    classDef internal fill:#DAE8FC,stroke:#6C8EBF,color:#000
+    classDef optional fill:#FFF2CC,stroke:#D6B656,color:#000
+    classDef engine fill:#FFE6CC,stroke:#D79B00,color:#000
+    classDef database fill:#F8CECC,stroke:#B85450,color:#000
+
+    class callers,systems caller
+    class api,core,worker internal
+    class modules optional
+    class temporal engine
+    class postgres database
+
+    style maestro fill:#FFFFFF,stroke:#333
 ```
 
-- **NRO service:** One Go process contains the API/UI, Starlark runtime, and
-  Temporal worker. It accepts workflow starts, validates arguments and execution
-  controls, loads scripts, and runs them in a Temporal workflow context.
-- **Temporal:** Coordinates durable workflows and activities, including retries,
-  waits, and replay after worker restarts.
+- **NRO service:** One Go process contains the API and UI, the core, and the
+  Temporal worker, which runs scripts in the Starlark runtime. It accepts
+  workflow starts, validates arguments and execution controls, loads scripts,
+  and runs them in a Temporal workflow context.
+- **Temporal:** The workflow engine. Coordinates durable workflows and
+  activities, including retries, waits, and replay after worker restarts.
 - **PostgreSQL:** Stores scripts and versions, pinned dependency metadata,
   configuration, workflow run metadata, and indexed workflow events.
 

@@ -15,7 +15,7 @@ on:
         default: preview
         required: true
       release_tag:
-        description: Reviewed release or docs-only tag; required for production
+        description: Optional production release or docs-only tag; leave blank to publish this main revision
         type: string
         required: false
 
@@ -170,6 +170,14 @@ jobs:
           TRUSTED_REVISION: ${{ github.workflow_sha }}
         run: test "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${DEFAULT_BRANCH}" --jq '.object.sha')" = "$TRUSTED_REVISION"
 
+      - name: Summarize publication revision
+        env:
+          DOCS_TARGET: ${{ inputs.target || 'preview' }}
+          REVISION: ${{ steps.candidate.outputs.revision }}
+        run: |
+          printf '### Fern publication\n\nTarget: `%s`\n\nCommit: [%s](%s/%s/commit/%s)\n' \
+            "$DOCS_TARGET" "$REVISION" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$REVISION" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload validated documentation
         id: artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -260,4 +268,9 @@ jobs:
             fern generate --docs --preview --id remediation-orchestrator-staging --no-prompt
           fi
           printf 'url=%s\n' "$DOCS_URL" >> "$GITHUB_OUTPUT"
-          printf '[Open documentation](%s)\n' "$DOCS_URL" >> "$GITHUB_STEP_SUMMARY"
+          if [[ "$DOCS_TARGET" == production ]]; then
+            printf '[Published Fern origin](https://nvidia-remediation-orchestrator.docs.buildwithfern.com/remediation-orchestrator)\n\n' >> "$GITHUB_STEP_SUMMARY"
+            printf '[Canonical NVIDIA documentation](%s); verify after routing is activated.\n' "$DOCS_URL" >> "$GITHUB_STEP_SUMMARY"
+          else
+            printf '[Open documentation](%s)\n' "$DOCS_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi

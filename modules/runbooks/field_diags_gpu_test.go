@@ -381,6 +381,48 @@ func TestFieldDiagsGpuUploadOrdering(t *testing.T) {
 	}
 }
 
+func TestFieldDiagsGpuHostnameCheck(t *testing.T) {
+	t.Parallel()
+
+	stop := errors.New("synthetic stop")
+	for hostname, wantErr := range map[string]string{
+		"host1'$(id)'": "node node-1 has invalid hostname",
+		"":             stop.Error(),
+	} {
+		t.Run("hostname="+hostname, func(t *testing.T) {
+			directories := 0
+			m := &Module{
+				gpuFieldDiagSource: "diagnostics.example.invalid::bundle/synthetic",
+				nodeRegistry:       &mockRegistry{node: &noderegistry.DatacenterNode{Hostname: hostname}},
+				command: &mockCommandModule{executeCommandFunc: func(_ workflow.Context, a command.ExecuteCommandArgs) (*command.ExecuteCommandResult, error) {
+					t.Errorf("command ran: %q", a.Command)
+					return &command.ExecuteCommandResult{}, nil
+				}},
+				createDirectoryImpl: func(_ workflow.Context, _ *Module, a *CreateDirectoryArgs) (*CreateDirectoryResult, error) {
+					directories++
+					return nil, stop
+				},
+			}
+
+			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
+			env.ExecuteWorkflow(func(ctx workflow.Context) error {
+				_, err := fieldDiagsGpuProdRunbook(ctx, m, &fieldDiagsGpuArgs{config: &ClusterConfig{}, nodeID: NodeID("node-1")})
+				return err
+			})
+			if err := env.GetWorkflowError(); err == nil || !strings.Contains(err.Error(), wantErr) {
+				t.Errorf("fieldDiagsGpuProdRunbook() error = %v, want %q", err, wantErr)
+			}
+			wantDirectories := 0
+			if hostname == "" {
+				wantDirectories = 1
+			}
+			if directories != wantDirectories {
+				t.Errorf("directories created = %d, want %d", directories, wantDirectories)
+			}
+		})
+	}
+}
+
 func TestFieldDiagsGpuRequiresTestID(t *testing.T) {
 	t.Parallel()
 

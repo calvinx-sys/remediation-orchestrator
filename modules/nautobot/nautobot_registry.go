@@ -105,16 +105,12 @@ type registryProvider struct {
 	computeModels map[string]struct{}
 }
 
-func newRegistryProvider(a *nautobotActivities, mc *ModuleConfig) (*registryProvider, error) {
-	vlans, computeModels, err := mc.deviceScope()
-	if err != nil {
-		return nil, err
-	}
+func newRegistryProvider(a *nautobotActivities, scope *DeviceScope) *registryProvider {
 	return &registryProvider{
 		activities:    a,
-		vlans:         vlans,
-		computeModels: computeModels,
-	}, nil
+		vlans:         scope.Vlans,
+		computeModels: scope.computeModelSet(),
+	}
 }
 
 func (p *registryProvider) getRegistryNodes(ctx context.Context, args getRegistryNodesArgs) (*getRegistryNodesResult, error) {

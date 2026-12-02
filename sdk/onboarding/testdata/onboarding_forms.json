@@ -78,6 +78,136 @@
     "Dependencies": null
   },
   {
+    "ModuleName": "datainsight",
+    "DisplayName": "Data Insight",
+    "Description": "Copies selected PostgreSQL tables to Databricks Delta tables on a schedule",
+    "FieldGroups": [
+      {
+        "Label": "",
+        "Rows": [
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-zerobus-endpoint",
+                "JSONPath": "zerobus_endpoint",
+                "Label": "Zerobus Endpoint",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "The Databricks Zerobus REST endpoint that receives the rows. Snapshots run only when zerobus_endpoint, databricks_http_path and databricks_pat are all set. List the tables to copy in Advanced Config as [[datainsight.snapshot_tables]] entries, since a [datainsight] table there clashes with the one this form writes.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-workspace-url",
+                "JSONPath": "databricks_workspace_url",
+                "Label": "Databricks Workspace URL",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "The Databricks workspace URL. Required with zerobus_endpoint.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-workspace-id",
+                "JSONPath": "databricks_workspace_id",
+                "Label": "Databricks Workspace ID",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "The numeric workspace ID. Required with zerobus_endpoint.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-catalog",
+                "JSONPath": "databricks_catalog",
+                "Label": "Databricks Catalog",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "The Databricks catalog that holds the Delta tables. Required with zerobus_endpoint.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-schema",
+                "JSONPath": "databricks_schema",
+                "Label": "Databricks Schema",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "The schema in databricks_catalog that holds the Delta tables. Required with zerobus_endpoint.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-client-id",
+                "JSONPath": "databricks_client_id",
+                "Label": "Databricks Client ID",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "The service principal's OAuth client ID, used to ingest rows and granted access to each table. Required with zerobus_endpoint.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-client-secret",
+                "JSONPath": "databricks_client_secret",
+                "Label": "Databricks Client Secret",
+                "Type": "text",
+                "Placeholder": "e.g. {env:DATAINSIGHT_DATABRICKS_CLIENT_SECRET}",
+                "HelpText": "The OAuth secret for databricks_client_id. Required with zerobus_endpoint.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-http-path",
+                "JSONPath": "databricks_http_path",
+                "Label": "Databricks HTTP Path",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "The SQL warehouse HTTP path, such as /sql/1.0/warehouses/\u003cid\u003e, used to create the Delta tables. Snapshots need it.",
+                "Required": false
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "datainsight-databricks-pat",
+                "JSONPath": "databricks_pat",
+                "Label": "Databricks PAT",
+                "Type": "text",
+                "Placeholder": "e.g. {env:DATAINSIGHT_DATABRICKS_PAT}",
+                "HelpText": "The personal access token for the SQL warehouse. Snapshots need it.",
+                "Required": false
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "Dependencies": null
+  },
+  {
     "ModuleName": "history",
     "DisplayName": "History Module",
     "Description": "Issue tracking links for provider and Jira tickets",
@@ -1735,7 +1865,7 @@
                 "Label": "Object Store Module",
                 "Type": "text",
                 "Placeholder": "",
-                "HelpText": "Selects a configured objectstore module, objectstore or one named objectstore_\u003cname\u003e. The default is objectstore. A named store works only when editing a tenant, with its [objectstore_\u003cname\u003e] table in Advanced Config, since tenant creation cannot add that table.",
+                "HelpText": "Selects a configured objectstore module, objectstore or one named objectstore_\u003cname\u003e. The default is objectstore. A named store needs its [objectstore_\u003cname\u003e] table in Advanced Config.",
                 "Required": false
               }
             ]
@@ -1909,7 +2039,7 @@
                 "Label": "Identity File",
                 "Type": "text",
                 "Placeholder": "e.g. {jsonfile_as_file:/etc/secrets/...:svc-automation.privatekey}",
-                "HelpText": "Private key (or secret reference) for the default SSH connection profile; overrides the top-level private key for this profile",
+                "HelpText": "Path to the private-key file, or a secret reference that resolves to a file path, for the default SSH connection profile. When private_key_path is also set, the two must match.",
                 "Required": false
               }
             ]
@@ -1931,7 +2061,7 @@
                 "Label": "Known Hosts File",
                 "Type": "text",
                 "Placeholder": "e.g. /etc/maestro/ssh/known_hosts",
-                "HelpText": "known_hosts file for the default connection profile; leave blank to use the top-level known_hosts file",
+                "HelpText": "known_hosts file for the default connection profile. It does not inherit the top-level file. A blank value turns off host key verification for this profile and is valid only when the top-level known_hosts_file is also blank. A non-blank value is invalid when Allow Insecure Host Key is checked.",
                 "Required": false
               }
             ]
@@ -3194,6 +3324,48 @@
     ],
     "Dependencies": [
       "noderegistry"
+    ]
+  },
+  {
+    "ModuleName": "touchless",
+    "DisplayName": "Touchless",
+    "Description": "Runs spec-defined screen test pipelines on a Slurm, NICo or Kubernetes cluster",
+    "FieldGroups": [
+      {
+        "Label": "",
+        "Rows": [
+          {
+            "Fields": [
+              {
+                "ID": "touchless-platform",
+                "JSONPath": "platform",
+                "Label": "Platform",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "Names the scheduler this pipeline drives: slurm, nico or kubernetes. Its module must be configured too, and nico has no form yet, so a nico tenant is set up in TOML.",
+                "Required": true
+              }
+            ]
+          },
+          {
+            "Fields": [
+              {
+                "ID": "touchless-bcm-module",
+                "JSONPath": "bcm_module",
+                "Label": "BCM Module",
+                "Type": "text",
+                "Placeholder": "",
+                "HelpText": "Names the bcm module instance, such as bcm, that backs the cluster-manager health check. Leave it blank when the cluster runs none. A pipeline uses it only when its spec sets check_bcm.",
+                "Required": false
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "Dependencies": [
+      "screentest",
+      "history"
     ]
   }
 ]

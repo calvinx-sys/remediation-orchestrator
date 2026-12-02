@@ -6,6 +6,7 @@ package nico
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	nicopb "github.com/NVIDIA/infra-controller/rest-api/proto/core/gen/v1"
@@ -51,9 +52,10 @@ func (r *DpuPowerResult) Attrs() scriptrt.StarDict {
 }
 
 // validateDpuPowerTarget uses the same site-bound connection for validation and
-// dispatch. The existing power RPC cannot condition a restart on an Instance,
-// so any attached or ambiguous target is refused.
-func (a *adminClient) validateDpuPowerTarget(ctx context.Context, siteID string, req DpuTargetRequest) error {
+// dispatch. The existing power RPC cannot condition a restart on an Instance, so
+// an attached Instance is checked here, immediately before dispatch, and the
+// host must already be excluded from allocation.
+func (a *adminClient) validateDpuPowerTarget(ctx context.Context, siteID string, rest *client, req DpuTargetRequest) error {
 	if strings.TrimSpace(req.HostMachineID) == "" || strings.TrimSpace(req.DpuMachineID) == "" {
 		return dpuSafetyError("host_machine_id and dpu_machine_id are required")
 	}
@@ -94,8 +96,54 @@ func (a *adminClient) validateDpuPowerTarget(ctx context.Context, siteID string,
 	if err != nil {
 		return fmt.Errorf("read host instance identity: %w", err)
 	}
-	if instances == nil || len(instances.GetInstances()) != 0 {
+	attached := len(instances.GetInstances())
+	if instances == nil || attached > 1 || (attached == 1 && !req.AcknowledgeAttachedInstance) {
 		return dpuSafetyError("attached or ambiguous instance targets must be escalated for operator handling")
+	}
+	if attached == 0 {
+		if req.AcknowledgeAttachedInstance || req.ExpectedInstanceID != "" || req.ExpectedTenantID != "" {
+			return dpuSafetyError("unassigned host cannot carry attached-instance acknowledgement or expected IDs")
+		}
+		return nil
+	}
+	// The host health was read before the Instance, and Core refuses allocation
+	// while the hold is present, so no other Instance can attach between the
+	// Instance check and AdminPower. Recovery requires the same hold.
+	if !hostUpdateHeld(host) {
+		return dpuSafetyError("host with an attached instance must hold the host-update health override (HostUpdateInProgress with PreventAllocations) before a DPU restart")
+	}
+	if rest == nil {
+		return dpuSafetyError("NICo REST client is required to validate an attached instance tenant")
+	}
+	hostREST, err := rest.GetMachine(ctx, req.HostMachineID)
+	if err != nil {
+		return fmt.Errorf("read host tenant identity: %w", err)
+	}
+	if hostREST == nil || hostREST.ID != req.HostMachineID {
+		return dpuSafetyError("NICo REST host identity is mismatched")
+	}
+	return validateAttachedInstance(instances.GetInstances()[0], hostREST, req.ExpectedInstanceID, req.ExpectedTenantID)
+}
+
+func hostUpdateHeld(host *nicopb.Machine) bool {
+	for _, alert := range host.GetHealth().GetAlerts() {
+		if alert.GetId() == "HostUpdateInProgress" && slices.Contains(alert.GetClassifications(), "PreventAllocations") {
+			return true
+		}
+	}
+	return false
+}
+
+func validateAttachedInstance(instance *nicopb.Instance, host *Machine, expectedInstanceID, expectedTenantID string) error {
+	instanceID, tenantID, err := hostInstanceIdentity(host)
+	if err != nil {
+		return err
+	}
+	coreInstanceID := instance.GetId().GetValue()
+	tenantOrg := instance.GetConfig().GetTenant().GetTenantOrganizationId()
+	if coreInstanceID == "" || tenantOrg == "" || host.Tenant == nil || host.Tenant.Org != tenantOrg ||
+		instanceID != coreInstanceID || expectedInstanceID != coreInstanceID || expectedTenantID == "" || tenantID != expectedTenantID {
+		return dpuSafetyError("attached instance requires matching instance and tenant IDs")
 	}
 	return nil
 }
@@ -134,19 +182,13 @@ func (a *activities) DpuPowerActivity(ctx context.Context, args DpuPowerArgs) (r
 		outcome = "rejected"
 		return nil, dpuSafetyError("DPU remediation is disabled")
 	}
-	// Core's existing power RPC has no conditional instance/tenant fields.
-	// Attached targets must be escalated rather than bypassing that protection.
-	if args.AcknowledgeAttachedInstance || args.ExpectedInstanceID != "" || args.ExpectedTenantID != "" {
-		outcome = "rejected"
-		return nil, dpuSafetyError("DPU power does not support attached-instance targets; escalate for operator handling")
-	}
 	stage = "configuration"
 	adminClient, err := entry.grpcClient()
 	if err != nil {
 		return nil, err
 	}
 	outcome, stage = "preflight_failure", "preflight"
-	if err := adminClient.validateDpuPowerTarget(ctx, entry.siteID, args.DpuTargetRequest); err != nil {
+	if err := adminClient.validateDpuPowerTarget(ctx, entry.siteID, entry.client, args.DpuTargetRequest); err != nil {
 		outcome = dpuPreflightOutcome(err)
 		return nil, err
 	}
@@ -180,22 +222,26 @@ func (m *Module) registerDpuPowerActivity(w worker.Worker, moduleName string) {
 
 func (m *Module) addDpuPowerBinding(dict scriptrt.StarDict) {
 	dict["dpu_power"] = scriptrt.MakeStarFn(
-		"Submit a guarded GracefulRestart for one DPU on an unassigned host using the existing admin gRPC power operation. Admin gRPC and a configured site are required. Attached or ambiguous targets must be escalated. Acceptance is not completion; the workflow must observe the DPU going down and returning healthy. Ambiguous failures are never retried automatically. Example: nico.dpu_power('hall', 'host-id', 'dpu-id').accepted",
+		"Submit a guarded GracefulRestart for one DPU using the existing admin gRPC power operation. Admin gRPC and a configured site are required. A host with an Instance additionally requires the REST client and the host-update health override (HostUpdateInProgress with PreventAllocations, set by nico.health_override_add(data_hall, host_machine_id, \"host-update\")), held until recovery is observed, and is refused unless the caller acknowledges that Instance and its tenant UUID; multiple Instances are refused. A host without an Instance is refused when the acknowledgement or expected IDs are supplied. The caller decides whether restarting the DPU of an attached host is safe; the tenant state is not checked. Acceptance is not completion; the workflow must observe the DPU going down and returning healthy. Ambiguous failures are never retried automatically. Example: nico.dpu_power('hall', 'host-id', 'dpu-id').accepted",
 		[]scriptrt.Param{
 			{Name: "data_hall", Doc: dataHallParamDoc},
 			{Name: "host_machine_id", Doc: "Expected NICo host machine ID."},
 			{Name: "dpu_machine_id", Doc: "NICo DPU machine ID attached to that host."},
 			{Name: "site_id", Doc: "Expected site UUID; omit to use the configured NICo site.", Optional: true, Default: ""},
 			{Name: "incident_key", Doc: "Incident correlation key for audit records; does not grant approval or deduplicate the external action.", Optional: true, Default: ""},
+			{Name: "expected_instance_id", Doc: "Current attached instance ID, required for a host with an Instance.", Optional: true, Default: ""},
+			{Name: "expected_tenant_id", Doc: "Current owning tenant UUID, as returned in nico.validate_dpu_target(...).target.tenant_id; required for a host with an Instance.", Optional: true, Default: ""},
+			{Name: "acknowledge_attached_instance", Doc: "Explicit approval to restart the DPU of a host with the expected Instance.", Optional: true, Default: false},
 		},
 		[]scriptrt.Return{{Name: "result", Doc: "DpuPowerResult with .accepted, target identifiers, and .action."}},
-		func(ctx workflow.Context, dataHall, hostMachineID, dpuMachineID, siteID, incidentKey string) (*DpuPowerResult, error) {
+		func(ctx workflow.Context, dataHall, hostMachineID, dpuMachineID, siteID, incidentKey, expectedInstanceID, expectedTenantID string, acknowledgeAttachedInstance bool) (*DpuPowerResult, error) {
 			dataHall, err := m.routeDataHall(ctx, dataHall)
 			if err != nil {
 				return nil, err
 			}
 			result, err := m.dpuPowerActFn(ctx, DpuPowerArgs{DataHall: dataHall, IncidentKey: incidentKey, DpuTargetRequest: DpuTargetRequest{
 				HostMachineID: hostMachineID, DpuMachineID: dpuMachineID, SiteID: siteID,
+				ExpectedInstanceID: expectedInstanceID, ExpectedTenantID: expectedTenantID, AcknowledgeAttachedInstance: acknowledgeAttachedInstance,
 			}}).Get(ctx)
 			if err != nil {
 				temporalutil.EscalateIncident(ctx, err)

@@ -18,6 +18,7 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/history"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/noderegistry"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/slurm"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/authz"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/rbac"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/token"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
@@ -232,6 +233,52 @@ func TestMonitorNode_UsesRequestTenantContext(t *testing.T) {
 	}
 	if strings.Contains(string(configHTML), "tenant-b-config") {
 		t.Fatalf("config tab leaked tenant B config: %s", configHTML)
+	}
+}
+
+func TestMonitorNodeConfigTab_RequiresTenantWrite(t *testing.T) {
+	m, _ := setupTestModule(t)
+	az := authz.NewRBACAuthorizer()
+	mux := http.NewServeMux()
+	m.RegisterAuthorizedRoutes(authz.NewAuthorizedMux(mux, az))
+	handler := authz.WithAuthorizer(az, mux)
+
+	for _, tc := range []struct {
+		role    rbac.Role
+		allowed bool
+	}{
+		{role: rbac.RoleViewer},
+		{role: rbac.RoleOperator},
+		{role: rbac.RoleMaintainer},
+		{role: rbac.RoleAdmin, allowed: true},
+	} {
+		t.Run(tc.role.Name, func(t *testing.T) {
+			ctx := monitorTenantContextWithConfig(t.Context(), uuid.New(), "tenant-a", "tenant-a-config")
+			ctx = rbac.ContextWithRole(ctx, tc.role)
+			ctx = token.ContextWithClaims(ctx, &token.Claims{Subject: "test-user"})
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/monitor/node?nodeId=test-node", nil).WithContext(ctx))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("node page status = %d, want %d: %s", rec.Code, http.StatusOK, rec.Body.String())
+			}
+			if got := strings.Contains(rec.Body.String(), "/monitor/node/tab/config"); got != tc.allowed {
+				t.Fatalf("node page shows the config tab = %v, want %v", got, tc.allowed)
+			}
+
+			wantStatus := http.StatusForbidden
+			if tc.allowed {
+				wantStatus = http.StatusOK
+			}
+			rec = httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/monitor/node/tab/config?nodeId=test-node", nil).WithContext(ctx))
+			if rec.Code != wantStatus {
+				t.Fatalf("config tab status = %d, want %d: %s", rec.Code, wantStatus, rec.Body.String())
+			}
+			if got := strings.Contains(rec.Body.String(), "tenant-a-config"); got != tc.allowed {
+				t.Fatalf("config tab rendered the tenant config = %v, want %v", got, tc.allowed)
+			}
+		})
 	}
 }
 

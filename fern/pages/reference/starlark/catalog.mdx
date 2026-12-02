@@ -743,7 +743,10 @@ Queries and updates Nautobot inventory, with optional topology and node-registry
 [modules.nautobot]
 url = "https://nautobot.example.com"
 token = "{env:NAUTOBOT_TOKEN}"
+locations = ["hall-one", "hall-two"]
 ```
+
+- `locations` scopes script-level queries and is independent of `vlans`. Entries are free-form strings: surrounding whitespace is trimmed and the module does not check them against Nautobot, so use the same value form that your scripts pass to the GraphQL `location` filter (the example uses location names). Topology and registry providers still require at least one VLAN. Scripts read the configured list through `nautobot.get_device_scope().locations`.
 
 ### nebius
 

@@ -4,6 +4,8 @@
 // temporal-button component
 // Uses nve-elements: nve-button-group, nve-icon-button, nve-tooltip
 
+import { escapeHtml } from './html-utils'
+
 const SHARED_TOOLTIP_ID = 'temporal-button-shared-tooltip'
 
 // Custom SVG icons for temporal-related tools
@@ -223,7 +225,7 @@ class TemporalButton extends HTMLElement {
             return `
                 <nve-badge
                     color="${color}"
-                    ${targetAttribute}="${url}"
+                    ${targetAttribute}="${escapeHtml(url)}"
                     data-tooltip-content="${tooltip}"
                     interestfor="${SHARED_TOOLTIP_ID}"
                     style="cursor: pointer;">
@@ -234,7 +236,7 @@ class TemporalButton extends HTMLElement {
         return `
                 <nve-badge
                     color="${color}"
-                    ${targetAttribute}="${url}"
+                    ${targetAttribute}="${escapeHtml(url)}"
                     data-tooltip-content="${tooltip}"
                     interestfor="${SHARED_TOOLTIP_ID}"
                     style="cursor: pointer;">

@@ -103,6 +103,8 @@ func (s TouchlessSeam) ListClaimedNodes(ctx workflow.Context, dataHall, status s
 // touchless registers here because it reaches screentest only through this
 // seam, which keeps the touchless package free of the screentest module.
 func init() {
+	// An empty registration offers touchless in onboarding.
+	modules.RegisterModuleDescriptor("touchless", modules.ModuleRegistration{})
 	modules.RegisterConstruct("touchless", func(cfg *touchless.ModuleConfig, l *modules.Loader, _ modules.Infra, _ worker.Worker) (scriptrt.Module, error) {
 		platformName, err := cfg.PlatformModule()
 		if err != nil {

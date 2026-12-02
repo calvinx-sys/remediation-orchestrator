@@ -63,8 +63,8 @@ func collectRegistryNodes(t *testing.T, m *Module) *getRegistryNodesResult {
 	return result
 }
 
-// The device scope is shared by topology and registry, so it validates on the
-// parent config, and only when a consumer sub-table is present.
+// TestModuleConfigFleetScope verifies script scope validation and the providers'
+// VLAN requirement on the shared parent config.
 func TestModuleConfigFleetScope(t *testing.T) {
 	t.Parallel()
 
@@ -78,6 +78,12 @@ func TestModuleConfigFleetScope(t *testing.T) {
 		{name: "no vlans with topology", config: &ModuleConfig{TopologyConfig: &TopologyConfig{}}, wantErr: true},
 		{name: "blank vlan", config: &ModuleConfig{Vlans: []string{"v", " "}, RegistryConfig: &RegistryConfig{}}, wantErr: true},
 		{name: "blank compute model", config: &ModuleConfig{Vlans: []string{"v"}, ComputeModels: []string{" "}, RegistryConfig: &RegistryConfig{}}, wantErr: true},
+		{name: "locations only", config: &ModuleConfig{Locations: []string{" example-location "}}},
+		{name: "locations cannot replace registry vlans", config: &ModuleConfig{Locations: []string{"example-location"}, RegistryConfig: &RegistryConfig{}}, wantErr: true},
+		{name: "locations cannot replace topology vlans", config: &ModuleConfig{Locations: []string{"example-location"}, TopologyConfig: &TopologyConfig{}}, wantErr: true},
+		{name: "blank location", config: &ModuleConfig{Locations: []string{"example-location", " "}}, wantErr: true},
+		{name: "locations with blank compute model", config: &ModuleConfig{Locations: []string{"example-location"}, ComputeModels: []string{" "}}, wantErr: true},
+		{name: "blank vlan without provider", config: &ModuleConfig{Vlans: []string{" "}}, wantErr: true},
 		{name: "no consumers skips scope check", config: &ModuleConfig{}},
 	}
 	for _, tt := range tests {

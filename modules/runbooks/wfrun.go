@@ -43,7 +43,7 @@ const (
 	metricWfrunRetryTotal          = "maestro_wfrun_retry_total"
 )
 
-// Pattern to match safe characters in Name field: alphanumeric, hyphens, underscores, dots
+// Safe characters for wfrun names and for hostnames that reach shell commands: alphanumeric, hyphens, underscores, dots
 var safeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
 
 // wfrunVersionAtLeast checks if the given wfrun version is at least the specified minimum version.

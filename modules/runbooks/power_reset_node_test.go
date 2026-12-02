@@ -64,7 +64,7 @@ func TestPowerResetNode(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "host1.bmc.net",
+						"-H", "'host1.bmc.net'",
 						"-U", "user",
 						"-P", "pass",
 						"-L", "OPERATOR",
@@ -98,7 +98,7 @@ func TestPowerResetNode(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "host1.bmc.net",
+						"-H", "'host1.bmc.net'",
 						"-U", "user",
 						"-P", "pass",
 						"-L", "OPERATOR",
@@ -126,7 +126,7 @@ func TestPowerResetNode(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "host1.bmc.net",
+						"-H", "'host1.bmc.net'",
 						"-U", "user",
 						"-P", "pass",
 						"-L", "OPERATOR",
@@ -164,7 +164,7 @@ func TestPowerResetNode(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "host1.bmc.net",
+						"-H", "'host1.bmc.net'",
 						"-U", "user",
 						"-P", "pass",
 						"-L", "OPERATOR",
@@ -199,7 +199,7 @@ func TestPowerResetNode(t *testing.T) {
 					Command: "sudo",
 					Args: []string{
 						"ipmitool",
-						"-H", "host1.bmc.net",
+						"-H", "'host1.bmc.net'",
 						"-U", "user",
 						"-P", "pass",
 						"-L", "OPERATOR",

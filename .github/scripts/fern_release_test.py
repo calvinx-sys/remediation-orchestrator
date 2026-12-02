@@ -274,7 +274,7 @@ class Artifacts(unittest.TestCase):
         git(self.repo, "tag", "-f", "v1.2.3", "main")
         self.assertNotEqual(self.release("verify", revision=revision).returncode, 0)
 
-    def test_production_requires_released_default_branch_history(self):
+    def test_production_preserves_main_history_and_validates_optional_tags(self):
         self.prepare_history()
         git(self.repo, "checkout", "-q", "--orphan", "other")
         git(self.repo, "commit", "-qm", "unrelated history")
@@ -283,7 +283,7 @@ class Artifacts(unittest.TestCase):
         for tag, target, allowed in [
             ("v1.2.3", "production", True),
             ("docs-v1.2.3-1", "production", True),
-            ("", "production", False),
+            ("", "production", True),
             ("main", "production", False),
             ("v9.9.9", "production", False),
             ("v1.2.3", "preview", False),
@@ -291,6 +291,47 @@ class Artifacts(unittest.TestCase):
             with self.subTest(tag=tag, target=target):
                 result = self.release("select", target=target, tag=tag)
                 self.assertEqual(result.returncode == 0, allowed, result.stdout + result.stderr)
+
+    def test_tagless_production_uses_the_checked_out_workflow_revision(self):
+        self.prepare_history()
+        revision = git(self.repo, "rev-parse", "HEAD")
+        git(self.generation, "checkout", "-q", "--detach", revision)
+        write(self.repo, "fern/pages/guide.md", "# Future documentation\n")
+        git(self.repo, "commit", "-qam", "later main content")
+        later = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "checkout", "-q", "--detach", revision)
+
+        selected = self.release("select", tag="")
+        self.assertEqual(selected.returncode, 0, selected.stdout + selected.stderr)
+        self.assertIn(revision, selected.stdout)
+        self.assertNotIn(later, selected.stdout)
+        self.assertEqual(self.generate().returncode, 0)
+        result = self.release(tag="")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.release("verify", tag="", revision=revision).returncode, 0)
+        site = self.root / "site/fern"
+        self.assertEqual(
+            json.loads((site / "fern.config.json").read_text()), {"organization": "nvidia", "version": "5.168.0"}
+        )
+        expected = "# Guide\n[Build](" + SOURCE.replace("/main/", "/" + revision + "/") + ")\n"
+        self.assertEqual((site / "pages/guide.md").read_text(), expected)
+        self.assertNotEqual(self.release("verify", tag="", revision=later).returncode, 0)
+        git(self.repo, "checkout", "-q", "--detach", later)
+        self.assertNotEqual(self.release("verify", tag="", revision=revision).returncode, 0)
+
+    def test_off_main_tags_are_rejected_even_with_a_matching_release_branch(self):
+        self.prepare_history()
+        git(self.repo, "checkout", "-q", "-b", "release/1.2.4", "v1.2.3")
+        write(self.repo, "fern/pages/guide.md", "# Release-only guide\n")
+        git(self.repo, "commit", "-qam", "release-only content")
+        git(self.repo, "update-ref", "refs/remotes/origin/release/1.2.4", "HEAD")
+        for tag in ("v1.2.4", "docs-v1.2.4-1", "v1.2.4-rc.1"):
+            git(self.repo, "tag", tag)
+        git(self.repo, "checkout", "-q", "main")
+        for tag in ("v1.2.4", "docs-v1.2.4-1", "v1.2.4-rc.1"):
+            with self.subTest(tag=tag):
+                result = self.release("select", tag=tag)
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_preview_preserves_default_branch_source_links_and_authentication(self):
         self.prepare_history()

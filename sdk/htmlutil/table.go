@@ -297,6 +297,7 @@ type RowClassFormatter func(row any, allRows []any) string
 // TableOptions contains settings for creating a new table
 type TableOptions struct {
 	FitViewport           bool                      // Keeps headers and pagination visible by scrolling rows within the available main area.
+	FitWidth              bool                      // Fits resizable columns to the container, allowing overflow only when their minimum widths cannot fit.
 	ID                    string                    // Unique ID for the table (used for htmx targeting)
 	Name                  string                    // Stable logical table name for preferences; defaults to ID
 	Title                 string                    // Optional title displayed in the card header
@@ -443,6 +444,7 @@ type TableState struct {
 	GroupBy                   string             // Active group-by column ID
 	Groups                    []RowGroup         // Grouped row data (nil when not grouping)
 	FitViewport               bool               // Prevents partial renders from losing the viewport constraint chosen for the page.
+	FitWidth                  bool               // Constrains column widths consistently across full and partial renders.
 	Compact                   bool               // When true, grid min-height is omitted (from TableOptions.Compact)
 	ResizableColumns          bool               // When true, users can drag column edges to resize them (widths saved to localStorage)
 }
@@ -1168,6 +1170,7 @@ func (t *Table) RenderWithRequest(r *http.Request) (template.HTML, error) {
 		GroupBy:               req.GroupBy,
 		Groups:                groups,
 		FitViewport:           t.options.FitViewport,
+		FitWidth:              t.options.FitWidth,
 		Compact:               t.options.Compact,
 		ResizableColumns:      t.options.ResizableColumns,
 	}
@@ -1342,6 +1345,7 @@ func (t *Table) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		GroupBy:               req.GroupBy,
 		Groups:                groups,
 		FitViewport:           t.options.FitViewport,
+		FitWidth:              t.options.FitWidth,
 		Compact:               t.options.Compact,
 		ResizableColumns:      t.options.ResizableColumns,
 	}

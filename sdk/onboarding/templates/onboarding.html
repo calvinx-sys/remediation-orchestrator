@@ -1961,6 +1961,9 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
             function handleEdit(event) {
                 if (event.target && event.target.matches('input, select, textarea')) {
                     invalidateModuleChecks(moduleName)
+                    // A card can supply a dependency an Advanced Config table
+                    // declares, so recheck the textarea against the new cards.
+                    scheduleTOMLValidation(400)
                 }
             }
             card.addEventListener('input', handleEdit)
@@ -2437,6 +2440,9 @@ provider_issue_base_url = "https://provider.example.com/issues/"'
                     body: JSON.stringify({
                         validate_only: true,
                         module_configs_toml: value,
+                        // The step save sends these cards with the textarea,
+                        // so their modules count toward its dependencies.
+                        card_modules: buildCumulativeTOML().modules,
                         preserve_advanced_modules: wizardState.editing,
                     }),
                 })

@@ -9,6 +9,7 @@
     id="table-{{.ID}}"
     hx-swap="morph:innerHTML"
     {{if .FitViewport}}data-fit-viewport{{end}}
+    {{if .FitWidth}}data-fit-width{{end}}
     {{if .ResizableColumns}}data-resizable-columns{{end}}
     {{if .Preferences}}
     data-server-rendered-columns
@@ -487,16 +488,31 @@
                 position: absolute;
                 right: 0;
                 top: 0;
-                width: 4px;
+                width: 12px;
                 height: 100%;
                 cursor: col-resize;
                 user-select: none;
+                touch-action: none;
                 background: transparent;
                 z-index: 1;
             }
-            #table-{{.ID}} [data-col-resize-handle]:hover,
-            #table-{{.ID}} [data-col-resize-handle].dragging {
+            #table-{{.ID}} [data-col-resize-handle]::after {
+                content: '';
+                position: absolute;
+                right: 0;
+                top: 0;
+                width: 2px;
+                height: 100%;
+                pointer-events: none;
                 background: var(--nve-ref-border-color-muted);
+                opacity: 0;
+            }
+            #table-{{.ID}} [data-col-resize-disabled] [data-col-resize-handle] {
+                display: none;
+            }
+            #table-{{.ID}} nve-grid-column:hover [data-col-resize-handle]::after,
+            #table-{{.ID}} [data-col-resize-handle].dragging::after {
+                opacity: 1;
             }
             {{end}}
         </style>

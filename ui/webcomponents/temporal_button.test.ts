@@ -111,6 +111,26 @@ describe('temporal-button navigation', () => {
         )
     })
 
+    for (const iconOnly of [false, true]) {
+        test(`keeps quotes in the Grafana base path inside the attribute (icon-only=${iconOnly})`, () => {
+            const basePath =
+                'https://metrics.example/?orgId=1"><img id="injected">'
+            const element = render(iconOnly)
+            element.setAttribute('grafana-base-path', basePath)
+            const open = jest.spyOn(window, 'open').mockImplementation(() => {
+                return null
+            })
+
+            clickBadge(element, 'Grafana')
+
+            expect(element.querySelector('#injected')).toBeNull()
+            expect(open).toHaveBeenLastCalledWith(
+                `${basePath}&var-WorkflowID=tenant%3Aworkflow%2Fid&var-RunID=run%3Fattempt%3D1&from=now-7d&to=now`,
+                '_blank'
+            )
+        })
+    }
+
     test.each([
         '',
         'workflows/base',

@@ -117,12 +117,22 @@ func getSlurmConfigPath(ctx workflow.Context, m *Module, node noderegistry.Datac
 	return strings.TrimSpace(slurmConfResult.Stdout), nil
 }
 
-func datacenterNodesToCommaSeparated(hosts []*noderegistry.DatacenterNode) string {
+func checkHostname(nodeID, hostname string) error {
+	if hostname != "" && !safeNamePattern.MatchString(hostname) {
+		return fmt.Errorf("node %s has invalid hostname %q", nodeID, hostname)
+	}
+	return nil
+}
+
+func datacenterNodesToCommaSeparated(hosts []*noderegistry.DatacenterNode) (string, error) {
 	hostnames := make([]string, 0, len(hosts))
 	for _, host := range hosts {
+		if err := checkHostname(host.DatacenterNodeID, host.Hostname); err != nil {
+			return "", err
+		}
 		hostnames = append(hostnames, host.Hostname)
 	}
-	return strings.Join(hostnames, ",")
+	return strings.Join(hostnames, ","), nil
 }
 
 func renderTemplate(templateString string, vars any) (string, error) {
@@ -272,6 +282,11 @@ func MNSTIperfTestImpl(
 		wfrunTimeout = 30 * time.Minute
 	}
 
+	nodeList, err := datacenterNodesToCommaSeparated(args.Hosts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build MNST node list: %w", err)
+	}
+
 	syslog_slice(ctx, m, args.Hosts, "MNST | Iperf Start")
 
 	// Write a static SQFS out to each of the test hosts containing iperf so we don't hit the registry for every test call
@@ -331,7 +346,7 @@ func MNSTIperfTestImpl(
 				--tests='%s' \
 				--output-file='/logs/extended_results.json' \
 				--startup-command='numactl --cpunodebind=0 --localalloc enroot start --mount="/tmp:/tmp" %s' \
-				--json%s`, datacenterNodesToCommaSeparated(args.Hosts), config.Tests, imageSqfs, knownHostsArg) + mnstIperfResultsFromExtended,
+				--json%s`, nodeList, config.Tests, imageSqfs, knownHostsArg) + mnstIperfResultsFromExtended,
 			IgnoreOutput: true,
 		},
 	})
@@ -426,6 +441,11 @@ func MNSTNVLinkTestImpl(
 		return nil, fmt.Errorf("failed to parse config.wfrunTimeout: %w", err)
 	}
 
+	nodeList, err := datacenterNodesToCommaSeparated(args.Hosts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build MNST node list: %w", err)
+	}
+
 	slurmConfigPath, err := getSlurmConfigPath(ctx, m, *orchestratorNode)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve cluster slurm configuration file path: %w", err)
@@ -473,7 +493,7 @@ func MNSTNVLinkTestImpl(
 		SlurmTimeout:     config.SlurmTimeout,
 		SlurmAccount:     "root",
 		SlurmReservation: config.SlurmReservation,
-		NodeList:         datacenterNodesToCommaSeparated(args.Hosts),
+		NodeList:         nodeList,
 		PytorchImage:     config.PytorchImage,
 		NcclTests:        config.NCCLTests,
 		NcclTestsArgs:    config.NCCLTestsArgs,
@@ -603,6 +623,11 @@ func MNSTMegatronTestImpl(
 		return nil, fmt.Errorf("failed to parse config.wfrunTimeout: %w", err)
 	}
 
+	nodeList, err := datacenterNodesToCommaSeparated(args.Hosts)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build MNST node list: %w", err)
+	}
+
 	slurmConfigPath, err := getSlurmConfigPath(ctx, m, *orchestratorNode)
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve cluster slurm configuration file path: %w", err)
@@ -650,7 +675,7 @@ func MNSTMegatronTestImpl(
 		SlurmTimeout:     config.SlurmTimeout,
 		SlurmAccount:     "root",
 		SlurmReservation: config.SlurmReservation,
-		NodeList:         datacenterNodesToCommaSeparated(args.Hosts),
+		NodeList:         nodeList,
 		PytorchImage:     config.PytorchImage,
 		MegatronArgs:     config.MegatronArgs,
 		PretrainGPT:      config.PretrainGPT,

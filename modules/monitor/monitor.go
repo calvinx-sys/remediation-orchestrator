@@ -269,6 +269,11 @@ func (m *Module) RegisterAuthorizedRoutes(mux *authz.AuthorizedMux) {
 	mux.HandleFunc("GET /monitor", rbac.ScopeNodeView, m.monitorOverview)
 	mux.HandleFunc("GET /monitor/node", rbac.ScopeNodeView, m.monitorNode)
 	mux.HandleFunc("GET /monitor/node/tab/{tabId}", rbac.ScopeNodeView, m.getNodeTabContent)
+	// The config tab shows the raw tenant TOML, which the tenant config API also limits to tenant:write.
+	mux.HandleFunc("GET /monitor/node/tab/config", rbac.ScopeTenantWrite, func(w http.ResponseWriter, r *http.Request) {
+		r.SetPathValue("tabId", "config")
+		m.getNodeTabContent(w, r)
+	})
 }
 
 // monitorOverview serves the /monitor endpoint
@@ -370,7 +375,9 @@ func (m *Module) monitorNode(w http.ResponseWriter, r *http.Request) {
 	tabsID := fmt.Sprintf("node-tabs-%s", node.NodeID)
 	tabItems := []htmlutil.Tab{
 		{ID: "history", Label: "History"},
-		{ID: "config", Label: "Config"},
+	}
+	if rbac.Allowed(r.Context(), rbac.ScopeTenantWrite) {
+		tabItems = append(tabItems, htmlutil.Tab{ID: "config", Label: "Config"})
 	}
 	// Add Workflow Timeline tab if workflow ID exists
 	if node.WorkflowID != "" {

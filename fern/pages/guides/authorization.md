@@ -71,7 +71,7 @@ Scopes identify the permission required by an action. The following table lists 
 | REPL | `repl:read` | Viewer | View REPL content. |
 | REPL | `repl:write` | Operator | Run REPL actions. Only the user who started a session can send code to it, cancel its cells or rename it. |
 | Tenants | `tenant:read` | Operator | View tenant information. |
-| Tenants | `tenant:write` | Admin | Update an existing tenant's configuration. |
+| Tenants | `tenant:write` | Admin | View the raw configuration and update an existing tenant's configuration. |
 | Feature flags | `featureflag:read` | Viewer | View feature flags. |
 | Feature flags | `featureflag:update` | Operator | Update an existing non-system feature flag. |
 | Feature flags | `featureflag:admin` | Maintainer | Create or delete non-system feature flags, and update system flags such as `maintenance_mode` (also requires `featureflag:update`). |
@@ -105,6 +105,8 @@ If `MAESTRO_SITE_ADMIN_GROUPS` is empty, no user receives `site:admin`. When aut
 A site-wide RBAC file grants roles in every tenant without repeating the same mapping in each tenant's configuration. Use it for identities that need the same role everywhere, such as a platform operations group or a reporting client.
 
 Set `MAESTRO_SITE_CONFIG_FILE` (or the `--site-config` flag) to the path of a deployment-managed TOML file. In a container, use an absolute path to the mounted file. The file is read only when `MAESTRO_AUTHORIZATION_PROVIDER=rbac`, and only at startup, so restart Remediation Orchestrator after changing it.
+
+With the Helm chart, list the mappings under `auth.siteRoleMappings` instead. The chart writes and mounts the file, sets the variable and restarts the pods when the mappings change.
 
 The file supports the same mapping types as tenant RBAC:
 

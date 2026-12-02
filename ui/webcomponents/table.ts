@@ -609,8 +609,13 @@ export class Table {
             this.vignetteResizeObserver = new ResizeObserver(() => {
                 update(scrollbox)
                 updateLayout()
+                if (this.tableEl.hasAttribute('data-fit-width')) {
+                    this.scheduleEnsureFlexFillerColumn()
+                }
             })
             this.vignetteResizeObserver.observe(scrollbox)
+            if (cardContent && this.tableEl.hasAttribute('data-fit-width'))
+                this.vignetteResizeObserver.observe(cardContent)
             if (main) this.vignetteResizeObserver.observe(main)
             if (grid) this.vignetteResizeObserver.observe(grid)
             if (cardHeader) this.vignetteResizeObserver.observe(cardHeader)
@@ -752,32 +757,49 @@ export class Table {
         this.scheduleEnsureFlexFillerColumn()
     }
 
-    private saveResizedColumnWidth(col: HTMLElement): void {
-        const colId = col.getAttribute('data-col-id')
-        const width = col.getAttribute('width')
-        if (!colId || colId.startsWith('_')) return
+    private saveResizedColumnWidths(columns: HTMLElement[]): void {
+        const saved = this.getSavedColumnWidths()
+        for (const col of columns) {
+            const colId = col.getAttribute('data-col-id')
+            const width = col.getAttribute('width')
+            if (
+                !colId ||
+                colId.startsWith('_') ||
+                width === '0' ||
+                width === '0px'
+            )
+                continue
 
-        if (this.tableName !== null) {
             const px = this.parsePxWidth(width)
             const basePx = this.parsePxWidth(
                 col.getAttribute('data-col-base-width')
             )
-            const preference = { ...(this.preferenceColumns[colId] ?? {}) }
-            if (
+            const overridden =
                 px !== null &&
                 px >= Table.MIN_COLUMN_WIDTH_PX &&
                 px <= Table.MAX_COLUMN_WIDTH_PX &&
                 px !== basePx
-            ) {
-                preference.widthPx = Math.round(px)
+
+            if (this.tableName !== null) {
+                const preference = { ...(this.preferenceColumns[colId] ?? {}) }
+                if (overridden) {
+                    preference.widthPx = Math.round(px)
+                } else {
+                    delete preference.widthPx
+                }
+                if (Object.keys(preference).length === 0) {
+                    delete this.preferenceColumns[colId]
+                } else {
+                    this.preferenceColumns[colId] = preference
+                }
+            } else if (overridden && width) {
+                saved[colId] = width
             } else {
-                delete preference.widthPx
+                delete saved[colId]
             }
-            if (Object.keys(preference).length === 0) {
-                delete this.preferenceColumns[colId]
-            } else {
-                this.preferenceColumns[colId] = preference
-            }
+        }
+
+        if (this.tableName !== null) {
             this.schedulePreferenceSave()
             if (this.preferenceSaveTimer !== null) {
                 clearTimeout(this.preferenceSaveTimer)
@@ -785,19 +807,6 @@ export class Table {
             }
             void this.flushPreferenceSave()
             return
-        }
-
-        const saved = this.getSavedColumnWidths()
-        const px = this.parsePxWidth(width)
-        if (px != null && width) {
-            const baseWidth = col.getAttribute('data-col-base-width')
-            if (baseWidth && width === baseWidth) {
-                delete saved[colId]
-            } else {
-                saved[colId] = width
-            }
-        } else {
-            delete saved[colId]
         }
 
         if (Object.keys(saved).length === 0) {
@@ -869,13 +878,30 @@ export class Table {
                 'nve-grid-column[data-col-id]'
             )
         )
-        const dataCols = allCols.filter((col) => {
-            const colId = col.getAttribute('data-col-id')
-            if (!colId || colId.startsWith('_')) return false
-            const width = col.getAttribute('width')
-            return width !== '0' && width !== '0px'
-        })
+        const dataCols = Table.visibleDataColumns(allCols)
         if (dataCols.length === 0) return
+
+        if (this.tableEl.hasAttribute('data-fit-width')) {
+            // Each divider between two data columns has one handle, on the
+            // left column. The last column ends at the container edge.
+            const lastColumn = dataCols[dataCols.length - 1]
+            for (const col of allCols) {
+                col.toggleAttribute(
+                    'data-col-resize-disabled',
+                    col === lastColumn
+                )
+            }
+
+            const scrollbox = this.tableEl
+                .querySelector('nve-grid')
+                ?.shadowRoot?.querySelector<HTMLElement>('[part="_scrollbox"]')
+            this.fitColumnWidths(
+                allCols,
+                dataCols,
+                Math.min(available, scrollbox?.clientWidth || available)
+            )
+            return
+        }
 
         const saved = this.getSavedColumnWidths()
         const hasSavedWidth = (col: HTMLElement): boolean => {
@@ -942,6 +968,122 @@ export class Table {
         }
     }
 
+    /** Data columns that are not hidden, in display order. */
+    private static visibleDataColumns(columns: HTMLElement[]): HTMLElement[] {
+        return columns.filter((col) => {
+            const colId = col.getAttribute('data-col-id')
+            if (!colId || colId.startsWith('_')) return false
+            const width = col.getAttribute('width')
+            return width !== '0' && width !== '0px'
+        })
+    }
+
+    private columnMinimumWidths(columns: HTMLElement[]): number[] {
+        const firstRow = this.tableEl.querySelector(
+            'nve-grid-row[data-row-index]'
+        )
+        const cellMinimums = new Map(
+            Array.from(
+                firstRow?.querySelectorAll<HTMLElement>(
+                    'nve-grid-cell[data-col-id]'
+                ) ?? [],
+                (cell) => {
+                    return [
+                        cell.dataset.colId,
+                        parseFloat(getComputedStyle(cell).minWidth) || 0,
+                    ]
+                }
+            )
+        )
+        return columns.map((col) => {
+            return Math.ceil(
+                Math.max(
+                    Table.MIN_COLUMN_WIDTH_PX,
+                    parseFloat(getComputedStyle(col).minWidth) || 0,
+                    cellMinimums.get(col.dataset.colId) ?? 0,
+                    Number(
+                        Table.MINMAX_MIN_RE.exec(
+                            col.dataset.colBaseWidth ?? ''
+                        )?.[1] ?? 0
+                    )
+                )
+            )
+        })
+    }
+
+    private fitColumnWidths(
+        allColumns: HTMLElement[],
+        columns: HTMLElement[],
+        available: number
+    ): void {
+        const minimums = this.columnMinimumWidths(columns)
+        const widths = columns.map((col, index) => {
+            return Math.max(
+                minimums[index],
+                Math.round(
+                    this.parsePxWidth(col.getAttribute('width')) ??
+                        col.getBoundingClientRect().width
+                )
+            )
+        })
+        const reserved = allColumns
+            .filter((col) => {
+                return (
+                    !columns.includes(col) &&
+                    col.getAttribute('width') !== '0' &&
+                    col.getAttribute('width') !== '0px'
+                )
+            })
+            .reduce((sum, col) => {
+                return (
+                    sum +
+                    (this.parsePxWidth(col.getAttribute('width')) ??
+                        col.getBoundingClientRect().width)
+                )
+            }, 0)
+        const minimumTotal = minimums.reduce((sum, width) => {
+            return sum + width
+        }, 0)
+        // Preserve minimums when a narrow viewport cannot contain every column.
+        const budget = Math.max(minimumTotal, Math.floor(available - reserved))
+
+        let excess =
+            widths.reduce((sum, width) => {
+                return sum + width
+            }, 0) - budget
+        let capacity = widths.reduce((sum, width, index) => {
+            return sum + width - minimums[index]
+        }, 0)
+        for (let index = 0; index < columns.length && excess > 0; index++) {
+            const room = widths[index] - minimums[index]
+            if (room <= 0) continue
+            const reduction = Math.min(
+                room,
+                Math.ceil((excess * room) / capacity)
+            )
+            widths[index] -= reduction
+            excess -= reduction
+            capacity -= room
+        }
+
+        const flexIndex = columns.findIndex((col) => {
+            return (col.dataset.colBaseWidth ?? '').includes('1fr')
+        })
+        const fillerIndex = flexIndex >= 0 ? flexIndex : columns.length - 1
+        widths[fillerIndex] += Math.max(
+            0,
+            budget -
+                widths.reduce((sum, width) => {
+                    return sum + width
+                }, 0)
+        )
+        for (const [index, col] of columns.entries()) {
+            const width = `${widths[index]}px`
+            if (col.getAttribute('width') !== width)
+                col.setAttribute('width', width)
+        }
+    }
+
     private setupColumnResize(): void {
         if (!this.tableEl.hasAttribute('data-resizable-columns')) return
         this.tableEl.addEventListener(
@@ -956,6 +1098,11 @@ export class Table {
 
         const col = handle.closest('nve-grid-column')
         if (!(col instanceof HTMLElement)) return
+
+        if (this.tableEl.hasAttribute('data-fit-width')) {
+            this.startDividerResize(e, handle, col)
+            return
+        }
 
         e.preventDefault()
         handle.classList.add('dragging')
@@ -991,12 +1138,117 @@ export class Table {
             }
             this.pendingFlexFillerResizedCol = undefined
             this.ensureFlexFillerColumn(col)
-            this.saveResizedColumnWidth(col)
+            this.saveResizedColumnWidths([col])
         }
 
         handle.addEventListener('pointermove', onMove)
         handle.addEventListener('pointerup', onUp)
         handle.addEventListener('pointercancel', onUp)
+    }
+
+    /**
+     * Drags the divider on the right edge of `col` in a fit-width table.
+     * Every move starts from the widths at pointer down, so dragging back
+     * restores them and growing and shrinking follow the same rule.
+     */
+    private startDividerResize(
+        e: PointerEvent,
+        handle: HTMLElement,
+        col: HTMLElement
+    ): void {
+        // Start from the fitted widths, not from a fit still waiting for a frame.
+        if (this.flexFillerRaf != null) {
+            cancelAnimationFrame(this.flexFillerRaf)
+            this.flexFillerRaf = null
+        }
+        this.pendingFlexFillerResizedCol = undefined
+        this.ensureFlexFillerColumn()
+
+        const columns = Table.visibleDataColumns(
+            Array.from(this.getColumnsById().values())
+        )
+        const divider = columns.indexOf(col)
+        // The last column ends at the container edge and has no divider.
+        if (divider < 0 || divider === columns.length - 1) return
+
+        e.preventDefault()
+        handle.classList.add('dragging')
+        handle.setPointerCapture(e.pointerId)
+
+        const startX = e.clientX
+        const minimums = this.columnMinimumWidths(columns)
+        const startWidths = columns.map((column) => {
+            return (
+                this.parsePxWidth(column.getAttribute('width')) ??
+                Math.round(column.getBoundingClientRect().width)
+            )
+        })
+
+        const onMove = (moveEvent: PointerEvent): void => {
+            const widths = Table.moveDivider(
+                startWidths,
+                minimums,
+                divider,
+                Math.round(moveEvent.clientX - startX)
+            )
+            for (const [index, column] of columns.entries()) {
+                const width = `${widths[index]}px`
+                if (column.getAttribute('width') !== width)
+                    column.setAttribute('width', width)
+            }
+        }
+
+        const onUp = (): void => {
+            handle.classList.remove('dragging')
+            handle.removeEventListener('pointermove', onMove)
+            handle.removeEventListener('pointerup', onUp)
+            handle.removeEventListener('pointercancel', onUp)
+            this.saveResizedColumnWidths(columns)
+        }
+
+        handle.addEventListener('pointermove', onMove)
+        handle.addEventListener('pointerup', onUp)
+        handle.addEventListener('pointercancel', onUp)
+    }
+
+    /**
+     * Returns the widths after moving the divider between columns `divider`
+     * and `divider + 1` by `delta` pixels. The column behind the divider
+     * grows; the columns ahead of it shrink, nearest first, down to their
+     * minimums. The total width does not change.
+     */
+    private static moveDivider(
+        widths: number[],
+        minimums: number[],
+        divider: number,
+        delta: number
+    ): number[] {
+        const next = [...widths]
+        const grower = delta > 0 ? divider : divider + 1
+        const ahead: number[] = []
+        if (delta > 0) {
+            for (let index = divider + 1; index < widths.length; index++)
+                ahead.push(index)
+        } else {
+            for (let index = divider; index >= 0; index--) ahead.push(index)
+        }
+        const room = function columnRoom(index: number): number {
+            return Math.max(0, widths[index] - minimums[index])
+        }
+        let remaining = Math.min(
+            Math.abs(delta),
+            ahead.reduce((sum, index) => {
+                return sum + room(index)
+            }, 0),
+            Math.max(0, Table.MAX_COLUMN_WIDTH_PX - widths[grower])
+        )
+        next[grower] += remaining
+        for (const index of ahead) {
+            const take = Math.min(remaining, room(index))
+            next[index] -= take
+            remaining -= take
+        }
+        return next
     }
 
     private finishTableRequest(sequence: number): void {

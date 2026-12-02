@@ -293,6 +293,9 @@ func indent(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 	return starlark.String(buf.String()), nil
 }
 
+// maxNestingDepth stops deeply nested input from overflowing the Go stack.
+const maxNestingDepth = 10000
+
 func decode(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, kwargs []starlark.Tuple) (v starlark.Value, err error) {
 	var s string
 	var d starlark.Value
@@ -322,6 +325,7 @@ func decode(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 	}
 
 	i := 0
+	depth := 0
 
 	// skipSpace consumes leading spaces, and reports whether there is more input.
 	skipSpace := func() bool {
@@ -411,6 +415,10 @@ func decode(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 			var elems []starlark.Value
 
 			i++ // '['
+			depth++
+			if depth > maxNestingDepth {
+				fail("input nests deeper than %d levels", maxNestingDepth)
+			}
 			b = next()
 			if b != ']' {
 				for {
@@ -427,6 +435,7 @@ func decode(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 				}
 			}
 			i++ // ']'
+			depth--
 			return starlark.NewList(elems)
 
 		case '{':
@@ -434,6 +443,10 @@ func decode(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 			dict := new(starlark.Dict)
 
 			i++ // '{'
+			depth++
+			if depth > maxNestingDepth {
+				fail("input nests deeper than %d levels", maxNestingDepth)
+			}
 			b = next()
 			if b != '}' {
 				for {
@@ -459,6 +472,7 @@ func decode(thread *starlark.Thread, b *starlark.Builtin, args starlark.Tuple, k
 				}
 			}
 			i++ // '}'
+			depth--
 			return dict
 
 		default:

@@ -223,8 +223,8 @@ func (m *Module) runHobbitsSnstTest(ctx workflow.Context, args *SingleNodeValida
 		accountArg = " --slurm-account " + quoteSSHArgument(args.config.HobbitsSlurmAccount)
 	}
 	cmd := buildHobbitsTestCommand(args.config.HobbitsPath,
-		fmt.Sprintf("python3 %s --target-node '%s'%s --ng-validator-presigned-post '%s' --ng-validator-extra-prefix '%s' --slurm-reservation '%s'%s",
-			spec.script, targetNode.Hostname, spec.extraArgs, presignedPostBase64, extraPrefix, args.config.SnstSlurmReservation, accountArg))
+		fmt.Sprintf("python3 %s --target-node %s%s --ng-validator-presigned-post '%s' --ng-validator-extra-prefix '%s' --slurm-reservation '%s'%s",
+			spec.script, quoteSSHArgument(targetNode.Hostname), spec.extraArgs, presignedPostBase64, extraPrefix, args.config.SnstSlurmReservation, accountArg))
 	execResult, err := m.ssh.ExecuteCommand(ctx, command.ExecuteCommandArgs{
 		NodeID:  args.config.ScontrolNodeID,
 		Command: cmd,

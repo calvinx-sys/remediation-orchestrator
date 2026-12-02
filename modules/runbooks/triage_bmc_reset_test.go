@@ -63,7 +63,7 @@ func TestTriageBmcReset(t *testing.T) {
 					Args: []string{
 						"ipmitool",
 						"-H",
-						"test-node.mgmt",
+						"'test-node.mgmt'",
 						"-U",
 						"admin",
 						"-P",
@@ -110,7 +110,7 @@ func TestTriageBmcReset(t *testing.T) {
 					Args: []string{
 						"ipmitool",
 						"-H",
-						"test-node.mgmt",
+						"'test-node.mgmt'",
 						"-U",
 						"admin",
 						"-P",
@@ -206,7 +206,7 @@ func TestTriageBmcReset(t *testing.T) {
 					Args: []string{
 						"ipmitool",
 						"-H",
-						"test-node.mgmt",
+						"'test-node.mgmt'",
 						"-U",
 						"admin",
 						"-P",
@@ -237,7 +237,7 @@ func TestTriageBmcReset(t *testing.T) {
 					Args: []string{
 						"ipmitool",
 						"-H",
-						"test-node.mgmt",
+						"'test-node.mgmt'",
 						"-U",
 						"admin",
 						"-P",

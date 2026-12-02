@@ -26,7 +26,7 @@ type waitForSuccessExecutor interface {
 	WaitForSuccess(ctx workflow.Context, args WaitForSuccessArgs) (*WaitForSuccessResult, error)
 }
 
-// ShellQuote is for values interpolated into shell command strings when the caller cannot use Args.
+// ShellQuote is for values interpolated into a remote shell command, Args included, since the SSH module joins Args into one shell line.
 func ShellQuote(value string) string {
 	return shellquote.Quote(value)
 }

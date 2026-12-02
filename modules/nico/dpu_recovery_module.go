@@ -60,7 +60,7 @@ func (m *Module) addDpuRecoveryBindings(dict scriptrt.StarDict) {
 		},
 	)
 	dict["wait_for_dpu_recovery"] = scriptrt.MakeStarFn(
-		"Observe recovery without submitting power, reprovision, or rollback actions. Call immediately after the action within the same host-claim owner workflow. Requires NICo REST and site-bound admin gRPC, enabled remediation, an unassigned allocation-protected host, and an explicit reviewed policy. Restart requires an observed down/up sequence; firmware requires the complete host DPU set, pending firmware requests timestamped within the accepted Set receipt window then clearance, expected inventory, and fresh stable health. A result with recovered=False is an operator escalation; retain the claim and fail the caller workflow with result.reason and result.details. Only a recovered typed result may be passed to claim.complete_dpu_recovery. Example: result = nico.wait_for_dpu_recovery('hall', 'site-id', 'host-id', ['dpu-id'], incident_key, 'restart', policy).",
+		"Observe recovery without submitting power, reprovision, or rollback actions. Call immediately after the action within the same host-claim owner workflow. Requires NICo REST and site-bound admin gRPC, enabled remediation, an allocation-protected host, and an explicit reviewed policy. The host must be unassigned unless a restart passes the instance and tenant IDs confirmed to nico.dpu_power; every poll then requires that same instance and tenant, or an unassigned host if the instance was released. Restart requires an observed down/up sequence; firmware requires the complete host DPU set, pending firmware requests timestamped within the accepted Set receipt window then clearance, expected inventory, and fresh stable health. A result with recovered=False is an operator escalation; retain the claim and fail the caller workflow with result.reason and result.details. Only a recovered typed result may be passed to claim.complete_dpu_recovery. Example: result = nico.wait_for_dpu_recovery('hall', 'site-id', 'host-id', ['dpu-id'], incident_key, 'restart', policy).",
 		[]scriptrt.Param{
 			{Name: "data_hall", Doc: dataHallParamDoc},
 			{Name: "site_id", Doc: "Expected NICo site UUID; must match the configured site."},
@@ -71,12 +71,15 @@ func (m *Module) addDpuRecoveryBindings(dict scriptrt.StarDict) {
 			{Name: "policy", Doc: "Explicit policy from nico.dpu_recovery_policy."},
 			{Name: "expected_versions", Doc: "Firmware component-name/version baseline required on every host DPU; empty for restart. Mixed baselines require operator handling.", Optional: true, Default: map[string]string{}},
 			{Name: "firmware_request", Doc: "Accepted Set result for the same workflow run and incident, returned by nico.dpu_reprovision_set; required for firmware.", Optional: true, Default: (*DpuReprovisionResult)(nil)},
+			{Name: "expected_instance_id", Doc: "Restart only: attached instance ID confirmed to nico.dpu_power.", Optional: true, Default: ""},
+			{Name: "expected_tenant_id", Doc: "Restart only: owning tenant UUID confirmed to nico.dpu_power.", Optional: true, Default: ""},
 		},
 		[]scriptrt.Return{{Name: "result", Doc: "Typed recovery result with recovered, reason, and last-observation details."}},
-		func(ctx workflow.Context, dataHall, siteID, hostID string, dpuIDs []string, incident, action string, policy *DpuRecoveryPolicy, versions map[string]string, request *DpuReprovisionResult) (*dpurecovery.Result, error) {
+		func(ctx workflow.Context, dataHall, siteID, hostID string, dpuIDs []string, incident, action string, policy *DpuRecoveryPolicy, versions map[string]string, request *DpuReprovisionResult, expectedInstanceID, expectedTenantID string) (*dpurecovery.Result, error) {
 			return m.waitForDpuRecovery(ctx, DpuRecoveryArgs{
 				DataHall: dataHall, SiteID: siteID, HostMachineID: hostID,
 				DpuMachineIDs: dpuIDs, IncidentKey: incident, Action: action, Policy: policy, ExpectedVersions: versions, FirmwareRequest: request,
+				ExpectedInstanceID: expectedInstanceID, ExpectedTenantID: expectedTenantID,
 			})
 		},
 	)

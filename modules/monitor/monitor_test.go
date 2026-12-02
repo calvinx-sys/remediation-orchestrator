@@ -330,6 +330,7 @@ func TestModule_RegisterAuthorizedRoutes(t *testing.T) {
 		"GET /monitor",
 		"GET /monitor/node",
 		"GET /monitor/node/tab/{tabId}",
+		"GET /monitor/node/tab/config",
 	}
 	if len(mux.patterns) != len(want) {
 		t.Fatalf("registered route count = %d, want %d: %v", len(mux.patterns), len(want), mux.patterns)

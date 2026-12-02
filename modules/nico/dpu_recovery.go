@@ -28,15 +28,17 @@ import (
 // Firmware requires the same workflow run's accepted Set receipt and a baseline
 // for every attached DPU; restart requires an observed down transition.
 type DpuRecoveryArgs struct {
-	DataHall         string
-	SiteID           string
-	HostMachineID    string
-	DpuMachineIDs    []string
-	IncidentKey      string
-	Action           string
-	Policy           *DpuRecoveryPolicy
-	ExpectedVersions map[string]string
-	FirmwareRequest  *DpuReprovisionResult
+	DataHall           string
+	SiteID             string
+	HostMachineID      string
+	DpuMachineIDs      []string
+	IncidentKey        string
+	Action             string
+	Policy             *DpuRecoveryPolicy
+	ExpectedVersions   map[string]string
+	FirmwareRequest    *DpuReprovisionResult
+	ExpectedInstanceID string
+	ExpectedTenantID   string
 }
 
 func (args DpuRecoveryArgs) validate() error {
@@ -77,6 +79,12 @@ func (args DpuRecoveryArgs) validate() error {
 	}
 	if args.Action == "restart" && len(args.ExpectedVersions) != 0 {
 		return fmt.Errorf("restart must not carry a firmware baseline")
+	}
+	if (args.ExpectedInstanceID == "") != (args.ExpectedTenantID == "") {
+		return fmt.Errorf("expected instance and tenant IDs must be provided together")
+	}
+	if args.ExpectedInstanceID != "" && args.Action != "restart" {
+		return fmt.Errorf("expected instance and tenant IDs are only supported for restart")
 	}
 	for _, name := range workflow.DeterministicKeys(args.ExpectedVersions) {
 		version := args.ExpectedVersions[name]
@@ -163,17 +171,15 @@ func (a *activities) ReadDpuRecoveryActivity(ctx context.Context, args DpuRecove
 	if args.FirmwareRequest != nil {
 		preservation = args.FirmwareRequest.Preservation
 	}
-	if preservation == nil && (hostREST.Instance != nil || hostREST.InstanceID != "" || hostREST.TenantID != "") {
-		return nil, dpuSafetyError("assigned-host recovery requires an approved owning-tenant contract")
-	}
 	instances, err := admin.forge.FindInstanceByMachineID(ctx, &nicopb.MachineId{Id: args.HostMachineID})
 	if err != nil {
 		return nil, classifyDpuRecoveryReadError(err)
 	}
-	if preservation == nil && (instances == nil || len(instances.GetInstances()) != 0) {
-		return nil, dpuSafetyError("attached or ambiguous recovery instance identity")
-	}
-	if preservation != nil {
+	if preservation == nil {
+		if validationErr := validateRecoveryInstance(hostREST, instances, args); validationErr != nil {
+			return nil, validationErr
+		}
+	} else {
 		if !strings.HasPrefix(host.GetState(), "Assigned/") {
 			return nil, dpuSafetyError("preserving recovery host left the assigned lifecycle")
 		}
@@ -284,6 +290,34 @@ func (a *activities) ReadDpuRecoveryActivity(ctx context.Context, args DpuRecove
 		return nil, nonRetryableNICoError(fmt.Errorf("recovery sample exceeds the bounded history payload contract"))
 	}
 	return sample, nil
+}
+
+func validateRecoveryInstance(host *Machine, instances *nicopb.InstanceList, args DpuRecoveryArgs) error {
+	hostAssigned := host.Instance != nil || host.InstanceID != "" || host.TenantID != ""
+	if hostAssigned && args.ExpectedInstanceID == "" {
+		return dpuSafetyError("assigned-host recovery requires an approved owning-tenant contract")
+	}
+	switch {
+	case instances == nil:
+		return dpuSafetyError("attached or ambiguous recovery instance identity")
+	case len(instances.GetInstances()) == 0 && !hostAssigned:
+		return nil
+	case hostAssigned && len(instances.GetInstances()) == 1:
+		return validateAttachedInstance(instances.GetInstances()[0], host, args.ExpectedInstanceID, args.ExpectedTenantID)
+	case hostAssigned && len(instances.GetInstances()) == 0:
+		// REST lags Core after a release. Retrying lets the observer's bounded
+		// read-failure budget absorb the lag, while any other REST owner stays terminal.
+		instanceID, tenantID, err := hostInstanceIdentity(host)
+		if err != nil {
+			return err
+		}
+		if instanceID != args.ExpectedInstanceID || tenantID != args.ExpectedTenantID {
+			return dpuSafetyError("attached instance requires matching instance and tenant IDs")
+		}
+		return temporal.NewApplicationError("REST still reports the released recovery instance", dpuRecoveryReleasePendingErrorType)
+	default:
+		return dpuSafetyError("attached or ambiguous recovery instance identity")
+	}
 }
 
 func classifyDpuRecoveryReadError(err error) error {

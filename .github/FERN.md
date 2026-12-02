@@ -97,6 +97,11 @@ GitHub Pages has its own visibility settings and remains controlled by
 
 ## Production activation
 
+Production publishing makes the Fern origin publicly readable before the
+`docs.nvidia.com` route is activated. The shared NVIDIA theme's "Preview
+environment" banner on Fern hostnames does not restrict access. Keep using
+authenticated staging until GitHub is public.
+
 Production is disabled unless `DOCS_FERN_PRODUCTION_ENABLED` is exactly `true`.
 Before setting it:
 
@@ -108,17 +113,32 @@ Before setting it:
 3. Create the `docs-production` environment with required reviewers and allow
    only default-branch workflow runs. After environment approval, the final
    publishing step uses the inherited `FERN_TOKEN` organization secret.
-4. Enable production only when the product's public release is approved.
+4. Enable production after GitHub is public and the product's public release is
+   approved.
 
 Run **Publish Fern documentation** from the default branch, select
-`production`, and enter a reviewed tag such as `v1.2.3` or `docs-v1.2.3-1`.
-Three- and four-component release versions are accepted. The workflow verifies
-the tagged commit belongs to default-branch history. Generation and freshness
-checks use the tag; independent validation uses the current default branch's
-checkers and disclosure policy. Production file links point to `blob/<release SHA>/`
-so developer manuals and repository files match the published release. Preview
+`production`, and leave `release_tag` blank to publish the `main` revision captured
+when the workflow starts. Review that commit and the validation results before
+approving its `docs-production` deployment. Documentation can be published
+independently of the application release; no tag is needed for this path.
+
+To publish a tagged revision instead, enter a reviewed stable release or docs-only
+tag such as `v1.2.3` or `docs-v1.2.3-1`. Three- and four-component release versions
+are accepted; prerelease tags such as `v1.2.3-rc.1` are rejected. The tagged commit
+must belong to default-branch history and contain the Fern migration and
+committed `fern/` export. The `docs-production` environment allows only `main`,
+where the trusted workflow runs, for both tagged and untagged publication.
+
+The validation job's summary shows the publishing target and links to the
+independently verified commit before the production deployment is approved.
+
+Generation and freshness checks use the selected commit. Independent validation
+uses the current default branch's checkers and disclosure policy. Production file
+links point to `blob/<selected SHA>/` so developer manuals and repository files
+match the published documentation. Preview
 keeps default-branch links. If the default branch changes during validation or
-environment approval, the workflow fails; rerun it with the current checkers.
+environment approval, start a new workflow dispatch from `main` with the current
+checkers; rerunning the original run retains its original workflow revision.
 Deployments to each destination are serialized. Neither a merge nor a tag push
 automatically publishes production.
 
@@ -126,6 +146,22 @@ Only the publishing step receives the Fern token. Production runs `fern generate
 --docs` for the configured instance with `organization: nvidia`. Organization and
 CLI settings are prepared before disclosure scanning. Fern hosts the build; NVIDIA's routing
 serves it through the approved custom domain.
+
+At launch, publish the captured `main` revision without a tag:
+
+```sh
+gh variable set DOCS_FERN_PRODUCTION_ENABLED --body true \
+  --repo dsx-ai-factory/remediation-orchestrator
+gh workflow run fern.yml \
+  --repo dsx-ai-factory/remediation-orchestrator \
+  --ref main \
+  -f target=production
+```
+
+Verify the [published Fern origin](https://nvidia-remediation-orchestrator.docs.buildwithfern.com/remediation-orchestrator)
+first, then have the documentation team activate and verify the
+[canonical NVIDIA URL](https://docs.nvidia.com/remediation-orchestrator).
+The run summary links both destinations. Keep Pages until the NVIDIA URL is accepted.
 
 ## Retire Pages after launch
 

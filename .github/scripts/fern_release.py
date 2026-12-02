@@ -38,8 +38,10 @@ def select_revision(repo, target, tag):
         if tag:
             raise PublicationError("Preview publishes the default branch; omit release_tag.")
         return current
+    if not tag:
+        return current
     if not RELEASE_TAG.fullmatch(tag):
-        raise PublicationError("Production requires a release or docs-only tag.")
+        raise PublicationError("Production tag must be a stable release or docs-only tag.")
     revision = git(repo, "rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}").decode().strip()
     git(repo, "merge-base", "--is-ancestor", revision, current)
     return revision

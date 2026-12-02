@@ -51,9 +51,9 @@ for their internal documentation.
 ## Release integration
 
 Pages publishes the default branch on push or manual dispatch after activation.
-The Fern workflow separately selects and validates an approved release tag for
-public production publishing. Both renderers use the same canonical guides and
-public API inputs during the transition.
+The Fern workflow separately publishes the captured default-branch revision to
+production on manual dispatch, or a reviewed release tag when supplied. Both
+renderers use the same canonical guides and public API inputs during the transition.
 
 ## Local verification
 

@@ -797,6 +797,8 @@ describe('backend table preferences', () => {
             revision?: number
             preferenceExists?: boolean
             resizable?: boolean
+            fitWidth?: boolean
+            extraColumns?: string[]
         } = {}
     ): void {
         document.body.innerHTML = `
@@ -804,12 +806,18 @@ describe('backend table preferences', () => {
                 data-table-name="history" data-preference-revision="${options.revision ?? 0}"
                 data-preference-columns='${options.preferences ?? '{}'}'
                 ${options.preferenceExists ? 'data-preference-exists' : ''}
-                ${options.resizable ? 'data-resizable-columns' : ''}>
+                ${options.resizable ? 'data-resizable-columns' : ''}
+                ${options.fitWidth ? 'data-fit-width' : ''}>
                 <div id="table-content-${tableId}">
                 <input data-role="rendered-columns" value='${JSON.stringify(options.selected ?? ['name', 'status'])}'
                     data-preference-columns='${options.preferences ?? '{}'}' data-preference-revision="${options.revision ?? 0}">
                 <nve-grid-column data-col-id="name" width="120px" data-col-base-width="120px"></nve-grid-column>
                 <nve-grid-column data-col-id="status" width="140px" data-col-base-width="140px"></nve-grid-column>
+                ${(options.extraColumns ?? [])
+                    .map((id) => {
+                        return `<nve-grid-column data-col-id="${id}" width="120px" data-col-base-width="120px"></nve-grid-column>`
+                    })
+                    .join('')}
                 </div>
                 <button data-col-toggle="name"><span data-col-check="name"></span></button>
                 <button data-col-toggle="status"><span data-col-check="status"></span></button>
@@ -1700,6 +1708,297 @@ describe('backend table preferences', () => {
                 ?.getAttribute('width')
         ).toBe('300px')
     })
+
+    // Renders a fit-width table whose columns have saved widths and a 100px
+    // minimum. jsdom has no layout, so widths come from the width attributes.
+    function prepareFitWidthTable(
+        available: number,
+        widths: Record<string, number> = { name: 300, status: 300 }
+    ): { columns: HTMLElement[]; setAvailable: (width: number) => void } {
+        const ids = Object.keys(widths)
+        renderTable({
+            preferenceExists: true,
+            resizable: true,
+            fitWidth: true,
+            selected: ids,
+            extraColumns: ids.slice(2),
+            preferences: JSON.stringify(
+                Object.fromEntries(
+                    ids.map((id) => {
+                        return [id, { widthPx: widths[id] }]
+                    })
+                )
+            ),
+        })
+        let viewportWidth = available
+        const viewport = document.createElement('nve-card-content')
+        Object.defineProperty(viewport, 'clientWidth', {
+            get: function viewportClientWidth() {
+                return viewportWidth
+            },
+        })
+        document.getElementById(`table-${tableId}`)!.appendChild(viewport)
+        const columns = Array.from(
+            document.querySelectorAll<HTMLElement>('nve-grid-column')
+        )
+        for (const col of columns) {
+            col.style.minWidth = '100px'
+            col.getBoundingClientRect = function columnBounds() {
+                return {
+                    width: parseFloat(col.getAttribute('width')!),
+                } as DOMRect
+            }
+        }
+        return {
+            columns,
+            setAvailable: function setAvailable(width: number) {
+                viewportWidth = width
+            },
+        }
+    }
+
+    function columnWidths(columns: HTMLElement[]): number[] {
+        return columns.map((col) => {
+            return parseFloat(col.getAttribute('width')!)
+        })
+    }
+
+    function addResizeHandle(col: HTMLElement): HTMLElement {
+        const handle = document.createElement('span')
+        handle.setAttribute('data-col-resize-handle', '')
+        handle.setPointerCapture = jest.fn()
+        col.appendChild(handle)
+        return handle
+    }
+
+    async function dragHandle(handle: HTMLElement, x: number): Promise<void> {
+        handle.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, clientX: 0 })
+        )
+        handle.dispatchEvent(new MouseEvent('pointermove', { clientX: x }))
+        handle.dispatchEvent(new MouseEvent('pointerup'))
+        await jest.advanceTimersByTimeAsync(0)
+    }
+
+    test.each([
+        { available: 400, reserved: 0, hidden: false, expected: [200, 200] },
+        { available: 440, reserved: 40, hidden: false, expected: [200, 200] },
+        { available: 150, reserved: 0, hidden: false, expected: [100, 100] },
+        { available: 400, reserved: 0, hidden: true, expected: [400, 0] },
+    ])(
+        'fits saved widths with $available pixels, $reserved reserved and hidden=$hidden',
+        ({ available, reserved, hidden, expected }) => {
+            const { columns } = prepareFitWidthTable(available)
+            if (reserved) {
+                document
+                    .getElementById(`table-content-${tableId}`)!
+                    .insertAdjacentHTML(
+                        'beforeend',
+                        `<nve-grid-column data-col-id="_row_actions" width="${reserved}px"></nve-grid-column>`
+                    )
+            }
+            if (hidden) columns[1].setAttribute('width', '0px')
+
+            new Table(tableId)
+
+            expect(columnWidths(columns)).toEqual(expected)
+            // The last visible column ends at the container edge, so its
+            // handle is not a divider.
+            expect(columns[0].hasAttribute('data-col-resize-disabled')).toBe(
+                hidden
+            )
+            expect(columns[1].hasAttribute('data-col-resize-disabled')).toBe(
+                !hidden
+            )
+        }
+    )
+
+    test('a divider drag starts from the widths at pointer down', () => {
+        const { columns } = prepareFitWidthTable(600, {
+            name: 200,
+            status: 200,
+            owner: 200,
+        })
+        const handle = addResizeHandle(columns[0])
+        new Table(tableId)
+
+        handle.dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, clientX: 0 })
+        )
+        const move = function moveTo(x: number): number[] {
+            handle.dispatchEvent(new MouseEvent('pointermove', { clientX: x }))
+            return columnWidths(columns)
+        }
+        expect(move(50)).toEqual([250, 150, 200])
+        expect(move(-50)).toEqual([150, 250, 200])
+        expect(move(0)).toEqual([200, 200, 200])
+        handle.dispatchEvent(new MouseEvent('pointerup'))
+    })
+
+    test.each([
+        { divider: 0, delta: 150, expected: [350, 100, 150] },
+        { divider: 1, delta: -150, expected: [150, 100, 350] },
+        { divider: 0, delta: -150, expected: [100, 300, 200] },
+        { divider: 1, delta: 400, expected: [200, 300, 100] },
+    ])(
+        'divider $divider moved by $delta grows the column behind it and shrinks the columns ahead, nearest first',
+        async ({ divider, delta, expected }) => {
+            const { columns } = prepareFitWidthTable(600, {
+                name: 200,
+                status: 200,
+                owner: 200,
+            })
+            const handle = addResizeHandle(columns[divider])
+            new Table(tableId)
+
+            await dragHandle(handle, delta)
+
+            expect(columnWidths(columns)).toEqual(expected)
+        }
+    )
+
+    test('the last column has no divider to drag', async () => {
+        const { columns } = prepareFitWidthTable(600, {
+            name: 200,
+            status: 200,
+            owner: 200,
+        })
+        const handle = addResizeHandle(columns[2])
+        new Table(tableId)
+
+        await dragHandle(handle, -80)
+
+        expect(columnWidths(columns)).toEqual([200, 200, 200])
+        expect(handle.classList.contains('dragging')).toBe(false)
+        expect(requests).toHaveLength(0)
+    })
+
+    test('dragged widths are restored after a reload', async () => {
+        const widths = { name: 200, status: 200, owner: 200 }
+        const { columns } = prepareFitWidthTable(600, widths)
+        const handle = addResizeHandle(columns[0])
+        new Table(tableId)
+        await dragHandle(handle, 80)
+        const saved = JSON.parse(
+            requests[requests.length - 1].init.body as string
+        ).columns
+        expect(saved).toEqual({
+            name: { widthPx: 280 },
+            status: { widthPx: 120 },
+            owner: { widthPx: 200 },
+        })
+
+        const reloaded = prepareFitWidthTable(600, {
+            name: saved.name.widthPx,
+            status: saved.status.widthPx,
+            owner: saved.owner.widthPx,
+        })
+        new Table(tableId)
+
+        expect(columnWidths(reloaded.columns)).toEqual([280, 120, 200])
+    })
+
+    test('fitted widths follow viewport changes and reset', async () => {
+        const originalObserver = window.ResizeObserver
+        const resizeCallbacks: ResizeObserverCallback[] = []
+        window.ResizeObserver = jest.fn(function mockResizeObserver(
+            callback: ResizeObserverCallback
+        ) {
+            resizeCallbacks.push(callback)
+            return {
+                observe: jest.fn(),
+                unobserve: jest.fn(),
+                disconnect: jest.fn(),
+            }
+        })
+        const whenDefined = jest
+            .spyOn(customElements, 'whenDefined')
+            .mockResolvedValue(HTMLElement)
+        try {
+            const { columns, setAvailable } = prepareFitWidthTable(600, {
+                name: 200,
+                status: 200,
+                owner: 200,
+            })
+            const container = document.createElement('div')
+            container.id = `table-container-${tableId}`
+            const grid = document.createElement('nve-grid')
+            grid.attachShadow({ mode: 'open' }).innerHTML =
+                '<div part="_scrollbox"></div>'
+            container.appendChild(grid)
+            document.getElementById(`table-${tableId}`)!.appendChild(container)
+            new Table(tableId)
+            await jest.advanceTimersByTimeAsync(0)
+            expect(resizeCallbacks).toHaveLength(1)
+
+            const resizeTo = async function resizeTo(width: number) {
+                setAvailable(width)
+                resizeCallbacks[0]([], {} as ResizeObserver)
+                await jest.advanceTimersByTimeAsync(50)
+                return columnWidths(columns)
+            }
+            const total = function totalWidth(widths: number[]): number {
+                return widths.reduce((sum, width) => {
+                    return sum + width
+                }, 0)
+            }
+
+            expect(columnWidths(columns)).toEqual([200, 200, 200])
+            expect(await resizeTo(450)).toEqual([150, 150, 150])
+            // Minimums do not fit, so the table keeps them and scrolls.
+            expect(await resizeTo(200)).toEqual([100, 100, 100])
+            expect(total(await resizeTo(600))).toBe(600)
+
+            document
+                .querySelector<HTMLButtonElement>(
+                    '[data-role="reset-column-widths"]'
+                )!
+                .click()
+            await jest.advanceTimersByTimeAsync(50)
+            expect(columnWidths(columns)).toEqual([120, 140, 340])
+        } finally {
+            window.ResizeObserver = originalObserver
+            whenDefined.mockRestore()
+        }
+    })
+
+    test.each([true, false])(
+        'resizing keeps the table bounded and saves all affected widths, backend=%s',
+        async (backend) => {
+            const { columns } = prepareFitWidthTable(400)
+            if (!backend) {
+                document
+                    .getElementById(`table-${tableId}`)!
+                    .removeAttribute('data-table-name')
+                localStorage.setItem(
+                    `table-col-widths-${tableId}`,
+                    JSON.stringify({ name: '300px', status: '300px' })
+                )
+            }
+            const handle = addResizeHandle(columns[0])
+            new Table(tableId)
+
+            await dragHandle(handle, 1000)
+
+            expect(
+                columns.map((col) => {
+                    return col.getAttribute('width')
+                })
+            ).toEqual(['300px', '100px'])
+            if (backend) {
+                expect(requests).toHaveLength(1)
+                expect(
+                    JSON.parse(requests[0].init.body as string).columns
+                ).toEqual({ name: { widthPx: 300 }, status: { widthPx: 100 } })
+            } else {
+                expect(
+                    JSON.parse(
+                        localStorage.getItem(`table-col-widths-${tableId}`)!
+                    )
+                ).toEqual({ name: '300px', status: '100px' })
+            }
+        }
+    )
 
     test('resetting widths preserves visibility overrides', async () => {
         renderTable({

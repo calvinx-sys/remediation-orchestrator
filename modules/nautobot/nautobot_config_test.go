@@ -41,6 +41,15 @@ func TestModuleConfig_Validate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "Valid Config - Multiple Locations",
+			config: ModuleConfig{
+				URL:       validURL,
+				Token:     validToken,
+				Locations: []string{"hall-one", "hall-two"},
+			},
+			wantErr: false,
+		},
+		{
 			name: "Missing Token",
 			config: ModuleConfig{
 				URL:          validURL,

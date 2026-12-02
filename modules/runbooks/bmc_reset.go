@@ -52,7 +52,7 @@ func bmcResetImpl(ctx workflow.Context, m *Module, args *BmcResetArgs) (*BmcRese
 		Args: []string{
 			"ipmitool",
 			"-H",
-			fmt.Sprintf("%s.%s", nodeHostname, args.config.BmcNetwork),
+			command.ShellQuote(fmt.Sprintf("%s.%s", nodeHostname, args.config.BmcNetwork)),
 			"-U",
 			args.config.BmcRedfishUser,
 			"-P",

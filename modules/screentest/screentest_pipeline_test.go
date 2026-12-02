@@ -23,6 +23,7 @@ import (
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline"
+	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline/pipelinetest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/sharedresultstore"
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/workflows"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
@@ -538,15 +539,21 @@ func TestPipelineActivityValidationErrorsAreNonRetryable(t *testing.T) {
 	})
 	assertNonRetryableApplicationError(t, err)
 
-	_, err = sta.createPipelineDomainThresholdOverride(ctx, pipeline.CreatePipelineDomainThresholdOverrideArgs{
+	// a phase outside the registered spec is the caller's mistake
+	tenantCtx := tenant.NewContext(ctx, &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
+	pipelinetest.SeedRegisteredPipeline(t, tenantCtx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, []pipeline.SpecPhase{
+		{Name: pipeline.PhaseMRST, ScopeLevel: pipeline.ScopeLevelDomain},
+	})
+	_, err = sta.createPipelineDomainThresholdOverride(tenantCtx, pipeline.CreatePipelineDomainThresholdOverrideArgs{
 		Scope:      pipeline.TouchlessPipelineScope(),
 		DomainName: "gpu-rack-b086",
-		Phases:     []pipeline.PhaseType{pipeline.PhaseSNST},
+		Phases:     []pipeline.PhaseType{pipeline.PhaseFastInDomain},
 		MinNodes:   1,
+		CreatedAt:  time.Date(2026, 7, 14, 11, 45, 0, 0, time.UTC),
 	})
 	assertNonRetryableApplicationError(t, err)
-	if !strings.Contains(err.Error(), `phase "SNST" does not support domain threshold overrides`) {
-		t.Fatalf("error = %q, want unsupported SNST phase", err)
+	if !strings.Contains(err.Error(), `phase "FAST_IN_DOMAIN" is not in pipeline`) {
+		t.Fatalf("error = %q, want the phase outside the spec refused", err)
 	}
 }
 
@@ -556,6 +563,8 @@ func TestSetPipelineEligibleNodesFilterWithoutSlurm(t *testing.T) {
 	sta := &screentestActivities{module: &Module{pool: pool}}
 	ctx := tenantcontext.WithTenantUUIDInContext(t.Context(), tenant.DefaultTenantUUID.String())
 	ctx = identity.WithIdentity(ctx, identity.ForUser("user@fixture.example.com", ""))
+	// a filter is pipeline state, which only a registered pipeline holds
+	pipelinetest.SeedRegisteredPipeline(t, ctx, pool, pipeline.TouchlessPipelineScope(), pipeline.E2ETouchlessPipelineTag, nil)
 
 	result, err := sta.setPipelineEligibleNodesFilter(ctx, pipeline.SetPipelineEligibleNodesFilterArgs{
 		Scope:        pipeline.TouchlessPipelineScope(),

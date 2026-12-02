@@ -286,7 +286,7 @@ func TestMNSTDeployImageCommandOrder(t *testing.T) {
 
 func TestMNSTScheduledOrdering(t *testing.T) {
 	for _, suiteName := range []string{"NVLink", "Megatron"} {
-		for _, mode := range []string{"success", "invalid timeout", "config failure", "workload failure", "workload cancellation", "logging failure"} {
+		for _, mode := range []string{"success", "invalid timeout", "invalid hostname", "config failure", "workload failure", "workload cancellation", "logging failure"} {
 			t.Run(suiteName+"/"+mode, func(t *testing.T) {
 				env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 				var trace []string
@@ -297,6 +297,9 @@ func TestMNSTScheduledOrdering(t *testing.T) {
 				node := &noderegistry.DatacenterNode{DatacenterNodeID: "control", Hostname: "control", ClusterID: "cluster", Tags: []string{"management-host"}}
 				node.Sync.Status = noderegistry.SyncStatusCurrent
 				hosts := []*noderegistry.DatacenterNode{{DatacenterNodeID: "b", Hostname: "b"}, {DatacenterNodeID: "a", Hostname: "a"}}
+				if mode == "invalid hostname" {
+					hosts[1].Hostname = `a"$(id)'`
+				}
 				env.ExecuteWorkflow(func(ctx workflow.Context) error {
 					ctx, cancel := workflow.WithCancel(ctx)
 					defer cancel()
@@ -356,7 +359,7 @@ func TestMNSTScheduledOrdering(t *testing.T) {
 				}
 				want := []string{"config", "Start:control", "Start:b", "Start:a", "run", "End:control", "End:b", "End:a"}
 				switch mode {
-				case "invalid timeout":
+				case "invalid timeout", "invalid hostname":
 					want = nil
 				case "config failure":
 					want = want[:1]
@@ -379,13 +382,16 @@ func TestMNSTScheduledOrdering(t *testing.T) {
 				if (mode == "workload failure" || mode == "config failure") && !errors.Is(gotErr, cause) {
 					t.Errorf("lost cause=%v", gotErr)
 				}
+				if mode == "invalid hostname" && (gotErr == nil || !strings.Contains(gotErr.Error(), "failed to build MNST node list: node a has invalid hostname")) {
+					t.Errorf("hostname err=%v", gotErr)
+				}
 			})
 		}
 	}
 }
 
 func TestMNSTIperfOrdering(t *testing.T) {
-	for _, mode := range []string{"default timeout", "configured timeout", "mount absent", "invalid timeout", "deploy failure", "mount failure", "workload failure", "workload cancellation"} {
+	for _, mode := range []string{"default timeout", "configured timeout", "mount absent", "invalid timeout", "invalid hostname", "deploy failure", "mount failure", "workload failure", "workload cancellation"} {
 		t.Run(mode, func(t *testing.T) {
 			env := (&testsuite.WorkflowTestSuite{}).NewTestWorkflowEnvironment()
 			var trace []string
@@ -396,6 +402,9 @@ func TestMNSTIperfOrdering(t *testing.T) {
 			node := &noderegistry.DatacenterNode{DatacenterNodeID: "control", Hostname: "control", ClusterID: "cluster", Tags: []string{"management-host"}}
 			node.Sync.Status = noderegistry.SyncStatusCurrent
 			hosts := []*noderegistry.DatacenterNode{{DatacenterNodeID: "b", Hostname: "b"}, {DatacenterNodeID: "a", Hostname: "a"}}
+			if mode == "invalid hostname" {
+				hosts[1].Hostname = `a"$(id)'`
+			}
 			env.ExecuteWorkflow(func(ctx workflow.Context) error {
 				ctx, cancel := workflow.WithCancel(ctx)
 				defer cancel()
@@ -470,7 +479,7 @@ func TestMNSTIperfOrdering(t *testing.T) {
 			}
 			want := []string{"Start:b", "Start:a", "credentials:b", "import:b", "credentials:a", "import:a", "Start:control", "mount", "run", "End:control", "End:b", "End:a"}
 			switch mode {
-			case "invalid timeout":
+			case "invalid timeout", "invalid hostname":
 				want = nil
 			case "deploy failure":
 				want = []string{"Start:b", "Start:a", "credentials:b", "End:b", "End:a"}
@@ -491,6 +500,10 @@ func TestMNSTIperfOrdering(t *testing.T) {
 			} else if mode == "invalid timeout" {
 				if got != nil || gotErr == nil {
 					t.Errorf("timeout=%v %v", got, gotErr)
+				}
+			} else if mode == "invalid hostname" {
+				if got != nil || gotErr == nil || !strings.Contains(gotErr.Error(), "failed to build MNST node list: node a has invalid hostname") {
+					t.Errorf("hostname=%v %v", got, gotErr)
 				}
 			} else if got != expected || gotErr != nil {
 				t.Errorf("result=%v %v", got, gotErr)
@@ -529,8 +542,16 @@ func TestMNSTOperatorInputs(t *testing.T) {
 			}
 		})
 	}
-	if datacenterNodesToCommaSeparated(nil) != "" || datacenterNodesToCommaSeparated([]*noderegistry.DatacenterNode{{Hostname: "b"}, {Hostname: "a"}, {Hostname: "b"}}) != "b,a,b" {
-		t.Error("hostname ordering changed")
+	if got, err := datacenterNodesToCommaSeparated(nil); got != "" || err != nil {
+		t.Errorf("empty hosts=%q %v", got, err)
+	}
+	if got, err := datacenterNodesToCommaSeparated([]*noderegistry.DatacenterNode{{Hostname: "b"}, {Hostname: "a.example-1_x"}, {Hostname: ""}, {Hostname: "b"}}); got != "b,a.example-1_x,,b" || err != nil {
+		t.Errorf("hostnames=%q %v", got, err)
+	}
+	for _, hostname := range []string{"a b", "a,b", "a'b", `a"b`, "a$(id)", "a`id`", "a;id", "a\nb", `a\b`, "a/b"} {
+		if got, err := datacenterNodesToCommaSeparated([]*noderegistry.DatacenterNode{{Hostname: "b"}, {Hostname: hostname}}); got != "" || err == nil || !strings.Contains(err.Error(), "invalid hostname") {
+			t.Errorf("hostname %q=%q %v", hostname, got, err)
+		}
 	}
 	got, err := renderTemplate("run {{.Value}}", struct{ Value string }{"two words"})
 	if got != "run two words" || err != nil {

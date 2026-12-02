@@ -412,6 +412,7 @@ func (ui *noderegistryUI) createNoderegistryNodeTable() (*htmlutil.Table, error)
 			BasePath:         "/system/noderegistry",
 			PageSizes:        []int{25, 50, 100, 250},
 			ResizableColumns: true,
+			FitWidth:         true,
 			FieldFormatters: map[string]htmlutil.FieldFormatter{
 				"ip": func(value any) template.HTML {
 					ipStr := value.(string)
