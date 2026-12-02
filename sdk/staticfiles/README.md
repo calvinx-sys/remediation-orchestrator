@@ -179,3 +179,75 @@ component registration:
 ```sh
 bazel test //sdk/frontend_consumer:browser_test --test_env=CHROME_BIN=/path/to/chromium
 ```
+
+
+## Extending the shared application
+
+Use `//sdk/staticfiles:application_package` when building the complete shared
+application with additional frontend entries. It provides a separate source
+package, `@nvidia/remediation-orchestrator-frontend-app`. The component package
+above remains independent of application entries, templates, and build tools.
+Both packages come from the same pinned Remediation Orchestrator revision.
+
+```starlark
+npm_link_package(
+    name = "node_modules/@nvidia/remediation-orchestrator-frontend-app",
+    root_package = "path/to/application",
+    src = "@nv_maestro//sdk/staticfiles:application_package",
+)
+```
+
+The application package supplies sources and templates. Consumers provide the
+full application's npm dependencies by adding `FRONTEND_NPM_DEPS` from
+`@nv_maestro//sdk/staticfiles:frontend_deps.bzl` to their Vite and development
+server inputs. Use the versions from the same pinned revision. Explicit consumer
+links also work in Bazel runfiles across repository boundaries. Link the component
+package separately when importing shared controls.
+
+```ts
+import { defineConfig } from 'vite'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createFrontendConfig } from '@nvidia/remediation-orchestrator-frontend-app/vite'
+
+const directory = dirname(fileURLToPath(import.meta.url))
+
+export default defineConfig(function applicationConfig(env) {
+    return createFrontendConfig(env, {
+        consumerRoot: directory,
+        entries: {
+            'extensions/status.tsx': resolve(directory, 'src/status.tsx'),
+        },
+        tailwindSources: [resolve(directory, 'templates/**/*.html')],
+    })
+})
+```
+
+`consumerRoot` is an absolute application directory, defaulting to the process's
+working directory. Output goes to its `dist/` directory (`bundle-report-dist/`
+in bundle-report mode), and its development assets are allowed by the server.
+The shared application remains Vite's source root to preserve existing manifest
+keys. The standalone configuration supplies its own source directory as both
+roots, preserving its output locations and development setup.
+
+Entry values and Tailwind source paths must be absolute. Entry names are relative
+JavaScript or TypeScript filenames, including `.mts` and `.cts`. They cannot
+shadow existing shared files or reuse another entry's source. Entry directories
+are scanned automatically for Tailwind classes; use `tailwindSources` for other
+templates or source directories, including globs.
+
+Shared manifest keys such as `bundle.js` and `charts/index.ts` remain unchanged.
+Additional entries receive their configured names as manifest keys and dev-server
+URLs, such as `/extensions/status.tsx`. The original manifest graph is retained
+for stylesheet traversal. Use `staticEntry` for an entry that imports CSS.
+Additional Vite settings can be supplied with `mergeConfig`.
+
+Include the package links, consumer sources, CSS assets, and every template
+matched by `tailwindSources` in the consumer's Bazel inputs. Package metadata is
+generated during the build; no dependency manifest edits or npm publication are
+needed. Importing the helper does not run standalone pnpm setup.
+
+`//sdk/frontend_application_consumer:extension_test` checks the combined production
+manifest, extension and shared styles, validation failures, development entries,
+and theme/consumer asset serving. Its build uses the default output directory;
+`typecheck_test` checks the exported helper declarations and `.mts` entries.

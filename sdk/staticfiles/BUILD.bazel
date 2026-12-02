@@ -194,6 +194,42 @@ npm_package(
     visibility = ["//visibility:public"],
 )
 
+# Keep complete application sources and templates separate from components.
+# Consumers supply their application build dependencies explicitly.
+jq(
+    name = "application_manifest",
+    srcs = ["package.json"],
+    out = "application_manifest/package.json",
+    filter = """
+        . + {
+            name: "@nvidia/remediation-orchestrator-frontend-app",
+            version: "0.0.0",
+            private: true,
+            exports: {
+                "./vite": "./sdk/staticfiles/frontend-config.js"
+            }
+        }
+    """,
+)
+
+npm_package(
+    name = "application_package",
+    srcs = [
+        "themes/LICENSE.txt",
+        "third_party/clsx.LICENSE.txt",
+        ":all_templates",
+        ":application_manifest",
+        ":frontend_srcs",
+        "//:LICENSE",
+        "//:tsconfig_base_bin",
+    ],
+    include_srcs_packages = ["**"],
+    package = "@nvidia/remediation-orchestrator-frontend-app",
+    replace_prefixes = {"sdk/staticfiles/application_manifest/": ""},
+    root_paths = [],
+    visibility = ["//visibility:public"],
+)
+
 # All JS/TS/CSS source files for the frontend build
 filegroup(
     name = "frontend_srcs",
@@ -399,15 +435,21 @@ filegroup(
         ":js_copy_to_bin",
         "//moduleloader:templates_copy_to_bin",
         "//modules/agent:templates_copy_to_bin",
+        "//modules/featureflags:templates_copy_to_bin",
         "//modules/history:templates_copy_to_bin",
         "//modules/insights:templates_copy_to_bin",
+        "//modules/monitor:templates_copy_to_bin",
+        "//modules/providerrecidivism:templates_copy_to_bin",
         "//modules/screentest:templates_copy_to_bin",
         "//modules/slurm:templates_copy_to_bin",
         "//modules/temporal:templates_copy_to_bin",
+        "//sdk/auth/templates:templates_copy_to_bin",
         "//sdk/docserver:templates_copy_to_bin",
         "//sdk/htmlutil:templates_copy_to_bin",
+        "//sdk/onboarding:templates_copy_to_bin",
         "//sdk/replserver:templates_copy_to_bin",
         "//sdk/scriptserver:templates_copy_to_bin",
+        "//sdk/tenant:tailwind_srcs",
         "//sdk/workflowserver:templates_copy_to_bin",
         "//ui/webcomponents:ts_copy_to_bin",
     ],

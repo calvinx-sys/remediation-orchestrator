@@ -148,7 +148,10 @@ go_test(
 
 copy_to_bin(
     name = "templates_copy_to_bin",
-    srcs = [":templates"],
+    srcs = [
+        "agent_ui.go",
+        ":templates",
+    ],
     visibility = ["//visibility:public"],
 )
 

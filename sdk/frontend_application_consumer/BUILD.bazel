@@ -1,0 +1,107 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+load("@aspect_rules_js//js:defs.bzl", "js_library", "js_test")
+load("@aspect_rules_js//npm:defs.bzl", "npm_link_package")
+load("@aspect_rules_ts//ts:defs.bzl", "ts_project")
+load("@npm//:vite/package_json.bzl", vite_bin = "bin")
+load("//sdk/staticfiles:frontend_deps.bzl", "FRONTEND_NPM_DEPS")
+
+npm_link_package(
+    name = "node_modules/@nvidia/remediation-orchestrator-frontend-app",
+    src = "//sdk/staticfiles:application_package",
+    root_package = "sdk/frontend_application_consumer",
+)
+
+npm_link_package(
+    name = "node_modules/@nvidia/remediation-orchestrator-frontend",
+    src = "//sdk/staticfiles:package",
+    root_package = "sdk/frontend_application_consumer",
+)
+
+# The consumer owns the full application build and its dependency links.
+CONSUMER_DEPS = FRONTEND_NPM_DEPS
+
+vite_bin.vite(
+    name = "bundle",
+    srcs = glob([
+        "assets/*",
+        "entries/*",
+    ]) + [
+        "extension-template.html",
+        "tsconfig.json",
+        "vite.config.mts",
+        ":node_modules/@nvidia/remediation-orchestrator-frontend",
+        ":node_modules/@nvidia/remediation-orchestrator-frontend-app",
+    ] + CONSUMER_DEPS,
+    args = ["build --config vite.config.mts"],
+    chdir = package_name(),
+    out_dirs = ["dist"],
+    tags = ["no-sandbox"],
+)
+
+# consumerRoot differs from the Vite action's cwd in this build.
+vite_bin.vite(
+    name = "bundle_report",
+    srcs = [
+        "vite.report.config.mts",
+        ":node_modules/@nvidia/remediation-orchestrator-frontend-app",
+    ] + CONSUMER_DEPS,
+    args = ["build --config vite.report.config.mts --mode=bundle-report"],
+    chdir = package_name(),
+    out_dirs = ["report-output/bundle-report-dist"],
+    tags = ["no-sandbox"],
+)
+
+js_test(
+    name = "extension_test",
+    size = "medium",
+    args = [
+        "$(rootpath :bundle)",
+        "$(rootpath //sdk/staticfiles:application_package)",
+        "$(rootpath :bundle_report)",
+    ],
+    data = glob([
+        "assets/*",
+        "entries/*",
+    ]) + [
+        ":bundle",
+        ":bundle_report",
+        ":node_modules/@nvidia/remediation-orchestrator-frontend",
+        ":node_modules/@nvidia/remediation-orchestrator-frontend-app",
+        "//sdk/staticfiles:application_package",
+    ] + CONSUMER_DEPS,
+    entry_point = "extension_test.mjs",
+)
+
+js_library(
+    name = "tsconfig_bin",
+    srcs = ["tsconfig.json"],
+)
+
+ts_project(
+    name = "consumer_types",
+    srcs = [
+        "entries/extension.tsx",
+        "entries/status.mts",
+        "vite.config.mts",
+        "vite.report.config.mts",
+    ],
+    allow_js = True,
+    no_emit = True,
+    transpiler = "tsc",
+    tsconfig = "tsconfig.json",
+    deps = [
+        ":node_modules/@nvidia/remediation-orchestrator-frontend",
+        ":node_modules/@nvidia/remediation-orchestrator-frontend-app",
+        ":tsconfig_bin",
+        "//:node_modules/@types/node",
+        "//:node_modules/@types/react",
+        "//:node_modules/@types/react-dom",
+    ] + CONSUMER_DEPS,
+)
+
+test_suite(
+    name = "typecheck_test",
+    tests = [":consumer_types_typecheck_test"],
+)

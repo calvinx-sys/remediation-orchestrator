@@ -57,7 +57,10 @@ go_test(
 
 copy_to_bin(
     name = "templates_copy_to_bin",
-    srcs = [":templates"],
+    srcs = [
+        "workflows_ui.go",
+        ":templates",
+    ],
     visibility = ["//visibility:public"],
 )
 

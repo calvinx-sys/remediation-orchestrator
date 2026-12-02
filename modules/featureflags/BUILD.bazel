@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
+load("@aspect_bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
 load("@aspect_rules_js//js:defs.bzl", "js_library")
 load("@rules_go//go:def.bzl", "go_library")
 load("//rules/go:defs.bzl", "go_test")
@@ -101,6 +102,12 @@ go_test(
 filegroup(
     name = "templates",
     srcs = ["templates/feature_flags.html"],
+)
+
+copy_to_bin(
+    name = "templates_copy_to_bin",
+    srcs = [":templates"],
+    visibility = ["//visibility:public"],
 )
 
 js_library(

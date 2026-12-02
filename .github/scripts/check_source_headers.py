@@ -52,6 +52,7 @@ BLOCK_COMMENT_EXTENSIONS = {
     ".cc",
     ".cjs",
     ".cpp",
+    ".cts",
     ".cxx",
     ".go",
     ".h",
@@ -60,6 +61,7 @@ BLOCK_COMMENT_EXTENSIONS = {
     ".js",
     ".jsx",
     ".mjs",
+    ".mts",
     ".proto",
     ".rs",
     ".s",  # Go assembler (including upstream starlark runtime sentinel).
