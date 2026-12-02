@@ -10,6 +10,7 @@ import { ReadOnlyStarlarkEditor } from './read_only_starlark_editor'
 import {
     assertWorkflowAnalysisHasEvents,
     buildWorkflowAnalysisDebugURL,
+    buildWorkflowAnalysisDownloadURL,
     parseUploadedWorkflowAnalysis,
     readWorkflowAnalysisResponse,
     WorkflowAnalysisEventsError,
@@ -58,15 +59,24 @@ function WorkflowAnalysisApp() {
     const [isRefreshing, setIsRefreshing] = useState(false)
     const refreshAnalysisRef = useRef(null)
     const [error, setError] = useState(null)
+    const [errorStatus, setErrorStatus] = useState(null)
     const [timelinePaneRatio, setTimelinePaneRatio] = useState(
         initialTimelinePaneRatio
     )
     const [paneLayoutHeight, setPaneLayoutHeight] = useState(0)
     const [sliderMarkerWidth, setSliderMarkerWidth] = useState(0)
+    const jsonMenuButtonRef = useRef(null)
     const paneDragSurfaceRef = useRef(null)
     const paneLayoutRef = useRef(null)
     const paneResizeHandleRef = useRef(null)
     const sliderMarkerTrackRef = useRef(null)
+
+    useEffect(function initializeDownloadTooltip() {
+        window.maestro.useSharedTooltip({
+            id: 'analysis-download-tooltip',
+            position: 'bottom',
+        })
+    }, [])
 
     useEffect(function readWorkflowIdentity() {
         const params = new URLSearchParams(window.location.search)
@@ -96,6 +106,7 @@ function WorkflowAnalysisApp() {
                 clearTimeout(refreshTimer)
                 requestInFlight = true
                 setIsRefreshing(hasLoaded)
+                if (!hasLoaded) setIsLoading(true)
                 try {
                     const response = await window.maestro.fetch(dataURL)
                     const data = assertWorkflowAnalysisHasEvents(
@@ -116,6 +127,7 @@ function WorkflowAnalysisApp() {
                         setSelectedEventIndex(0)
                     }
                     setError(null)
+                    setErrorStatus(null)
                     hasLoaded = true
                 } catch (fetchError) {
                     if (cancelled) return
@@ -128,6 +140,7 @@ function WorkflowAnalysisApp() {
                     } else {
                         setAnalysisData(null)
                         setError(fetchError.message)
+                        setErrorStatus(fetchError.status ?? null)
                     }
                 } finally {
                     if (!cancelled) {
@@ -543,14 +556,14 @@ function WorkflowAnalysisApp() {
         }
     }
 
-    function handleCopyAnalysisJSON(event) {
+    function handleCopyAnalysisJSON() {
         return window.maestro.copyToClipboard(
             JSON.stringify(analysisData, null, 2),
-            { tooltipTrigger: event.currentTarget }
+            { tooltipTrigger: jsonMenuButtonRef.current }
         )
     }
 
-    function renderUploadPanel() {
+    function renderUploadPanel(canClose = false) {
         return (
             <section
                 aria-labelledby="analysis-upload-heading"
@@ -560,12 +573,26 @@ function WorkflowAnalysisApp() {
             >
                 <nve-card>
                     <nve-card-header className="[--padding:0.5rem_0.75rem]">
-                        <h2
-                            id="analysis-upload-heading"
-                            nve-text="body semibold"
-                        >
-                            Upload raw JSON
-                        </h2>
+                        <div className="flex w-full items-center justify-between">
+                            <h2
+                                id="analysis-upload-heading"
+                                nve-text="body semibold"
+                            >
+                                Upload raw JSON
+                            </h2>
+                            {canClose && (
+                                <nve-icon-button
+                                    aria-label="Close JSON upload"
+                                    container="flat"
+                                    size="sm"
+                                    icon-name="cancel"
+                                    onClick={function closeUploadPanel() {
+                                        setShowUploadPanel(false)
+                                        jsonMenuButtonRef.current.focus()
+                                    }}
+                                />
+                            )}
+                        </div>
                     </nve-card-header>
                     <div className="flex min-w-0 flex-col gap-2 px-3 py-2">
                         <p
@@ -624,6 +651,31 @@ function WorkflowAnalysisApp() {
         )
     }
 
+    function renderDownloadLink(inMenu = false) {
+        if (!workflowID || isUploadedData || errorStatus === 404) return null
+        const DownloadAction = inMenu ? 'nve-menu-item' : 'nve-button'
+        return (
+            <DownloadAction
+                {...(inMenu ? {} : { container: 'flat', size: 'sm' })}
+                data-shared-tooltip-id="analysis-download-tooltip"
+                data-tooltip-content="Download the complete workflow analysis JSON. Generating the file may take a while."
+            >
+                <a
+                    data-testid="analysis-download-json"
+                    href={window.maestro.navigate(
+                        buildWorkflowAnalysisDownloadURL(
+                            workflowID,
+                            activeRunID
+                        )
+                    )}
+                    download=""
+                >
+                    Download JSON
+                </a>
+            </DownloadAction>
+        )
+    }
+
     function renderBackLink() {
         return (
             <nve-button container="flat" size="sm" className="shrink-0">
@@ -661,10 +713,7 @@ function WorkflowAnalysisApp() {
                     <div className="min-w-0">
                         <h1 nve-text="heading">Workflow Analysis</h1>
                         {workflowID && (
-                            <p
-                                nve-text="body sm"
-                                style={{ fontFamily: 'monospace' }}
-                            >
+                            <p nve-text="code sm" className="break-all">
                                 {workflowID}
                                 {runID ? `/${runID}` : ''}
                             </p>
@@ -677,14 +726,42 @@ function WorkflowAnalysisApp() {
                             data-testid="analysis-load-error"
                             role="alert"
                         >
-                            <h2 nve-text="heading sm">
-                                Live workflow analysis is unavailable
-                            </h2>
-                            <p>{error || 'No analysis data is available.'}</p>
-                            <p>
-                                Upload downloaded workflow analysis JSON to
-                                continue with local analysis.
-                            </p>
+                            <div nve-layout="column gap:sm">
+                                <h2 nve-text="heading sm">
+                                    Unable to display workflow analysis
+                                </h2>
+                                <p>
+                                    {error || 'No analysis data is available.'}
+                                </p>
+                                {workflowID && errorStatus !== 404 && (
+                                    <p>
+                                        Try downloading the complete analysis
+                                        JSON for offline inspection. Generating
+                                        the file may take a while. Downloads
+                                        still require available workflow history
+                                        and successful server-side analysis,
+                                        including its size and processing
+                                        limits.
+                                    </p>
+                                )}
+                                <p>
+                                    You can also upload an analysis JSON file
+                                    below. Large files may still exceed browser
+                                    limits.
+                                </p>
+                                {workflowID && (
+                                    <div nve-layout="row wrap gap:sm">
+                                        {renderDownloadLink()}
+                                        <nve-button
+                                            size="sm"
+                                            data-testid="analysis-retry"
+                                            onClick={handleRefreshAnalysis}
+                                        >
+                                            Retry
+                                        </nve-button>
+                                    </div>
+                                )}
+                            </div>
                         </nve-alert>
                     </nve-alert-group>
                     <div nve-layout="pad-top:lg">{renderUploadPanel()}</div>
@@ -815,29 +892,50 @@ function WorkflowAnalysisApp() {
                         </nve-button>
                     )}
                     <nve-button
+                        ref={jsonMenuButtonRef}
                         size="sm"
                         container="flat"
-                        data-testid="analysis-copy-json"
-                        onClick={handleCopyAnalysisJSON}
-                        title="Copy raw workflow analysis JSON"
+                        popovertarget="analysis-json-menu"
+                        data-testid="analysis-json-menu-toggle"
                     >
-                        Copy JSON
+                        JSON
+                        <nve-icon name="caret" direction="down" size="sm" />
                     </nve-button>
-                    <nve-button
-                        size="sm"
-                        aria-controls="analysis-upload-panel"
-                        aria-expanded={showUploadPanel}
-                        container={showUploadPanel ? 'default' : 'flat'}
-                        data-testid="analysis-upload-toggle"
-                        onClick={handleToggleUploadPanel}
+                    <nve-dropdown
+                        id="analysis-json-menu"
+                        data-testid="analysis-json-menu"
+                        alignment="end"
+                        onClick={function closeJSONMenu(event) {
+                            event.currentTarget.hidePopover()
+                        }}
                     >
-                        {showUploadPanel ? '✕' : 'Upload JSON'}
-                    </nve-button>
+                        <nve-menu>
+                            {renderDownloadLink(true)}
+                            <nve-menu-item
+                                data-testid="analysis-copy-json"
+                                onClick={handleCopyAnalysisJSON}
+                            >
+                                Copy JSON
+                            </nve-menu-item>
+                            <nve-menu-item
+                                aria-controls="analysis-upload-panel"
+                                aria-expanded={showUploadPanel}
+                                data-testid="analysis-upload-toggle"
+                                onClick={handleToggleUploadPanel}
+                            >
+                                {showUploadPanel
+                                    ? 'Hide JSON upload'
+                                    : 'Upload JSON'}
+                            </nve-menu-item>
+                        </nve-menu>
+                    </nve-dropdown>
                 </nav>
             </header>
 
             {showUploadPanel && (
-                <div className="shrink-0 px-3 pt-2">{renderUploadPanel()}</div>
+                <div className="shrink-0 px-3 pt-2">
+                    {renderUploadPanel(true)}
+                </div>
             )}
 
             <div className="min-h-0 flex-1 px-3 pb-3 pt-2">

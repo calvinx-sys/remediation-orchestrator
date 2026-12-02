@@ -18,7 +18,7 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 )
 
-func TestPublicationEnvelopePreservesOriginalBytesAndIdentity(t *testing.T) {
+func TestPublicationEnvelopeCompactsPayloadAndPreservesValuesAndIdentity(t *testing.T) {
 	for _, test := range []struct {
 		kind, idField, hash string
 	}{
@@ -38,7 +38,7 @@ func TestPublicationEnvelopePreservesOriginalBytesAndIdentity(t *testing.T) {
   "SCHEMA_VERSION": "0.0.0",
   "CONTENT_HASH": "other-hash",
 `
-			body += "  \"framework_config\": {\"gate.posture\": \"strict\", \"value\": 1.00, \"label\": \"原文<&>\"}\n}\n"
+			body += "  \"framework_config\": {\"gate.posture\": \"strict\", \"value\": 1.00, \"label\": \"café <&>  words\"}\n}\n"
 			const publishedAt = int64(1794247200123)
 			encoded, err := encodePublicationEnvelope([]byte(body), test.kind, "caller-document", publishedAt)
 			if err != nil {
@@ -48,9 +48,15 @@ func TestPublicationEnvelopePreservesOriginalBytesAndIdentity(t *testing.T) {
 			if err := json.Unmarshal(encoded, &fields); err != nil {
 				t.Fatal(err)
 			}
+			hashField := ""
+			if test.hash != "" {
+				hashField = `"content_hash":"` + test.hash + `",`
+			}
+			wantPayload := `{"` + test.idField + `":"document-1","correlation_id":"run-1","schema_version":"4.2.0",` + hashField +
+				`"MESSAGE_ID":"other-message","RECORD_ID":"other-record","CORRELATION_ID":"other-run","SCHEMA_VERSION":"0.0.0","CONTENT_HASH":"other-hash","framework_config":{"gate.posture":"strict","value":1.00,"label":"café <&>  words"}}`
 			want := map[string]string{
 				"s_document_kind": test.kind, "s_document_id": "caller-document",
-				"s_correlation_id": "run-1", "s_schema_version": "4.2.0", "ni_payload": body,
+				"s_correlation_id": "run-1", "s_schema_version": "4.2.0", "ni_payload": wantPayload,
 			}
 			if test.hash != "" {
 				want["s_content_hash"] = test.hash
@@ -79,6 +85,8 @@ func TestPublicationEnvelopeRejectsUnusableDocuments(t *testing.T) {
 		missingKind, missingID bool
 	}{
 		{name: "invalid JSON", body: "{"},
+		{name: "separated number tokens", body: valid[:len(valid)-1] + `,"value":1 2}`},
+		{name: "separated literal tokens", body: valid[:len(valid)-1] + `,"value":tr ue}`},
 		{name: "invalid UTF-8", body: valid[:len(valid)-1] + ",\"value\":\"\xff\"}"},
 		{name: "missing identity", body: valid, missingID: true},
 		{name: "missing correlation", body: `{"record_id":"record-1","schema_version":"3.0.0"}`},
@@ -86,7 +94,7 @@ func TestPublicationEnvelopeRejectsUnusableDocuments(t *testing.T) {
 		{name: "missing version", body: `{"record_id":"record-1","correlation_id":"run-1"}`},
 		{name: "uppercase version", body: `{"record_id":"record-1","correlation_id":"run-1","SCHEMA_VERSION":"3.0.0"}`},
 		{name: "missing kind", body: valid, missingKind: true},
-		{name: "oversized original", body: strings.Repeat("x", maxPublicationEnvelopeBytes+1)},
+		{name: "oversized compact document", body: valid[:len(valid)-1] + `,"value":"` + strings.Repeat("x", maxPublicationEnvelopeBytes) + `"}`},
 		{name: "escaping exceeds envelope limit", body: valid[:len(valid)-1] + `,"value":"` + strings.Repeat(`\n`, maxPublicationEnvelopeBytes/3) + `"}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -111,6 +119,10 @@ func TestPublicationEnvelopeSizeIncludesMetadataAndEscaping(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	largeResult := prefix + strings.Repeat("x", 3_100_000) + suffix
+	if _, encodeErr := encodePublicationEnvelope([]byte(largeResult), "result", "record-1", 1794247200123); encodeErr != nil {
+		t.Fatalf("encode multi-node result: %v", encodeErr)
+	}
 	padding := strings.Repeat("x", maxPublicationEnvelopeBytes-len(base))
 	body := prefix + padding + suffix
 	encoded, err := encodePublicationEnvelope([]byte(body), "result", "record-1", 1794247200123)
@@ -123,24 +135,38 @@ func TestPublicationEnvelopeSizeIncludesMetadataAndEscaping(t *testing.T) {
 }
 
 func TestOversizedPublicationEnvelopeClosesOriginalAndFailsWithoutRetryOrFailover(t *testing.T) {
-	config := validConfig()
-	config.BaseURL = "https://ingest.example.com/posting"
-	client := &fakeFilePoster{readFileBodies: true, responses: []httpmodule.Response{{StatusCode: 201, Body: `{"status":"Created"}`}}}
-	publisher, env := newTestPublisher(t, &config, client)
-	source := &observedFileSource{body: strings.Repeat("x", maxPublicationEnvelopeBytes+1)}
-	registry := scriptrt.NewFileSourceRegistry()
-	registry.Register("original", source)
-	env.SetWorkerOptions(temporalworker.Options{BackgroundActivityContext: scriptrt.WithFileSourceRegistry(t.Context(), registry)})
-	env.ExecuteWorkflow(func(ctx workflow.Context) error {
-		return publisher.PublishRecord(ctx, scriptrt.NewFile("record.json", "original", "record"))
-	})
-	err := env.GetWorkflowError()
-	if err == nil {
-		t.Fatal("oversized export was accepted")
-	}
-	assertNonRetryable(t, err)
-	if len(client.calls) != 1 || client.calls[0].endpoint != config.BaseURL || source.opens.Load() != 1 || source.closes.Load() != 1 || len(client.bodies) != 0 {
-		t.Fatalf("oversized publication retried, failed over, or leaked its input: calls=%v opens=%d closes=%d bodies=%d", client.calls, source.opens.Load(), source.closes.Load(), len(client.bodies))
+	const valid = `{"record_id":"record-1","correlation_id":"run-1","schema_version":"3.0.0"}`
+	for _, test := range []struct {
+		name, body, wantError string
+	}{
+		{name: "input limit", body: strings.Repeat(" ", maxPublicationDocumentBytes-len(valid)+1) + valid, wantError: "input limit"},
+		{name: "envelope limit", body: valid[:len(valid)-1] + `,"value":"` + strings.Repeat("x", maxPublicationEnvelopeBytes) + `"}`, wantError: "envelope exceeds"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := validConfig()
+			config.BaseURL = "https://ingest.example.com/posting"
+			client := &fakeFilePoster{readFileBodies: true, responses: []httpmodule.Response{{StatusCode: 201, Body: `{"status":"Created"}`}}}
+			publisher, env := newTestPublisher(t, &config, client)
+			source := &observedFileSource{body: test.body}
+			registry := scriptrt.NewFileSourceRegistry()
+			registry.Register("original", source)
+			env.SetWorkerOptions(temporalworker.Options{BackgroundActivityContext: scriptrt.WithFileSourceRegistry(t.Context(), registry)})
+
+			env.ExecuteWorkflow(func(ctx workflow.Context) error {
+				return publisher.PublishRecord(ctx, scriptrt.NewFile("record.json", "original", "record"))
+			})
+			err := env.GetWorkflowError()
+			if err == nil {
+				t.Fatal("oversized export was accepted")
+			}
+			assertNonRetryable(t, err)
+			if !strings.Contains(err.Error(), test.wantError) {
+				t.Fatalf("expected %q rejection, got %v", test.wantError, err)
+			}
+			if len(client.calls) != 1 || client.calls[0].endpoint != config.BaseURL || source.opens.Load() != 1 || source.closes.Load() != 1 || len(client.bodies) != 0 {
+				t.Fatalf("oversized publication retried, failed over, or leaked its input: calls=%v opens=%d closes=%d bodies=%d", client.calls, source.opens.Load(), source.closes.Load(), len(client.bodies))
+			}
+		})
 	}
 }
 
@@ -154,7 +180,7 @@ func TestPublicationEnvelopeUsesReadContext(t *testing.T) {
 			type requestKey struct{}
 			const body = `{"record_id":"record-1","correlation_id":"run-1","schema_version":"3.0.0"}`
 			observed := 0
-			source := &observedFileSource{body: body, onOpen: func(ctx context.Context) error {
+			source := &observedFileSource{body: strings.Repeat(" ", maxPublicationDocumentBytes-len(body)) + body, onOpen: func(ctx context.Context) error {
 				observed++
 				if got := ctx.Value(requestKey{}); got != "read" {
 					t.Errorf("original source received context value %v, want read", got)

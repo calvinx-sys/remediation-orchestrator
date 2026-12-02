@@ -14,10 +14,10 @@ go_library(
         "bulk_cancel_workflow.go",
         "bulk_restart_workflow.go",
         "bulk_terminate_workflow.go",
+        "script_analysis.go",
         "script_explorer.go",
         "script_explorer_api.go",
         "script_server.go",
-        "test_data.go",
     ],
     embedsrcs = [
         "templates/script_explorer.html",
@@ -60,6 +60,7 @@ copy_to_bin(
 go_test(
     name = "scriptserver_test",
     srcs = [
+        "script_analysis_test.go",
         "script_server_test.go",
         "script_source_context_test.go",
         "tenant_fetch_test.go",

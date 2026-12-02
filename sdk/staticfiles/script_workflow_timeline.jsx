@@ -2723,13 +2723,9 @@ export function WorkflowTimelineApp({
         setIsLoading(true)
         setError(null)
 
-        // Get test parameter from URL
-        const params = new URLSearchParams(window.location.search)
-        const isTest = params.get('test') === 'true'
-
         const dataUrl = customApiUrl
             ? customApiUrl
-            : buildWorkflowAnalysisDebugURL(workflowID, runID, isTest)
+            : buildWorkflowAnalysisDebugURL(workflowID, runID)
 
         window.maestro
             .fetch(dataUrl)

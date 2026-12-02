@@ -8,6 +8,7 @@ import (
 	"html"
 	"html/template"
 	"maps"
+	"net/url"
 	"strings"
 	"time"
 
@@ -270,18 +271,30 @@ func formatScriptTags(value any) template.HTML {
 	return template.HTML(builder.String())
 }
 
-// createWorkflowRunsInlineActions returns inline icon-button actions for the workflow runs table.
-func createWorkflowRunsInlineActions(temporalUIBaseURL string) []htmlutil.RowAction {
+func createWorkflowRunsInlineActions(temporalUIBaseURL, tenantID string) []htmlutil.RowAction {
 	return []htmlutil.RowAction{
-		htmlutil.NewRowAction(htmlutil.Timeline(htmlutil.ExtractWorkflowIDs)),
+		workflowRunActionForTenant(htmlutil.Timeline(htmlutil.ExtractWorkflowIDs), tenantID),
 		htmlutil.NewRowAction(htmlutil.TemporalWorkflow(temporalUIBaseURL, htmlutil.ExtractWorkflowIDs)),
 	}
 }
 
-// createWorkflowRunsContextMenuActions returns overflow menu actions for the workflow runs table.
-func createWorkflowRunsContextMenuActions() []htmlutil.RowAction {
+func createWorkflowRunsContextMenuActions(tenantID string) []htmlutil.RowAction {
 	return []htmlutil.RowAction{
-		htmlutil.NewRowAction(htmlutil.Analysis(htmlutil.ExtractWorkflowIDs)),
-		htmlutil.NewRowAction(htmlutil.Debug(htmlutil.ExtractWorkflowIDs)),
+		workflowRunActionForTenant(htmlutil.Analysis(htmlutil.ExtractWorkflowIDs), tenantID),
+		workflowRunActionForTenant(htmlutil.Debug(htmlutil.ExtractWorkflowIDs), tenantID),
+		workflowRunActionForTenant(htmlutil.DownloadWorkflowAnalysis(htmlutil.ExtractWorkflowIDs), tenantID),
 	}
+}
+
+// Context-menu navigation and copied links bypass the layout's click handler.
+// These internal workflow actions already include a query for the workflow ID;
+// bind the resolved tenant before the link reaches the browser.
+func workflowRunActionForTenant(config htmlutil.ActionConfig, tenantID string) htmlutil.RowAction {
+	if tenantID != "" {
+		href := config.HrefFn
+		config.HrefFn = func(workflowID, runID string) string {
+			return href(workflowID, runID) + "&tenant=" + url.QueryEscape(tenantID)
+		}
+	}
+	return htmlutil.NewRowAction(config)
 }

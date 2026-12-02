@@ -34,10 +34,8 @@ import (
 
 	"github.com/google/uuid"
 	"go.temporal.io/api/enums/v1"
-	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/sdk/client"
-	"go.temporal.io/sdk/log"
 )
 
 type ScriptServer struct {
@@ -437,6 +435,7 @@ func (ss *ScriptServer) RegisterRoutes(m *authz.AuthorizedMux) {
 	m.HandleFunc("GET /api/v1/script/{name}", rbac.ScopeScriptRead, ss.getLatestScriptJSON)
 	m.HandleFunc("DELETE /api/v1/script/{name}", rbac.ScopeScriptAdmin, ss.deleteScript)
 	m.HandleFunc("GET /api/v1/script/debug", rbac.ScopeScriptRead, ss.getWorkflowAnalysisHandler)
+	m.HandleFunc("GET /api/v1/script/debug/download", rbac.ScopeScriptRead, ss.downloadWorkflowAnalysisHandler)
 	m.HandleFunc("POST /api/v1/script/command", rbac.ScopeWorkflowOperate, ss.sendWorkflowCommand)
 	m.HandleFunc("POST /api/v1/workflow/cancel", rbac.ScopeWorkflowOperate, ss.cancelWorkflow)
 	m.HandleFunc("POST /api/v1/script/{id}/tags", rbac.ScopeScriptAdmin, ss.updateScriptTags)
@@ -1034,103 +1033,6 @@ func (ss *ScriptServer) workflowAnalysisPageHandler(title, defaultView string) h
 			"DefaultView":       view,
 			"GrafanaBasePath":   ss.grafanaBasePath,
 		})
-	}
-}
-
-// getWorkflowAnalysisHandler fetches and returns the workflow analysis log as JSON.
-func (ss *ScriptServer) getWorkflowAnalysisHandler(w http.ResponseWriter, r *http.Request) {
-	workflowID := r.URL.Query().Get("workflow_id")
-	runID := r.URL.Query().Get("run_id") // RunID can be empty, ReplayAndAnalyze handles it
-
-	if workflowID == "" {
-		http.Error(w, `{"error": "workflow_id query parameter is required"}`, http.StatusBadRequest)
-		return
-	}
-
-	isTest := r.URL.Query().Get("test") == "true"
-	if isTest {
-		// Return mock data for test mode
-		mockData := GetMockWorkflowData()
-
-		w.Header().Set("Content-Type", "application/json")
-		if err := json.NewEncoder(w).Encode(mockData); err != nil {
-			errMsg := fmt.Sprintf("Failed to encode mock data: %v", err)
-			ss.logger.Error(errMsg)
-			fmt.Fprintf(w, `{"error": "%s"}`, errMsg)
-		}
-		return
-	}
-
-	info, err := core.DescribeWorkflowForTenant(r.Context(), temporalutil.ClientFromContext(r.Context()), workflowID, runID)
-	var notFound *serviceerror.NotFound
-	if errors.Is(err, core.ErrWorkflowNotInTenant) || errors.As(err, &notFound) {
-		http.Error(w, "workflow not found", http.StatusNotFound)
-		return
-	}
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to describe workflow: %v", err), http.StatusInternalServerError)
-		return
-	}
-	ss.logger.Info("Starting workflow analysis replay", "workflowID", workflowID, "runID", runID)
-	workflowStatus := enums.WorkflowExecutionStatus_name[int32(info.Status)]
-
-	analysisLog, err := scriptworkflow.ReplayAndAnalyze(
-		r.Context(),
-		temporalutil.ClientFromContext(r.Context()),
-		log.NewStructuredLogger(ss.logger),
-		ss.m.Runtime,
-		workflowID,
-		runID,
-		scriptworkflow.WithReplayLogging(false),
-		scriptworkflow.WithReplayRuntimeBuilder(ss.dynamicRuntimeBuilder),
-	)
-	if analysisLog != nil {
-		defer func() {
-			if closeErr := analysisLog.Close(); closeErr != nil {
-				ss.logger.Error("Failed to remove workflow analysis spool", "error", closeErr)
-			}
-		}()
-	}
-	if err != nil {
-		errMsg := fmt.Sprintf("Failed to analyze workflow %s/%s: %v", workflowID, runID, err)
-		ss.logger.Error(errMsg)
-		// Check for specific errors if needed, e.g., history not found
-		http.Error(w, fmt.Sprintf(`{"error": %q}`, errMsg), http.StatusInternalServerError)
-		return
-	}
-	analysisLog.WorkflowExecutionInfo["workflow_id"] = workflowID
-	analysisLog.WorkflowExecutionInfo["run_id"] = runID
-
-	// Add workflow status information to the analysis log
-	if execution := info.Execution; execution != nil {
-		analysisLog.WorkflowExecutionInfo["workflow_id"] = execution.WorkflowId
-		analysisLog.WorkflowExecutionInfo["run_id"] = execution.RunId
-	}
-	analysisLog.WorkflowStatus = workflowStatus
-	if info.StartTime != nil {
-		analysisLog.WorkflowStartTime = info.StartTime.AsTime()
-	}
-	if info.CloseTime != nil {
-		analysisLog.WorkflowCloseTime = info.CloseTime.AsTime()
-	}
-	if workflowStatus == "RUNNING" {
-		analysisLog.WorkflowExecutionInfo["is_running"] = true
-		analysisLog.WorkflowExecutionInfo["message"] = "This workflow is currently running. Analysis data may be incomplete."
-	}
-	if info.Type != nil {
-		analysisLog.WorkflowExecutionInfo["type"] = info.Type.Name
-	}
-
-	ss.logger.Info("Workflow analysis replay completed",
-		"workflowID", workflowID,
-		"runID", runID,
-		"eventCount", analysisLog.EventCount(),
-		"status", workflowStatus)
-
-	w.Header().Set("Content-Type", "application/json")
-	if err := analysisLog.WriteJSON(w); err != nil {
-		errMsg := fmt.Sprintf("Failed to encode or write analysis log for %s/%s: %v", workflowID, runID, err)
-		ss.logger.Error(errMsg)
 	}
 }
 

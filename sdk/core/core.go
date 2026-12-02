@@ -66,6 +66,7 @@ type Maestro struct {
 	validateWorkflowExecutionFn         temporalutil.ExecuteActivityFunc[validateWorkflowArgs, validateWorkflowResult]
 	getWorkflowQueryResultFn            temporalutil.ExecuteActivityFunc[getWorkflowQueryResultArgs, getWorkflowQueryResultResult]
 	addMemberToCoordinatorFn            temporalutil.ExecuteActivityFunc[addMemberToCoordinatorArgs, addMemberToCoordinatorResult]
+	cancelWorkflowsFn                   temporalutil.ExecuteActivityFunc[cancelWorkflowsArgs, cancelWorkflowsResult]
 }
 
 // NewMinimal returns a *Maestro suitable for invoking ExecuteWorkflow and
@@ -122,6 +123,7 @@ func NewWorkflowMinimal(s store.Store, rt *scriptrt.Runtime, w worker.Worker, te
 	m.validateWorkflowExecutionFn = temporalutil.NewExecuteActivityFunc[validateWorkflowArgs, validateWorkflowResult]("core", "validate_workflow_execution", nil, temporalutil.DefaultFastTimeout)
 	m.getWorkflowQueryResultFn = temporalutil.NewExecuteActivityFunc[getWorkflowQueryResultArgs, getWorkflowQueryResultResult]("core", "get_workflow_query_result", nil, temporalutil.DefaultFastTimeout)
 	m.addMemberToCoordinatorFn = temporalutil.NewExecuteActivityFunc[addMemberToCoordinatorArgs, addMemberToCoordinatorResult]("core", "add_member_to_coordinator", nil, temporalutil.DefaultFastTimeout)
+	m.cancelWorkflowsFn = temporalutil.NewExecuteActivityFunc[cancelWorkflowsArgs, cancelWorkflowsResult]("core", "cancel_workflows", nil, temporalutil.DefaultFastTimeout)
 	return m
 }
 
@@ -146,6 +148,7 @@ func New(s store.Store, rt *scriptrt.Runtime, w worker.Worker, tc client.Client,
 	m.validateWorkflowExecutionFn = temporalutil.RegisterActivity(w, "core", "validate_workflow_execution", a.validateWorkflowExecution, temporalutil.DefaultFastTimeout)
 	m.getWorkflowQueryResultFn = temporalutil.RegisterActivity(w, "core", "get_workflow_query_result", a.getWorkflowQueryResult, temporalutil.DefaultFastTimeout)
 	m.addMemberToCoordinatorFn = temporalutil.RegisterActivity(w, "core", "add_member_to_coordinator", a.addMemberToCoordinator, temporalutil.DefaultFastTimeout)
+	m.cancelWorkflowsFn = temporalutil.RegisterActivity(w, "core", "cancel_workflows", a.cancelWorkflows, temporalutil.DefaultFastTimeout)
 	return m
 }
 

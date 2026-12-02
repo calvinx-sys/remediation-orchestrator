@@ -185,10 +185,17 @@ func (r *WorkflowResult) Attrs() scriptrt.StarDict {
 }
 
 func (m *Module) launch(ctx workflow.Context, scriptName, workflowName string, args map[string]any, workflowID string, detached bool, parentClosePolicy int64) (*ChildWorkflowHandle, error) {
+	options := []core.ExecuteWorkflowOption{
+		core.WithParentClosePolicy(toParentClosePolicy(parentClosePolicy)),
+	}
 	if detached {
 		// Disconnect from the parent's workflow context so cancellation propagated
 		// through it (e.g. REPL cell exit, parent cancel) does not flow to the child.
 		ctx, _ = workflow.NewDisconnectedContext(ctx)
+	} else {
+		// A cancelled script workflow makes sure this child receives the
+		// cancellation request before the parent closes.
+		options = append(options, core.WithAttached())
 	}
 	// A pinned config ref (e.g. an onboarding smoke test running against a draft
 	// config) is inherited from the parent workflow context by ExecuteChildWorkflow,
@@ -199,9 +206,7 @@ func (m *Module) launch(ctx workflow.Context, scriptName, workflowName string, a
 		WorkflowName: workflowName,
 		WorkflowID:   workflowID,
 		Args:         args,
-		Options: []core.ExecuteWorkflowOption{
-			core.WithParentClosePolicy(toParentClosePolicy(parentClosePolicy)),
-		},
+		Options:      options,
 	})
 	if err != nil {
 		return &ChildWorkflowHandle{
