@@ -95,7 +95,10 @@ type MaintenanceWorkflowRow struct {
 type Workflow struct {
 	ScriptName   string
 	WorkflowName string
-	DisabledAt   *time.Time
+	// DisabledAt records when an operator or a maintenance pause disabled the
+	// workflow. Use IsDisabled to check for either hold and MaintenanceOwnsDisable
+	// to determine whether resuming maintenance releases it.
+	DisabledAt *time.Time
 	// MaintenanceDisabledAt fences the workflow during a maintenance pause. See
 	// MaintenanceOwnsDisable for which of the two holds the workflow disabled.
 	MaintenanceDisabledAt   *time.Time
