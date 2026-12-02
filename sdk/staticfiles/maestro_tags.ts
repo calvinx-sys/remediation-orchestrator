@@ -1,13 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import type { TagsInputProps } from './components/TagsInput'
+import type {
+    TagsInputProps,
+    TagsSuggestionsProps,
+} from './components/TagsInput'
 
 // Tenant-aware behavior belongs to the application, not the shared control.
-export const maestroTagsInputProps: Pick<
-    TagsInputProps,
-    'fetcher' | 'onDuplicateTag' | 'suggestionsEndpoint'
-> = {
+export const maestroTagsInputProps = {
     suggestionsEndpoint: '/screen-test/tags',
     fetcher(input, init) {
         return window.maestro.fetch(input, init)
@@ -18,4 +18,4 @@ export const maestroTagsInputProps: Pick<
             type: 'warning',
         })
     },
-}
+} satisfies TagsSuggestionsProps & Pick<TagsInputProps, 'onDuplicateTag'>

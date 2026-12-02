@@ -46,10 +46,18 @@ async function verify() {
         customElements.get('nve-button'),
         'required Elements must be registered'
     )
+    const light = [...document.querySelectorAll('nve-menu-item')].find(
+        function light(item) {
+            return item.textContent?.trim() === 'Light'
+        }
+    ) as HTMLElement
+    light.click()
+    await wait()
     let changes = 0
-    window.addEventListener('theme-changed', function changed() {
+    function changed() {
         changes++
-    })
+    }
+    window.addEventListener('theme-changed', changed)
     const dark = [...document.querySelectorAll('nve-menu-item')].find(
         function dark(item) {
             return item.textContent?.trim() === 'Dark'
@@ -58,12 +66,13 @@ async function verify() {
     dark.click()
     await wait()
     check(
-        changes > 0 &&
+        changes === 1 &&
             document.documentElement
                 .getAttribute('nve-theme')
                 ?.startsWith('dark'),
         'theme changes must be published'
     )
+    window.removeEventListener('theme-changed', changed)
     const input = document.querySelector('input')!
     Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,

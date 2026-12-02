@@ -1,7 +1,14 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-import { beforeAll, afterEach, test, expect } from '@jest/globals'
+import {
+    beforeAll,
+    beforeEach,
+    afterEach,
+    test,
+    expect,
+    jest,
+} from '@jest/globals'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -11,7 +18,9 @@ import { setTimeout } from 'node:timers'
 const { window, document, HTMLInputElement, Event } = globalThis
 
 let mountFixture
+let mountTagsFixture
 let root
+const cleanupListeners = []
 beforeAll(async function loadBuiltConsumer() {
     window.matchMedia = function matchMedia() {
         return {
@@ -29,8 +38,14 @@ beforeAll(async function loadBuiltConsumer() {
         pathToFileURL(resolve(directory, entry.file)).href
     )
     mountFixture = consumer.mountFixture
+    mountTagsFixture = consumer.mountTagsFixture
+})
+beforeEach(function resetTheme() {
+    document.cookie = 'nveTheme=;expires=Thu, 01 Jan 1970 00:00:00 GMT;path=/'
+    document.documentElement.removeAttribute('nve-theme')
 })
 afterEach(function cleanup() {
+    for (const cleanup of cleanupListeners.splice(0)) cleanup()
     root?.unmount()
     document.body.replaceChildren()
 })
@@ -50,13 +65,21 @@ test('renders JSX components without Maestro globals and publishes theme changes
     mount()
     expect(document.querySelector('.chart-legend')).not.toBeNull()
     let changes = 0
-    window.addEventListener(
-        'theme-changed',
-        function changed() {
-            changes++
-        },
-        { once: true }
+    function changed() {
+        changes++
+    }
+    window.addEventListener('theme-changed', changed)
+    cleanupListeners.push(function removeListener() {
+        window.removeEventListener('theme-changed', changed)
+    })
+    const light = [...document.querySelectorAll('nve-menu-item')].find(
+        function light(item) {
+            return item.textContent.trim() === 'Light'
+        }
     )
+    light.click()
+    await wait()
+    expect(changes).toBe(0)
     const dark = [...document.querySelectorAll('nve-menu-item')].find(
         function dark(item) {
             return item.textContent.trim() === 'Dark'
@@ -80,7 +103,48 @@ test('uses the supplied suggestion client and exported hooks', async function in
     expect(document.getElementById('request').textContent).toContain(
         '/suggestions?search=data'
     )
+    expect(document.getElementById('request-count').textContent).toBe('1')
+    document.getElementById('new-client').click()
+    await wait(650)
+    expect(document.getElementById('request-count').textContent).toBe('1')
+    Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value'
+    ).set.call(input, 'next')
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await wait(650)
+    expect(document.getElementById('request-count').textContent).toBe('2')
+    expect(document.body.textContent).toContain('database-next')
     document.getElementById('fetch-hook').click()
     await wait()
     expect(document.getElementById('fetch-hook').textContent).toBe('loaded')
+})
+
+test('JavaScript callers missing either suggestion prop never use a default client', async function missingClient() {
+    const fallback = jest.fn()
+    const supplied = jest.fn()
+    const original = globalThis.fetch
+    globalThis.fetch = fallback
+    try {
+        const container = document.createElement('div')
+        document.body.append(container)
+        const base = { tags: [], setTags() {} }
+        root = mountTagsFixture(container, {
+            ...base,
+            suggestionsEndpoint: '/unsafe',
+        })
+        const input = document.querySelector('input')
+        Object.getOwnPropertyDescriptor(
+            HTMLInputElement.prototype,
+            'value'
+        ).set.call(input, 'data')
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+        await wait(400)
+        expect(fallback).not.toHaveBeenCalled()
+        root.update({ ...base, fetcher: supplied })
+        await wait(400)
+        expect(supplied).not.toHaveBeenCalled()
+    } finally {
+        globalThis.fetch = original
+    }
 })

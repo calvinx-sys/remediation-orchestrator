@@ -3,6 +3,10 @@
 
 export default {
     testEnvironment: 'jsdom',
-    testMatch: ['**/runtime.test.mjs'],
+    testMatch: [
+        '**/runtime.test.mjs',
+        '**/bar.test.mjs',
+        '**/scatter.test.mjs',
+    ],
     transform: {},
 }

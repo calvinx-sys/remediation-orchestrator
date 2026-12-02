@@ -4,7 +4,10 @@
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
-import { TagsInput } from '@nvidia/remediation-orchestrator-frontend/components/TagsInput'
+import {
+    TagsInput,
+    type TagsInputProps,
+} from '@nvidia/remediation-orchestrator-frontend/components/TagsInput'
 import { ChartLegend } from '@nvidia/remediation-orchestrator-frontend/components/charts/ChartLegend'
 import ThemeSwitcher from '@nvidia/remediation-orchestrator-frontend/components/ThemeSwitcher'
 import { TimeRangePicker } from '@nvidia/remediation-orchestrator-frontend/components/TimeRangePicker'
@@ -25,6 +28,8 @@ function Consumer() {
         range: '1d',
     })
     const [request, setRequest] = useState('')
+    const [requestCount, setRequestCount] = useState(0)
+    const [clientVersion, setClientVersion] = useState(0)
     const [value, setValue] = useUrlSyncedState(
         function read() {
             return 'initial'
@@ -49,6 +54,9 @@ function Consumer() {
                 setTags={setTags}
                 suggestionsEndpoint="/suggestions"
                 fetcher={async function suggestions(input) {
+                    setRequestCount(function increment(count) {
+                        return count + 1
+                    })
                     setRequest(
                         typeof input === 'string'
                             ? input
@@ -59,7 +67,13 @@ function Consumer() {
                     return {
                         ok: true,
                         json: async function json() {
-                            return { tags: ['database'] }
+                            return {
+                                tags: [
+                                    clientVersion
+                                        ? 'database-next'
+                                        : 'database',
+                                ],
+                            }
                         },
                     } as Response
                 }}
@@ -69,6 +83,15 @@ function Consumer() {
                 {range.type === 'relative' ? range.range : range.from}
             </output>
             <output id="request">{request}</output>
+            <output id="request-count">{requestCount}</output>
+            <button
+                id="new-client"
+                onClick={function newClient() {
+                    setClientVersion(clientVersion + 1)
+                }}
+            >
+                Change client
+            </button>
             <button
                 id="fetch-hook"
                 onClick={function fetchHook() {
@@ -97,4 +120,24 @@ export function mountFixture(container: HTMLElement) {
         root.render(<Consumer />)
     })
     return root
+}
+
+// The JavaScript regression deliberately supplies incomplete props at runtime.
+export function mountTagsFixture(
+    container: HTMLElement,
+    props: TagsInputProps
+) {
+    const root = createRoot(container)
+    function update(next: TagsInputProps) {
+        flushSync(function render() {
+            root.render(<TagsInput {...next} />)
+        })
+    }
+    update(props)
+    return {
+        update,
+        unmount() {
+            root.unmount()
+        },
+    }
 }

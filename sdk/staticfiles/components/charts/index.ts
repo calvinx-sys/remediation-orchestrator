@@ -33,3 +33,6 @@ export { ChartTooltip } from './ChartTooltip'
 export type { HoverState } from './ChartTooltip'
 export type { CrosshairPluginOptions } from './crosshair-plugin'
 export { useChartTooltip } from './chart-tooltip'
+
+export { useChartTheme } from './useChartTheme'
+export type { ChartTheme } from './useChartTheme'

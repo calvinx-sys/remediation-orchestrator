@@ -2,21 +2,25 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from 'react'
-import { TagsInput, type TagsInputProps } from './TagsInput'
+import {
+    TagsInput,
+    type TagsInputProps,
+    type TagsSuggestionsProps,
+} from './TagsInput'
 
 type TagsFormProps = {
     initialTags: string[]
     writeTagsFn: (tags: string[]) => Promise<void>
     maxTags?: number
-} & Pick<TagsInputProps, 'fetcher' | 'onDuplicateTag' | 'suggestionsEndpoint'>
+} & Pick<TagsInputProps, 'onDuplicateTag'> &
+    TagsSuggestionsProps
 
 export const TagsForm = ({
     initialTags,
     writeTagsFn,
     maxTags,
-    fetcher,
     onDuplicateTag,
-    suggestionsEndpoint,
+    ...suggestions
 }: TagsFormProps) => {
     const [editMode, setEditMode] = useState<boolean>(false)
     const [tags, setTags] = useState<string[]>(initialTags)
@@ -64,9 +68,8 @@ export const TagsForm = ({
             {editMode ? (
                 <form>
                     <TagsInput
-                        fetcher={fetcher}
+                        {...suggestions}
                         onDuplicateTag={onDuplicateTag}
-                        suggestionsEndpoint={suggestionsEndpoint}
                         tags={tags}
                         setTags={setTags}
                         focusInput={true}

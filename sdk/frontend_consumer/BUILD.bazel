@@ -26,10 +26,12 @@ CONSUMER_DEPS = [
 vite_bin.vite(
     name = "bundle",
     srcs = [
+        "bar.tsx",
         "browser.ts",
         "charts.tsx",
         "consumer.tsx",
         "index.html",
+        "scatter.tsx",
         "tsconfig.json",
         "vite.config.ts",
         ":node_modules/@nvidia/remediation-orchestrator-frontend",
@@ -58,7 +60,10 @@ jest_test(
     name = "runtime_test",
     config = "runtime.config.mjs",
     data = [
+        "bar.test.mjs",
+        "chart-test-support.mjs",
         "runtime.test.mjs",
+        "scatter.test.mjs",
         ":bundle",
         "//:node_modules/jest-environment-jsdom",
     ],
@@ -107,4 +112,16 @@ ts_project(
 test_suite(
     name = "typecheck_test",
     tests = [":consumer_types_typecheck_test"],
+)
+
+js_test(
+    name = "dependencies_test",
+    size = "small",
+    args = ["$(rootpath :node_modules/@nvidia/remediation-orchestrator-frontend/dir)"],
+    data = [
+        ":node_modules/@nvidia/remediation-orchestrator-frontend",
+        ":node_modules/@nvidia/remediation-orchestrator-frontend/dir",
+        "//:node_modules/typescript",
+    ],
+    entry_point = "dependencies_test.mjs",
 )

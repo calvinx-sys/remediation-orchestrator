@@ -407,7 +407,9 @@ export abstract class BaseChart<
         })
         this.container.appendChild(this.tooltipTrigger)
 
-        this.tooltipElement = document.createElement('nve-tooltip')
+        this.tooltipElement = document.createElement(
+            'nve-tooltip'
+        ) as NveTooltipElement
         this.tooltipElement.id = tooltipId
         this.tooltipElement.setAttribute('position', 'right')
         this.tooltipElement.setAttribute('alignment', 'start')

@@ -18,6 +18,8 @@ export default defineConfig({
             input: {
                 consumer: resolve(__dirname, 'consumer.tsx'),
                 charts: resolve(__dirname, 'charts.tsx'),
+                bar: resolve(__dirname, 'bar.tsx'),
+                scatter: resolve(__dirname, 'scatter.tsx'),
                 browser: resolve(__dirname, 'index.html'),
             },
             preserveEntrySignatures: 'strict',

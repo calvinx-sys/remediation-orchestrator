@@ -43,6 +43,8 @@ filegroup(
             "themes/**/*.js",
         ],
         exclude = [
+            "frontend-register.ts",
+            "frontend-types.d.ts",
             "*.test.ts",
             "**/*.test.ts",
         ],
@@ -458,7 +460,6 @@ ts_project(
         "//:node_modules/rollup-plugin-visualizer",
         "//:node_modules/vite",
         "//:node_modules/vite-plugin-compression2",
-        "//ui/webcomponents:frontend_component_types",
     ],
 )
 

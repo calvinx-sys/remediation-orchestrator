@@ -150,9 +150,10 @@ Include `@nvidia/remediation-orchestrator-frontend/types` in TypeScript's
 `compilerOptions.types` for the custom-element JSX declarations. Declaration
 imports do not perform runtime registration.
 
-`TagsInput` disables suggestions until `suggestionsEndpoint` is supplied. It uses
-standard fetch by default; pass `fetcher` when requests need an application's
-authentication or tenant routing. `onDuplicateTag` is an optional notification
+`TagsInput` enables suggestions only when both `suggestionsEndpoint` and `fetcher`
+are supplied. TypeScript requires them as a pair; JavaScript callers missing
+either get no suggestion requests. Supply the application client with its
+authentication and tenant routing. `onDuplicateTag` is an optional notification
 callback. The main application's adapter retains its existing tenant-aware
 client, suggestions endpoint, and duplicate notifications.
 
@@ -164,7 +165,10 @@ styles or the third-party editor themes and their assets.
 `//sdk/frontend_consumer` is an isolated consumer example. Its bundle test checks
 component CSS, generated Tailwind utilities, and package contents; the typecheck
 covers the chart barrel and hooks. The runtime test mounts compiled components
-and checks theme and suggestion interactions without Maestro globals. A manual
+and checks theme and suggestion interactions without Maestro globals. Separate
+chart entries and Jest files verify registration without another chart sharing
+the registry. A dependency test checks bare imports against the package store,
+without relying on Vite's fallback to root dependencies. A manual
 Chromium test also renders categorical and time-axis charts and exercises custom
 component registration:
 

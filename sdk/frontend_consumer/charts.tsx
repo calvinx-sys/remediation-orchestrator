@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// Direct imports ensure another chart's registration cannot hide missing setup.
+// Combined real-browser smoke test; separate Jest entries isolate chart registries.
 import { BarChart } from '@nvidia/remediation-orchestrator-frontend/components/charts/BarChart'
 import { ScatterChart } from '@nvidia/remediation-orchestrator-frontend/components/charts/ScatterChart'
 import { createRoot } from 'react-dom/client'

@@ -163,27 +163,11 @@ copy_to_bin(
 )
 
 # The reusable React wrapper needs only this element and its escaping helper.
-js_library(
+filegroup(
     name = "frontend_components",
     srcs = [
         "html-utils.ts",
         "time_range_picker.ts",
     ],
-    visibility = ["//visibility:public"],
-)
-
-# Consumers typecheck against declarations without importing sources across
-# TypeScript project roots.
-ts_project(
-    name = "frontend_component_types",
-    srcs = [
-        "html-utils.ts",
-        "time_range_picker.ts",
-    ],
-    declaration = True,
-    emit_declaration_only = True,
-    extends = ":tsconfig",
-    transpiler = "tsc",
-    tsconfig = {},
     visibility = ["//visibility:public"],
 )
