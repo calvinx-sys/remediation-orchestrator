@@ -86,7 +86,7 @@ register_workflow(test_project_scoped_jira)
 		}
 	}
 
-	const marker = "dca-8876-shared-jira-server"
+	const marker = "shared-jira-server"
 	runScopedJiraWorkflow := func(tenantUUID, projectKey, expectedTenantMarker string) {
 		t.Helper()
 

@@ -82,7 +82,7 @@ register_workflow(test_read_group_file)
 
 	// Test: testuser (in same group) can write to group-writable file
 	t.Run("WriteGroupWritableFile", func(t *testing.T) {
-		t.Skip("this test fails in CI always. TODO[ic]: investigate")
+		t.Skip("this test always fails in CI")
 
 		script := fmt.Sprintf(`
 def test_write_group_file():

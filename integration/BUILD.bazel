@@ -83,9 +83,8 @@ go_library(
     ],
 )
 
-# MCS CI gate: the MCS-backed integration tests, grouped so a failure is
-# attributable to the simulator rather than buried in the global `bazel test
-# //...` run. Run with `bazel test //integration:mcs_ci`. Add new
+# The MCS-backed integration tests, grouped so a failure is attributable to
+# the simulator. Run with `bazel test //integration:mcs_ci`. Add new
 # MCS-backed test targets here as they land.
 test_suite(
     name = "mcs_ci",

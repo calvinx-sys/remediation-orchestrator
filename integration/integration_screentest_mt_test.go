@@ -17,12 +17,12 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/workflowexec"
 )
 
-// TestScreentestMT_LoadsPerTenant is the DCA-8672 phase-1 smoke test: it proves
+// TestScreentestMT_LoadsPerTenant is a smoke test: it proves
 // two tenants can each independently construct the screentest module through
 // the dynamic loader using config round-tripped through the tenant store.
 //
 // This complements the unit-level NoopModuleInfra test in moduleloader
-// (DCA-8309) by exercising the real per-tenant config path: each tenant's TOML
+// by exercising the real per-tenant config path: each tenant's TOML
 // is fetched from the tenant manager exactly as the worker's dynamic-load path
 // fetches it at runtime, then fed through the same ConstructRuntimeFromTOML
 // entrypoint.
@@ -50,7 +50,7 @@ func TestScreentestMT_LoadsPerTenant(t *testing.T) {
 			// it must carry the screentest section we registered and this
 			// tenant's own datacenter, not a sibling's. Without these the test
 			// would pass on any non-empty config and silently re-cover the
-			// loader path the DCA-8309 unit test already owns.
+			// loader path the moduleloader unit test already owns.
 			if !strings.Contains(configTOML, "[modules.screentest]") {
 				t.Fatalf("%s config missing [modules.screentest]; got:\n%s", tc.name, configTOML)
 			}
@@ -85,7 +85,7 @@ func moduleNames(mods map[string]*scriptrt.StarModule) []string {
 // TestScreentestMT_SchedulesAreTenantScoped proves the module schedule reconciler
 // creates a distinct, tenant-scoped node-lock-cleanup schedule for each tenant —
 // i.e. the scheduled path carries the tenant, so when a schedule fires its
-// workflow runs under its own tenant rather than the default one (DCA-8316).
+// workflow runs under its own tenant rather than the default one.
 //
 // CleanUpNodeLocksScheduleID is created unconditionally by ScreenTest.ScheduleSpecs,
 // so it is the stable per-tenant marker. The reconciler also injects the tenant

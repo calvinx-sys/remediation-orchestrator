@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// DCA-8900: large-node-count registry seeding for scale tests. Bugs like the
+// Large-node-count registry seeding for scale tests. Bugs like the
 // list_nodes pagination blob-limit panic only appear at large node counts,
 // which the 1-node onboarding tests never reach. This seeds an N-node registry
 // in one statement and drives noderegistry.list_nodes through the real
@@ -18,7 +18,7 @@ import (
 // so the test never filters on cluster_id -- it seeds the (non-null) column
 // with a fixed value only to satisfy the schema. A single
 // INSERT..generate_series keeps seeding fast enough for tens of thousands of
-// rows, per the DCA-8900 acceptance.
+// rows.
 func seedDatacenterNodes(t *testing.T, env *TestEnvironment, n int) {
 	t.Helper()
 	_, err := env.Pool.Exec(context.Background(), `

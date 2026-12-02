@@ -130,7 +130,7 @@ func TestScreentestMT_OrchestrationStartsPerTenant(t *testing.T) {
 				SieveConfig:      &screentest.SieveConfig{SieveEnabled: true, MinimumGroupSize: 1},
 				EntrypointName:   "screen_test_validate_group",
 				ScriptName:       scriptName,
-				Tags:             []string{"dca-8672-mt"},
+				Tags:             []string{"screentest-mt"},
 			})
 			// Stop the run from outliving the test if a later assertion fails.
 			// Background context: env.ctx may already be canceled at cleanup.
@@ -143,7 +143,7 @@ func TestScreentestMT_OrchestrationStartsPerTenant(t *testing.T) {
 			// "started cleanly and then some"; a terminal failure status is a real
 			// regression and fails fast.
 			pollUntilMT(t, "orchestration never started cleanly for "+tn.id, func() bool {
-				// Read as the tenant: GetScreenTestRun is tenant-scoped (DCA-8313),
+				// Read as the tenant: GetScreenTestRun is tenant-scoped,
 				// so a tenant-less context would resolve to the default tenant and
 				// never see this tenant's run. Production callers carry the tenant
 				// via middleware/propagator; this direct DB read must supply it.
@@ -199,7 +199,7 @@ func TestScreentestMT_OrchestrationStartsPerTenant(t *testing.T) {
 			SieveConfig:      &screentest.SieveConfig{SieveEnabled: true, MinimumGroupSize: 1},
 			EntrypointName:   "screen_test_validate_group",
 			ScriptName:       scriptName,
-			Tags:             []string{"dca-8672-mt"},
+			Tags:             []string{"screentest-mt"},
 		})
 		t.Cleanup(func() { _ = wfClient.CancelWorkflow(context.Background(), run.GetID(), run.GetRunID()) })
 
@@ -410,13 +410,13 @@ func TestScreentestMT_PipelineRunsIsolatedPerTenant(t *testing.T) {
 			SieveConfig:      &screentest.SieveConfig{SieveEnabled: true, MinimumGroupSize: 1},
 			EntrypointName:   "screen_test_validate_group",
 			ScriptName:       scriptName,
-			Tags:             []string{"dca-8672-mt-pipeline"},
+			Tags:             []string{"screentest-mt-pipeline"},
 		})
 		// The completion checkpoint runs only after every phase -- and thus every
 		// validator child and its apply_node_transition activity -- has finished, so
 		// COMPLETED guarantees all pipeline writes are committed before we read them.
 		pollUntilMT(t, "orchestration never reached COMPLETED for "+tn.id, func() bool {
-			// Tenant-scoped read (DCA-8313): supply the tenant explicitly since
+			// Tenant-scoped read: supply the tenant explicitly since
 			// env.ctx carries none and would otherwise resolve to the default tenant.
 			tenantCtx := tenantcontext.WithTenantUUIDInContext(env.ctx, tn.uuid.String())
 			r, err := screentest.GetScreenTestRun(tenantCtx, env.Pool, run.GetRunID())

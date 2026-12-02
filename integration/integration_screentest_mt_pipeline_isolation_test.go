@@ -27,7 +27,7 @@ def create_pipeline_run():
 register_workflow(create_pipeline_run)
 `
 
-// TestScreentestMT_PipelineRunIsolation is the DCA-8672 phase-3 isolation test:
+// TestScreentestMT_PipelineRunIsolation is the pipeline isolation test:
 // it drives the screentest pipeline write path under two tenants through the
 // real dispatch -> dynamic activity -> store chain and asserts the resulting
 // screentest_pipeline_runs rows do not leak across tenants.
@@ -40,13 +40,6 @@ register_workflow(create_pipeline_run)
 // script_workflow_runs with a tenant-match guard (pipeline/store.go), so a
 // cross-tenant reference would insert zero rows -- this test proves that guard
 // holds end-to-end under the dynamic loader.
-//
-// Scope note: screentest_pipeline_* are the only screentest tables carrying
-// tenant_uuid today. Isolation on the legacy run/health/tags/locks tables is
-// blocked on their schema migrations (DCA-8310/8311/8312) and lands with the
-// query-scoping tickets (DCA-8313/8314/8315). End-to-end orchestration dispatch
-// under each tenant is blocked on the dynamic dispatch-name migration
-// (DCA-8835); both are explicit follow-ups, not covered here.
 func TestScreentestMT_PipelineRunIsolation(t *testing.T) {
 	t.Parallel()
 

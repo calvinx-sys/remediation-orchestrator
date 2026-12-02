@@ -17,7 +17,7 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/workflowexec"
 )
 
-// TestScreentestMT_OnboardingConfigLoadsPerTenant is the DCA-8317 end-to-end
+// TestScreentestMT_OnboardingConfigLoadsPerTenant is the end-to-end
 // check for ModuleRegistration onboarding: it drives the exact server calls that
 // turn a screentest onboarding-form submission into a persisted tenant config
 // (modules.ParseModuleInput -> modules.EncodeModuleConfigSectionToTOML), stores

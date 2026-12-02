@@ -175,7 +175,7 @@ register_workflow(doSomeCoolThings)
 `,
 		functionName: "doSomeCoolThings",
 		skip:         true,
-		skipMessage:  "all() causes temporal deadlocks in several scenarios, TODO(ian): refactor",
+		skipMessage:  "all() causes temporal deadlocks in several scenarios",
 	}
 }
 
@@ -197,7 +197,7 @@ register_workflow(doSomeCoolThings)
 		functionName: "doSomeCoolThings",
 
 		skip:        true,
-		skipMessage: "all() causes temporal deadlocks in several scenarios, TODO(ian): refactor",
+		skipMessage: "all() causes temporal deadlocks in several scenarios",
 	}
 }
 

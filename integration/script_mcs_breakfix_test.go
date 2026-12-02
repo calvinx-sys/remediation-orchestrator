@@ -17,8 +17,7 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/slurm"
 )
 
-// loadMCSScript reads a script from mcs/testdata/. MCS-specific test scripts
-// live there (rather than under workflow_scripts/) because they are fixtures for
+// loadMCSScript reads a script from mcs/testdata/. These scripts are fixtures for
 // the simulator, not real production cluster scripts.
 func loadMCSScript(t *testing.T, name string) string {
 	t.Helper()
@@ -128,12 +127,12 @@ func TestMCSBreakfixGPUResetHappyPath(t *testing.T) {
 }
 
 // hcArgsHelper calls command.execute with the healthcheck script in args (not
-// cmd), the way the lepton breakfix scripts do. If the command module dropped
+// cmd), the way breakfix scripts do. If the command module dropped
 // args, MCS would see only "sudo" and misclassify, so the healthcheck renderer
 // would never fire.
 const hcArgsHelper = `
 def run_healthcheck(hostname):
-    """Run a lepton-style healthcheck via command.execute with args.
+    """Run a healthcheck via command.execute with args.
 
     Args:
         hostname: string, the node hostname
@@ -145,7 +144,7 @@ def run_healthcheck(hostname):
 `
 
 // TestMCSCommandModuleThreadsArgsToClassifier proves command.execute args reach
-// MCS's command classifier. The lepton family passes the discriminating token
+// MCS's command classifier. Breakfix scripts pass the discriminating token
 // (healthcheck.py) in args; only then does ClassifySSHCommand route to the
 // healthcheck renderer, whose fail_count must reflect the node's failing checks.
 func TestMCSCommandModuleThreadsArgsToClassifier(t *testing.T) {

@@ -17,7 +17,7 @@ import (
 	"github.com/dsx-ai-factory/remediation-orchestrator/testenv"
 )
 
-// TestScreentestDynamicDispatch_RoutesBareWorkflowName is the DCA-8835
+// TestScreentestDynamicDispatch_RoutesBareWorkflowName is an
 // acceptance test: a screentest workflow dispatched by its BARE registered name
 // routes through the dynamic workflow dispatcher to the screentest module and
 // runs to completion.
