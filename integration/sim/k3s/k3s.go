@@ -49,6 +49,15 @@ const (
 	k3sDiagnosticsTimeout = 10 * time.Second
 	k3sCleanupTimeout     = 30 * time.Second
 	k3sTestTimeoutBuffer  = 2 * time.Second
+
+	// Docker Hub rate-limits anonymous pulls from shared CI egress addresses, so
+	// pods pull Docker Hub images through Google's mirror. Containerd still falls
+	// back to Docker Hub for an image the mirror lacks.
+	k3sRegistries = `mirrors:
+  docker.io:
+    endpoint:
+      - "https://mirror.gcr.io"
+`
 )
 
 type K3s struct {
@@ -206,6 +215,9 @@ func NewK3s(ctx context.Context, t *testing.T) (*K3s, error) {
 			"--disable=local-storage",  // No local storage needed
 		},
 		Privileged: true,
+		Files: []testcontainers.ContainerFile{
+			{Reader: strings.NewReader(k3sRegistries), ContainerFilePath: "/etc/rancher/k3s/registries.yaml", FileMode: 0o644},
+		},
 		Tmpfs: map[string]string{
 			"/run":     "rw",
 			"/var/run": "rw",
