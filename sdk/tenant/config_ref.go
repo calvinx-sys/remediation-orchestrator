@@ -18,4 +18,9 @@ func (r ConfigRef) IsZero() bool {
 type ConfigSnapshot struct {
 	ConfigRef
 	ConfigTOML string
+	// ActivationGeneration distinguishes activations of the same ConfigRef:
+	// it changes whenever the tenant's active config changes, so reactivating
+	// an earlier config yields a new value. It is zero for pinned reads and is
+	// not part of ConfigRef, so workflow config pins do not depend on it.
+	ActivationGeneration int64
 }

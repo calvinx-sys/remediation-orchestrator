@@ -831,11 +831,12 @@ func TestTenantManager_GetDynamicConfigSnapshot(t *testing.T) {
 	}
 	store.tenants[tnt.UUID] = tnt
 	store.configs[tnt.UUID] = &tenantstore.TenantConfig{
-		ID:         42,
-		TenantUUID: tnt.UUID,
-		ConfigTOML: "[modules.slurm]",
-		ConfigSHA:  "sha-42",
-		Version:    1,
+		ID:                   42,
+		TenantUUID:           tnt.UUID,
+		ConfigTOML:           "[modules.slurm]",
+		ConfigSHA:            "sha-42",
+		Version:              1,
+		ActivationGeneration: 7,
 	}
 
 	manager := NewTenantManager(store)
@@ -852,6 +853,9 @@ func TestTenantManager_GetDynamicConfigSnapshot(t *testing.T) {
 	}
 	if snapshot.ConfigSHA != "sha-42" {
 		t.Errorf("ConfigSHA = %q, want sha-42", snapshot.ConfigSHA)
+	}
+	if snapshot.ActivationGeneration != 7 {
+		t.Errorf("ActivationGeneration = %d, want 7", snapshot.ActivationGeneration)
 	}
 
 	tnt.Status = tenantstore.TenantStatusSuspended

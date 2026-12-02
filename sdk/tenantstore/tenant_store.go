@@ -121,6 +121,10 @@ type TenantConfig struct {
 	ValidationStatus ConfigValidationStatus `db:"validation_status"` // see ConfigValidation* constants: pending, validating, passed, validated, failed, active, deactivated
 	ValidationError  *string                `db:"validation_error"`  // Error message if validation failed
 	ValidatedAt      *time.Time             `db:"validated_at"`      // When validation completed
+	// ActivationGeneration is the tenant's active_config_generation, read with
+	// the config by GetActiveConfig; zero from other reads. It advances each
+	// time the tenant's active config changes, including back to an earlier one.
+	ActivationGeneration int64 `db:"-"`
 }
 
 // TenantStatusChange represents a single status transition for a tenant.

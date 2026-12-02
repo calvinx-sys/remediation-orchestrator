@@ -601,22 +601,31 @@ func (s *PgxTenantStore) createConfig(ctx context.Context, tenantUUID uuid.UUID,
 }
 
 // GetActiveConfig retrieves the currently active config for a tenant.
+// The config's ActivationGeneration comes from the same row read, so it always
+// belongs to the returned config's activation.
 func (s *PgxTenantStore) GetActiveConfig(ctx context.Context, tenantUUID uuid.UUID) (*TenantConfig, error) {
-	row := s.pool.QueryRow(ctx, `
+	var c TenantConfig
+	err := s.pool.QueryRow(ctx, `
 		SELECT c.id, c.tenant_uuid, c.config_toml, c.config_sha, c.version, c.created_at, c.created_by,
-		       c.change_reason, c.validation_status, c.validation_error, c.validated_at
+		       c.change_reason, c.validation_status, c.validation_error, c.validated_at,
+		       t.active_config_generation
 		FROM tenant_configs c
 		JOIN tenants t ON t.active_config_id = c.id
 		WHERE t.uuid = @uuid AND t.deleted_at IS NULL`,
-		pgx.NamedArgs{"uuid": tenantUUID})
-	config, err := scanConfig(row)
+		pgx.NamedArgs{"uuid": tenantUUID},
+	).Scan(
+		&c.ID, &c.TenantUUID, &c.ConfigTOML, &c.ConfigSHA, &c.Version,
+		&c.CreatedAt, &c.CreatedBy, &c.ChangeReason,
+		&c.ValidationStatus, &c.ValidationError, &c.ValidatedAt,
+		&c.ActivationGeneration,
+	)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrConfigNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get active config: %w", err)
 	}
-	return config, nil
+	return &c, nil
 }
 
 // GetConfigByID retrieves one config version for a tenant.

@@ -46,7 +46,7 @@ func NewTenantMuxResolver(builder DynamicHTTPMuxBuilder) router.TenantMuxResolve
 	}
 }
 
-// NewCachedDynamicHTTPMuxBuilder caches route registration by stable config identity.
+// NewCachedDynamicHTTPMuxBuilder caches route registration by config activation.
 // It also returns a DynamicMaintenanceModeSetterLookup for retrieving per-tenant setters.
 func NewCachedDynamicHTTPMuxBuilder(logger *slog.Logger, getter DynamicConfigGetter, infra ModuleInfra, opts ...DynamicDefinitionOption) (DynamicHTTPMuxBuilder, DynamicMaintenanceModeSetterLookup) {
 	c := newDynamicMuxCache(logger, getter, infra, opts...)
@@ -61,8 +61,8 @@ func NewCachedDynamicHTTPMuxBuilder(logger *slog.Logger, getter DynamicConfigGet
 // read again by that tenant's UUID: a tenant ID may spell another tenant's
 // UUID, so looking the selector up again could load the other tenant.
 //
-// An MCP request whose role mapping came from a config that is no longer
-// active is refused with 503 before any mux is built or served for it. An MCP
+// An MCP request whose role mapping came from a config activation that is no
+// longer current is refused with 503 before any mux is built or served for it. An MCP
 // request naming a session is served only by the cached handler of the active
 // config, which holds the sessions; with none cached it gets the MCP SDK's
 // unknown-session response without building the tenant's modules. A config
@@ -93,9 +93,21 @@ func (c *dynamicMuxCache) resolver() router.TenantMuxResolver {
 			htmlutil.WriteInternalServerError(w, r, "tenant route unavailable")
 			return
 		}
-		if info := tenant.FromContext(ctx).PrimaryTenant(); info == nil || info.ConfigTOML != snapshot.ConfigTOML {
+		if info := tenant.FromContext(ctx).PrimaryTenant(); info == nil || info.ConfigTOML != snapshot.ConfigTOML ||
+			info.ActivationGeneration != snapshot.ActivationGeneration {
 			htmlutil.WriteServiceUnavailable(w, r, "tenant configuration changed; retry the request")
 			return
+		}
+		checkVersion := func() int {
+			active, _, err := c.snapshot(ctx, tenantID)
+			if err != nil {
+				c.logger.Error("failed to recheck tenant HTTP mux", "error", err)
+				return http.StatusInternalServerError
+			}
+			if active != version {
+				return http.StatusServiceUnavailable
+			}
+			return 0
 		}
 		entry := version.entry.Load()
 		if entry == nil {
@@ -110,6 +122,10 @@ func (c *dynamicMuxCache) resolver() router.TenantMuxResolver {
 			}
 			entry, err = c.build(ctx, tenantID, version, snapshot)
 			if err != nil {
+				if checkVersion() == http.StatusServiceUnavailable {
+					htmlutil.WriteServiceUnavailable(w, r, "tenant configuration changed; retry the request")
+					return
+				}
 				c.logger.Error("failed to resolve tenant HTTP mux", "method", r.Method, "path", r.URL.Path, "error", err)
 				htmlutil.WriteInternalServerError(w, r, "tenant route unavailable")
 				return
@@ -119,17 +135,7 @@ func (c *dynamicMuxCache) resolver() router.TenantMuxResolver {
 			entry.mcp.ServeHTTP(w, r)
 			return
 		}
-		mcpserver.ServeSessionRequest(w, r, entry.mcp, func() int {
-			active, _, err := c.snapshot(ctx, tenantID)
-			if err != nil {
-				c.logger.Error("failed to recheck tenant HTTP mux", "error", err)
-				return http.StatusInternalServerError
-			}
-			if active != version {
-				return http.StatusServiceUnavailable
-			}
-			return 0
-		})
+		mcpserver.ServeSessionRequest(w, r, entry.mcp, checkVersion)
 	}))
 
 	return func(r *http.Request) (*http.ServeMux, error) {
@@ -143,7 +149,7 @@ func (c *dynamicMuxCache) resolver() router.TenantMuxResolver {
 }
 
 // dynamicMuxCache builds tenant muxes from their active configs and caches
-// them by config ref.
+// them by config ref and activation generation.
 type dynamicMuxCache struct {
 	logger  *slog.Logger
 	getter  DynamicConfigGetter
@@ -172,9 +178,17 @@ type tenantMuxSlot struct {
 	current *muxVersion
 }
 
+// muxVersion is one activation of a config: reactivating an earlier config
+// carries a new activation generation, so its sessions start empty even when
+// this process never observed the config in between.
 type muxVersion struct {
-	ref   tenant.ConfigRef
-	entry atomic.Pointer[dynamicMuxCacheEntry]
+	ref        tenant.ConfigRef
+	activation int64
+	entry      atomic.Pointer[dynamicMuxCacheEntry]
+}
+
+func (v *muxVersion) matches(snapshot *tenant.ConfigSnapshot) bool {
+	return !snapshot.IsZero() && v.ref == snapshot.ConfigRef && v.activation == snapshot.ActivationGeneration
 }
 
 func (c *dynamicMuxCache) snapshot(ctx context.Context, tenantID string) (*muxVersion, *tenant.ConfigSnapshot, error) {
@@ -187,7 +201,7 @@ func (c *dynamicMuxCache) snapshot(ctx context.Context, tenantID string) (*muxVe
 		if err != nil {
 			return nil, nil, err
 		}
-		version := &muxVersion{ref: snapshot.ConfigRef}
+		version := &muxVersion{ref: snapshot.ConfigRef, activation: snapshot.ActivationGeneration}
 		slot, found = c.tenants.LoadOrStore(key, &tenantMuxSlot{current: version})
 		if !found {
 			return version, snapshot, nil
@@ -200,8 +214,8 @@ func (c *dynamicMuxCache) snapshot(ctx context.Context, tenantID string) (*muxVe
 	if err != nil {
 		return nil, nil, err
 	}
-	if snapshot.IsZero() || state.current.ref != snapshot.ConfigRef {
-		state.current = &muxVersion{ref: snapshot.ConfigRef}
+	if !state.current.matches(snapshot) {
+		state.current = &muxVersion{ref: snapshot.ConfigRef, activation: snapshot.ActivationGeneration}
 	}
 	return state.current, snapshot, nil
 }

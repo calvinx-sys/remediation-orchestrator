@@ -87,6 +87,9 @@ type TenantInfo struct {
 	Tenant *tenantstore.Tenant
 	// ConfigTOML is the raw TOML configuration string.
 	ConfigTOML string
+	// ActivationGeneration is the activation of the config ConfigTOML was
+	// read from; see ConfigSnapshot.
+	ActivationGeneration int64
 	// ParsedConfig contains the parsed TOML config. May be nil if parsing failed.
 	ParsedConfig *ParsedConfig
 	// ConfigParseError is non-empty when TOML parsing failed.

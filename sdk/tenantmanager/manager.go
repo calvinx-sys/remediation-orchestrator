@@ -134,6 +134,9 @@ func (m *TenantManager) loadTenantConfig(ctx context.Context, t *tenantstore.Ten
 		ConfigTOML: configTOML,
 		UIRegistry: tenant.NewUIRegistry(),
 	}
+	if config != nil {
+		info.ActivationGeneration = config.ActivationGeneration
+	}
 	info.UIRegistry.Register(tenant.CoreUI())
 	isDefaultTenant := t.ID != nil && *t.ID == tenant.DefaultTenantID
 
@@ -346,6 +349,7 @@ func tenantConfigSnapshot(config *tenantstore.TenantConfig) *tenant.ConfigSnapsh
 			ConfigID:  config.ID,
 			ConfigSHA: config.ConfigSHA,
 		},
-		ConfigTOML: config.ConfigTOML,
+		ConfigTOML:           config.ConfigTOML,
+		ActivationGeneration: config.ActivationGeneration,
 	}
 }

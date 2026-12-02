@@ -473,6 +473,7 @@ func isoSeeder(t *testing.T, pool *pgxpool.Pool) func(tn *isoTenant, records ...
 	return func(tn *isoTenant, records ...*history.NodeHistory) {
 		t.Helper()
 		for _, rec := range records {
+			// State and recurrence assertions need records in the cluster requested by node_history.
 			rec.WorkflowID, rec.RunID, rec.ClusterID, rec.CreatedAt = tn.workflowID(), tn.runID(), isoCluster, rec.OccurredAt
 		}
 		if err := mod.BatchInsert(tenantcontext.WithTenantUUIDInContext(t.Context(), tn.uuid.String()), records); err != nil {
@@ -932,7 +933,7 @@ func (c *isoClient) nodeHistory(tool string, args map[string]any) mcpserver.Node
 // isoArgs builds tool arguments; identifiers holds one node for the single
 // tools and several for the batch tools.
 func isoArgs(tool string, identifiers ...string) map[string]any {
-	args := map[string]any{"identifier_type": "hostname", "cluster_id": isoCluster}
+	args := map[string]any{"identifier_type": "hostname"}
 	if strings.HasPrefix(tool, "node_history") {
 		args["include_tickets"] = true
 		args["include_failure_details"] = true
@@ -941,6 +942,15 @@ func isoArgs(tool string, identifiers ...string) map[string]any {
 		args["identifiers"] = identifiers
 	} else {
 		args["identifier"] = identifiers[0]
+	}
+	return args
+}
+
+// isoVerdictArgs requests cluster-dependent state and recurrence for history assertions.
+func isoVerdictArgs(tool string, identifiers ...string) map[string]any {
+	args := isoArgs(tool, identifiers...)
+	if strings.HasPrefix(tool, "node_history") {
+		args["cluster_id"] = isoCluster
 	}
 	return args
 }
@@ -1008,8 +1018,8 @@ func checkRecidivist(t *testing.T, tn *isoTenant, node string, got mcpserver.Rec
 	t.Helper()
 	want := tn.nodes[node]
 	label := tn.id + "/" + node + " recidivist"
-	if got.ClusterID != isoCluster || got.RecidivistIDField != "hostname" || got.RecidivistID != node {
-		t.Errorf("%s identity = %s/%s/%s", label, got.ClusterID, got.RecidivistIDField, got.RecidivistID)
+	if got.RecidivistIDField != "hostname" || got.RecidivistID != node {
+		t.Errorf("%s identity = %s/%s", label, got.RecidivistIDField, got.RecidivistID)
 	}
 	if got.IsRecidivist != want.isRecidivist || got.FailureCount != len(want.tickets) ||
 		got.TotalFailureThreshold != tn.threshold || got.RepeatFailureThreshold != tn.sameClass ||
@@ -1097,7 +1107,7 @@ func (fx *isoFixture) authorized(t *testing.T, c *isoClient, tn *isoTenant, tool
 		t.Fatalf("%s %s (%s): client does not allow exactly this tenant", tn.id, tool, c.sel)
 	}
 	before := fx.queries.n.Load()
-	c.call(tool, isoArgs(tool, ids...), out)
+	c.call(tool, isoVerdictArgs(tool, ids...), out)
 	if fx.queries.n.Load() == before {
 		t.Errorf("%s %s (%s): no node_history query reached PostgreSQL", tn.id, tool, c.sel)
 	}
@@ -1229,7 +1239,7 @@ func TestMCPTenantIsolation(t *testing.T) {
 		c := fx.client(t, isoTokenAB, selAlpha, alpha).mustInitialize()
 		before := fx.detections(t)
 		for _, tool := range isoHistoryTools {
-			checkNodeHistory(t, alpha, isoNode1, c.nodeHistory(tool, isoArgs(tool, isoNode1)))
+			checkNodeHistory(t, alpha, isoNode1, c.nodeHistory(tool, isoVerdictArgs(tool, isoNode1)))
 		}
 		if after := fx.detections(t); after != before {
 			t.Errorf("node_history reads recorded %d detections, want 0", after-before)
@@ -1252,16 +1262,32 @@ func TestMCPTenantIsolation(t *testing.T) {
 		cutoff := alpha.start.Add(45 * time.Minute).UTC().Format(time.RFC3339)
 		c := fx.client(t, isoTokenAB, selAlpha, alpha).mustInitialize()
 		for _, tool := range isoHistoryTools {
-			args := isoArgs(tool, isoNode1)
+			args := isoVerdictArgs(tool, isoNode1)
 			args["as_of_time"] = cutoff
-			if got := c.nodeHistory(tool, args); got.Summary.TotalBreakfixEntries != 2 || got.Summary.IsRecidivist {
-				t.Errorf("%s as of %s = %+v, want 2 entries and no recurrence", tool, cutoff, got.Summary)
+			if got := c.nodeHistory(tool, args); got.CurrentState != "IN_BREAKFIX" || got.Summary.TotalBreakfixEntries != 2 || got.Summary.IsRecidivist {
+				t.Errorf("%s as of %s: state %s, summary %+v; want IN_BREAKFIX, 2 entries and no recurrence", tool, cutoff, got.CurrentState, got.Summary)
 			}
 			// Half a microsecond after the last stored failure still
 			// includes that failure under PostgreSQL timestamp precision.
 			args["as_of_time"] = alpha.start.Add(time.Hour + 500*time.Nanosecond).Format(time.RFC3339Nano)
 			if got := c.nodeHistory(tool, args); got.Summary.TotalBreakfixEntries != len(n1.tickets) || !got.Summary.IsRecidivist {
 				t.Errorf("%s just after threshold-crossing row: %+v", tool, got.Summary)
+			}
+		}
+	})
+
+	t.Run("history state excludes an exit at the cutoff", func(t *testing.T) {
+		c := fx.client(t, isoTokenAB, selBravo, bravo).mustInitialize()
+		exit := bravo.start.Add(time.Duration(len(bravo.nodes[isoNode1].tickets)) * 30 * time.Minute)
+		for _, tool := range isoHistoryTools {
+			args := isoVerdictArgs(tool, isoNode1)
+			args["as_of_time"] = exit.Format(time.RFC3339Nano)
+			if got := c.nodeHistory(tool, args); got.CurrentState != "IN_BREAKFIX" {
+				t.Errorf("%s at exit: state = %s, want IN_BREAKFIX", tool, got.CurrentState)
+			}
+			args["as_of_time"] = exit.Add(time.Microsecond).Format(time.RFC3339Nano)
+			if got := c.nodeHistory(tool, args); got.CurrentState != "HEALTHY" {
+				t.Errorf("%s after exit: state = %s, want HEALTHY", tool, got.CurrentState)
 			}
 		}
 	})
@@ -1365,7 +1391,7 @@ func TestMCPTenantIsolation(t *testing.T) {
 		older, newer, diagnosed := isoQATimes(fx.now)
 		rfc := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 		qaArgs := func(extra map[string]any) map[string]any {
-			args := map[string]any{"identifier": isoQANode, "identifier_type": "hostname", "cluster_id": isoCluster}
+			args := map[string]any{"identifier": isoQANode, "identifier_type": "hostname"}
 			maps.Copy(args, extra)
 			return args
 		}
@@ -1374,7 +1400,7 @@ func TestMCPTenantIsolation(t *testing.T) {
 			for _, tn := range []*isoTenant{alpha, bravo} {
 				c := fx.client(t, isoTokenAB, isoSelector{header: tn.uuid.String()}, tn).mustInitialize()
 				var got mcpserver.NodeHistoryResult
-				c.call("node_history", qaArgs(nil), &got)
+				c.call("node_history", qaArgs(map[string]any{"cluster_id": isoCluster}), &got)
 				if got.HostName != isoQANode || got.SerialNumber != isoQASerial || got.HistoryWindow.LookbackDays != 7 ||
 					got.HistoryWindow.FirstSeen != rfc(older) || got.HistoryWindow.LastSeen != rfc(diagnosed) || len(got.Events) != 3 ||
 					got.Summary.TotalBreakfixEntries != 2 || got.Summary.IsRecidivist {
@@ -1428,7 +1454,7 @@ func TestMCPTenantIsolation(t *testing.T) {
 			c := fx.client(t, isoTokenAB, selAlpha, alpha).mustInitialize()
 			for days, want := range map[int]int{1: 1, 7: 2, 14: 3} {
 				for _, tool := range isoHistoryTools {
-					args := qaArgs(map[string]any{"lookback_days": days})
+					args := qaArgs(map[string]any{"lookback_days": days, "cluster_id": isoCluster})
 					if tool == "node_history_batch" {
 						delete(args, "identifier")
 						args["identifiers"] = []string{isoQANode}
@@ -1460,27 +1486,14 @@ func TestMCPTenantIsolation(t *testing.T) {
 				t.Errorf("serial batch error = %+v, want one for %s", bySerial.Errors[0], isoUnseenSerial)
 			}
 
-			// An unseen hostname: record whether it is an empty result or
-			// an error entry; the known hostname must be complete.
 			var byHost mcpserver.NodeHistoryBatchResult
-			c.call("node_history_batch", map[string]any{"identifiers": []string{isoQANode, isoQuietNode}, "identifier_type": "hostname", "cluster_id": isoCluster}, &byHost)
-			var knownHosts, unseenHosts int
-			for _, item := range byHost.Results {
-				switch {
-				case item.Identifier == isoQANode && item.Data.Summary.TotalBreakfixEntries == 2:
-					knownHosts++
-				case item.Identifier == isoQuietNode && len(item.Data.Events) == 0 && item.Data.Summary.TotalBreakfixEntries == 0:
-					unseenHosts++
-					t.Logf("unseen hostname %s: empty successful result", isoQuietNode)
-				}
+			c.call("node_history_batch", map[string]any{"identifiers": []string{isoQANode, isoQuietNode}, "identifier_type": "hostname"}, &byHost)
+			if len(byHost.Results) != 2 || len(byHost.Errors) != 0 {
+				t.Fatalf("hostname batch = %+v, want two successful results", byHost)
 			}
-			for _, item := range byHost.Errors {
-				if item.Identifier == isoQuietNode && item.Error != "" {
-					unseenHosts++
-					t.Logf("unseen hostname %s: error entry %q", isoQuietNode, item.Error)
-				}
-			}
-			if knownHosts != 1 || unseenHosts != 1 || len(byHost.Results)+len(byHost.Errors) != 2 {
+			seen, unseen := byHost.Results[0], byHost.Results[1]
+			if seen.Identifier != isoQANode || seen.Data.Summary.TotalBreakfixEntries != 2 ||
+				unseen.Identifier != isoQuietNode || len(unseen.Data.Events) != 0 || unseen.Data.Summary.TotalBreakfixEntries != 0 {
 				t.Errorf("hostname batch = %+v", byHost)
 			}
 		})
@@ -1489,7 +1502,7 @@ func TestMCPTenantIsolation(t *testing.T) {
 			c := fx.client(t, isoTokenAB, selAlpha, alpha).mustInitialize()
 			var quiet mcpserver.RecidivistCheckResult
 			text := c.call("recidivist_check", map[string]any{
-				"identifier": isoQuietNode, "identifier_type": "hostname", "cluster_id": isoCluster,
+				"identifier": isoQuietNode, "identifier_type": "hostname",
 				"time_window": "48h", "total_failure_threshold": 8, "repeat_failure_threshold": 4,
 			}, &quiet)
 			if quiet.IsRecidivist || quiet.FailureCount != 0 || len(quiet.FailureHistory) != 0 || quiet.TotalFailureThreshold != 8 ||
@@ -1518,7 +1531,7 @@ func TestMCPTenantIsolation(t *testing.T) {
 				{"same-class threshold 2", map[string]any{"total_failure_threshold": 9, "repeat_failure_threshold": 2}, true, alpha.qa.triageClass},
 			} {
 				for _, idType := range []string{"hostname", "serial"} {
-					args := map[string]any{"identifier": isoQANode, "identifier_type": idType, "cluster_id": isoCluster}
+					args := map[string]any{"identifier": isoQANode, "identifier_type": idType}
 					if idType == "serial" {
 						args["identifier"] = isoQASerial
 					}
@@ -1547,7 +1560,7 @@ func TestMCPTenantIsolation(t *testing.T) {
 						Threshold  int                              `json:"total_failure_threshold"`
 					} `json:"results"`
 				}
-				c.call("recidivist_check_batch", map[string]any{"identifiers": ids, "identifier_type": "hostname", "cluster_id": isoCluster}, &batch)
+				c.call("recidivist_check_batch", map[string]any{"identifiers": ids, "identifier_type": "hostname"}, &batch)
 				if len(batch.Results) != len(ids) {
 					t.Fatalf("%s batch = %d results, want %d", tn.id, len(batch.Results), len(ids))
 				}
@@ -1734,8 +1747,13 @@ func TestMCPRoutesTheAuthorizedTenant(t *testing.T) {
 	t.Run("a request authorized under a replaced config is refused", func(t *testing.T) {
 		sel := isoSelector{query: switchA.uuid.String()}
 		var check mcpserver.RecidivistCheckResult
-		fx.authorized(t, fx.client(t, isoTokenA, sel, switchA).mustInitialize(), switchA, "recidivist_check", &check, isoNode1)
+		onA := fx.client(t, isoTokenA, sel, switchA).mustInitialize()
+		fx.authorized(t, onA, switchA, "recidivist_check", &check, isoNode1)
 		checkRecidivist(t, switchA, isoNode1, check)
+		configA, err := tenantStore.GetActiveConfig(ctx, switchA.uuid)
+		if err != nil {
+			t.Fatalf("read %s config A: %v", switchA.id, err)
+		}
 
 		// The held request stops once its request context, with the tenant
 		// config it loaded, is built, before RBAC and routing.
@@ -1803,6 +1821,11 @@ func TestMCPRoutesTheAuthorizedTenant(t *testing.T) {
 		check = mcpserver.RecidivistCheckResult{}
 		onB.call("recidivist_check", isoArgs("recidivist_check", isoNode1), &check)
 		checkRecidivist(t, &switchB, isoNode1, check)
+		// The original config A becomes active again under a new activation,
+		// which the held request's role mapping did not come from.
+		if err := tenantStore.SetActiveConfig(ctx, switchA.uuid, configA.ID); err != nil {
+			t.Fatalf("reactivate %s config A: %v", switchA.id, err)
+		}
 
 		releaseAndJoin()
 		if heldErr != nil {
@@ -1813,9 +1836,9 @@ func TestMCPRoutesTheAuthorizedTenant(t *testing.T) {
 			t.Errorf("held initialize = HTTP %d session %q %q, want 503 without a session", heldResp.status, heldResp.sessionID, heldResp.body)
 		}
 
-		// The refused request left B's session and cached mux in place.
-		check = mcpserver.RecidivistCheckResult{}
-		onB.call("recidivist_check", isoArgs("recidivist_check", isoNode1), &check)
-		checkRecidivist(t, &switchB, isoNode1, check)
+		// A fresh request cannot resume a session of A's first activation.
+		replay := fx.client(t, isoTokenA, sel, nil)
+		replay.sessionID = onA.sessionID
+		fx.expectDenied(t, "session of a retired activation", replay, deniedUnknownSession)
 	})
 }

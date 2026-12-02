@@ -945,6 +945,7 @@ func TestTenantStore(t *testing.T) {
 			if active.ID != config1.ID {
 				t.Errorf("got active config ID %d, want %d", active.ID, config1.ID)
 			}
+			firstGeneration := active.ActivationGeneration
 
 			config2, err := store.CreateConfig(t.Context(), created.UUID, "config v2", "user@example.com", nil)
 			if err != nil {
@@ -973,6 +974,22 @@ func TestTenantStore(t *testing.T) {
 			}
 			if got.ActiveConfigID == nil || *got.ActiveConfigID != config2.ID {
 				t.Errorf("tenant active_config_id = %v, want %d", got.ActiveConfigID, config2.ID)
+			}
+
+			// Only a change of active config advances the activation
+			// generation, so reactivating config1 differs from its first activation.
+			if err := store.SetActiveConfig(t.Context(), created.UUID, config2.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.SetActiveConfig(t.Context(), created.UUID, config1.ID); err != nil {
+				t.Fatal(err)
+			}
+			reactivated, err := store.GetActiveConfig(t.Context(), created.UUID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if active.ActivationGeneration != firstGeneration+1 || reactivated.ActivationGeneration != firstGeneration+2 {
+				t.Errorf("activation generations = %d, %d, %d; want consecutive", firstGeneration, active.ActivationGeneration, reactivated.ActivationGeneration)
 			}
 		})
 
@@ -1347,6 +1364,10 @@ func TestUpsertDefaultTenant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		first, err := store.GetActiveConfig(t.Context(), tenantUUID)
+		if err != nil {
+			t.Fatal(err)
+		}
 
 		// Second upsert with same config (should not create new version)
 		err = store.UpsertDefaultTenant(t.Context(), tenantUUID, tenantID, configTOML)
@@ -1368,8 +1389,8 @@ func TestUpsertDefaultTenant(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if config.Version != 1 {
-			t.Errorf("got Version %d, want 1 (no new version for same SHA)", config.Version)
+		if config.Version != 1 || config.ActivationGeneration != first.ActivationGeneration {
+			t.Errorf("got Version %d generation %d, want 1 and %d (no new activation for same SHA)", config.Version, config.ActivationGeneration, first.ActivationGeneration)
 		}
 	})
 

@@ -19,8 +19,8 @@ import (
 
 // mockHistoryQueryProvider implements historyQueryProvider for tests.
 type mockHistoryQueryProvider struct {
-	QueryFunc     func(ctx context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error)
-	LastEventFunc func(ctx context.Context, clusterID, hostname string, excludeEventTypes []string, includeEventTypes []string, tags map[string]string) (*history.NodeHistory, error)
+	QueryFunc       func(ctx context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error)
+	SerialEventFunc func(ctx context.Context, serial, clusterID string, before time.Time) (*history.NodeHistory, error)
 }
 
 func (m *mockHistoryQueryProvider) Query(ctx context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
@@ -30,9 +30,9 @@ func (m *mockHistoryQueryProvider) Query(ctx context.Context, filter history.Que
 	return 0, nil, nil
 }
 
-func (m *mockHistoryQueryProvider) LastEvent(ctx context.Context, clusterID, hostname string, excludeEventTypes []string, includeEventTypes []string, tags map[string]string) (*history.NodeHistory, error) {
-	if m.LastEventFunc != nil {
-		return m.LastEventFunc(ctx, clusterID, hostname, excludeEventTypes, includeEventTypes, tags)
+func (m *mockHistoryQueryProvider) LatestSerialEvent(ctx context.Context, serial, clusterID string, before time.Time) (*history.NodeHistory, error) {
+	if m.SerialEventFunc != nil {
+		return m.SerialEventFunc(ctx, serial, clusterID, before)
 	}
 	return nil, nil
 }
@@ -73,15 +73,7 @@ func TestNodeHistoryAdapter_GetNodeHistory_QueryError(t *testing.T) {
 }
 
 func TestNodeHistoryAdapter_GetNodeHistory_SerialNotFound(t *testing.T) {
-	hist := &mockHistoryQueryProvider{
-		QueryFunc: func(_ context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
-			// resolveHostnameBySerial matches serial_number exactly
-			if filter.ExactTags["serial_number"] == "SN-UNKNOWN" {
-				return 0, nil, nil // no records = serial not found
-			}
-			return 0, nil, nil
-		},
-	}
+	hist := &mockHistoryQueryProvider{}
 	adapter := &nodeHistoryAdapterImpl{historyMod: hist, recidivismMod: nil}
 	_, err := adapter.GetNodeHistory(context.Background(), &NodeHistoryParams{
 		Identifier:     "SN-UNKNOWN",
@@ -122,12 +114,6 @@ func TestNodeHistoryAdapter_GetNodeHistory_SuccessHostname(t *testing.T) {
 			}
 			return 0, nil, nil
 		},
-		LastEventFunc: func(_ context.Context, clusterID, hostname string, _ []string, _ []string, _ map[string]string) (*history.NodeHistory, error) {
-			if hostname == "node-01" {
-				return records[1], nil // EXITED_BREAKFIX
-			}
-			return nil, nil
-		},
 	}
 	adapter := &nodeHistoryAdapterImpl{historyMod: hist, recidivismMod: nil}
 	result, err := adapter.GetNodeHistory(context.Background(), &NodeHistoryParams{
@@ -160,8 +146,31 @@ func TestNodeHistoryAdapter_GetNodeHistory_SuccessHostname(t *testing.T) {
 	}
 }
 
+func TestNodeHistoryStateBeforeLookback(t *testing.T) {
+	cutoff := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
+	hist := &mockHistoryQueryProvider{QueryFunc: func(_ context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
+		if !filter.FromTime.IsZero() {
+			return 0, nil, nil
+		}
+		if filter.Hostname != "node-01" || filter.ClusterID != "c1" || !filter.ToTime.Equal(cutoff) ||
+			filter.SortBy != "occurred_at" || filter.SortOrder != "DESC" || filter.Limit != 1 {
+			t.Fatalf("unbounded or misdirected state lookup: %+v", filter)
+		}
+		return 1, []*history.NodeHistory{{EventType: history.EXITED_BREAKFIX, OccurredAt: cutoff.AddDate(0, 0, -8)}}, nil
+	}}
+	adapter := nodeHistoryAdapterImpl{historyMod: hist}
+	params := NodeHistoryParams{Identifier: "node-01", AsOfTime: cutoff.Format(time.RFC3339)}
+	for _, tc := range []struct{ cluster, state string }{{"c1", "HEALTHY"}, {"", "UNKNOWN"}} {
+		params.ClusterID = tc.cluster
+		got, err := adapter.GetNodeHistory(t.Context(), &params)
+		if err != nil || got.CurrentState != tc.state || len(got.Events) != 0 {
+			t.Fatalf("cluster %q: state %q, events %v, error %v; want %q and no events", tc.cluster, got.CurrentState, got.Events, err, tc.state)
+		}
+	}
+}
+
 func TestNodeHistoryAdapter_GetNodeHistory_SerialResolved(t *testing.T) {
-	// First Query (by serial_number tag) returns one record with hostname; second Query (by hostname) returns records.
+	// The serial's state comes from its own latest event, not from a later user of the hostname.
 	hostnameRecords := []*history.NodeHistory{
 		{
 			ID:         1,
@@ -172,23 +181,19 @@ func TestNodeHistoryAdapter_GetNodeHistory_SerialResolved(t *testing.T) {
 			Tags:       map[string]string{"serial_number": "SN123"},
 		},
 	}
-	queryCount := 0
+	replacement := &history.NodeHistory{Hostname: "resolved-host", EventType: history.EXITED_BREAKFIX, Tags: map[string]string{"serial_number": "different-serial"}}
 	hist := &mockHistoryQueryProvider{
-		QueryFunc: func(_ context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
-			queryCount++
-			if filter.ExactTags["serial_number"] == "SN123" {
-				return 1, []*history.NodeHistory{{Hostname: "resolved-host", ClusterID: "c1"}}, nil
-			}
-			if filter.Hostname == "resolved-host" {
-				return 1, hostnameRecords, nil
-			}
-			return 0, nil, nil
-		},
-		LastEventFunc: func(_ context.Context, _, hostname string, _ []string, _ []string, _ map[string]string) (*history.NodeHistory, error) {
-			if hostname == "resolved-host" {
+		SerialEventFunc: func(_ context.Context, serial, _ string, _ time.Time) (*history.NodeHistory, error) {
+			if serial == "SN123" {
 				return hostnameRecords[0], nil
 			}
 			return nil, nil
+		},
+		QueryFunc: func(_ context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
+			if filter.Hostname == "resolved-host" {
+				return 2, []*history.NodeHistory{hostnameRecords[0], replacement}, nil
+			}
+			return 0, nil, nil
 		},
 	}
 	adapter := &nodeHistoryAdapterImpl{historyMod: hist, recidivismMod: nil}
@@ -206,8 +211,8 @@ func TestNodeHistoryAdapter_GetNodeHistory_SerialResolved(t *testing.T) {
 	if result.SerialNumber != "SN123" {
 		t.Errorf("SerialNumber = %q, want SN123", result.SerialNumber)
 	}
-	if queryCount < 2 {
-		t.Errorf("expected at least 2 Query calls (serial resolve + main), got %d", queryCount)
+	if result.CurrentState != "IN_BREAKFIX" {
+		t.Errorf("state after hostname reuse = %q, want IN_BREAKFIX for SN123", result.CurrentState)
 	}
 }
 
@@ -218,9 +223,6 @@ func TestNodeHistoryAdapter_GetNodeHistory_IsRecidivistFromModule(t *testing.T) 
 	hist := &mockHistoryQueryProvider{
 		QueryFunc: func(_ context.Context, _ history.QueryConditions) (int, []*history.NodeHistory, error) {
 			return 1, records, nil
-		},
-		LastEventFunc: func(_ context.Context, _, _ string, _ []string, _ []string, _ map[string]string) (*history.NodeHistory, error) {
-			return records[0], nil
 		},
 	}
 	recidivismCalled := false
@@ -293,9 +295,6 @@ func TestNodeHistoryAdapter_GetNodeHistory_IncludeFlags(t *testing.T) {
 		QueryFunc: func(_ context.Context, _ history.QueryConditions) (int, []*history.NodeHistory, error) {
 			return len(records), records, nil
 		},
-		LastEventFunc: func(_ context.Context, _, _ string, _ []string, _ []string, _ map[string]string) (*history.NodeHistory, error) {
-			return records[0], nil
-		},
 	}
 	adapter := &nodeHistoryAdapterImpl{historyMod: hist, recidivismMod: nil}
 
@@ -337,9 +336,6 @@ func TestNodeHistoryAdapter_GetNodeHistory_LookbackDays(t *testing.T) {
 		QueryFunc: func(_ context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
 			return 0, nil, nil
 		},
-		LastEventFunc: func(_ context.Context, _, _ string, _ []string, _ []string, _ map[string]string) (*history.NodeHistory, error) {
-			return nil, nil
-		},
 	}
 	adapter := &nodeHistoryAdapterImpl{historyMod: hist, recidivismMod: nil}
 	three := 3
@@ -364,10 +360,6 @@ func TestNodeHistoryAdapter_GetNodeHistory_RejectsBlankIdentifier(t *testing.T) 
 		QueryFunc: func(_ context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
 			t.Errorf("Query(%+v) called for a blank identifier", filter)
 			return 0, nil, nil
-		},
-		LastEventFunc: func(_ context.Context, _, hostname string, _ []string, _ []string, _ map[string]string) (*history.NodeHistory, error) {
-			t.Errorf("LastEvent(%q) called for a blank identifier", hostname)
-			return nil, nil
 		},
 	}
 	rec := &mockRecidivistCheckerForNodeHistory{
@@ -425,18 +417,12 @@ func TestNodeHistoryAdapter_GetNodeHistory_SerialIsLiteral(t *testing.T) {
 	asOf := time.Date(2026, 1, 2, 15, 4, 5, 0, time.UTC)
 	resolved := false
 	hist := &mockHistoryQueryProvider{
-		QueryFunc: func(_ context.Context, filter history.QueryConditions) (int, []*history.NodeHistory, error) {
-			if filter.Hostname != "" {
-				return 0, nil, nil
-			}
+		SerialEventFunc: func(_ context.Context, got, clusterID string, before time.Time) (*history.NodeHistory, error) {
 			resolved = true
-			if len(filter.Tags) != 0 || len(filter.ExactTags) != 1 || filter.ExactTags["serial_number"] != serial {
-				t.Errorf("serial lookup tags = %v exact = %v, want exact serial_number %q only", filter.Tags, filter.ExactTags, serial)
+			if got != serial || !before.Equal(asOf) || clusterID != "c1" {
+				t.Errorf("serial lookup = %q in %q before %s, want %q in c1 before %s", got, clusterID, before, serial, asOf)
 			}
-			if !filter.ToTime.Equal(asOf) || filter.ClusterID != "c1" {
-				t.Errorf("serial lookup to/cluster = %s/%q, want %s/c1", filter.ToTime, filter.ClusterID, asOf)
-			}
-			return 1, []*history.NodeHistory{{Hostname: "host-a", ClusterID: "c1"}}, nil
+			return &history.NodeHistory{Hostname: "host-a", ClusterID: "c1"}, nil
 		},
 	}
 	rec := &mockRecidivistCheckerForNodeHistory{

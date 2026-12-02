@@ -684,6 +684,70 @@ func (mod *Module) LastEvent(ctx context.Context, clusterID string, hostname str
 	return events[0], nil
 }
 
+const latestSerialEventQuery = `
+WITH exact_match AS (
+    SELECT id, occurred_at, hostname, cluster_id
+    FROM node_history
+    WHERE tenant_uuid = @tenant_uuid AND occurred_at < @before
+      AND tags->>'serial_number' = @serial
+      AND (@cluster_id = '' OR cluster_id = @cluster_id)
+    ORDER BY occurred_at DESC, id DESC
+    LIMIT 1
+),
+host_events AS (
+    SELECT h.*, (
+        -- NULL means untagged; conflicting tags never establish ownership.
+        SELECT bool_and(value = @serial)
+        FROM (VALUES (h.tags->>'serial_number'), (h.tags->>'serial')) AS tag(value)
+        WHERE value ~ '[^[:space:]]'
+    ) AS tags_match
+    FROM node_history h JOIN exact_match USING (hostname, cluster_id)
+    WHERE h.tenant_uuid = @tenant_uuid AND h.occurred_at < @before
+),
+serial_runs AS (
+    -- Each tagged event starts a run. Untagged events inherit its host identity.
+    SELECT host_events.*, count(tags_match) OVER (ORDER BY occurred_at, id) AS run_number
+    FROM host_events
+),
+event_ownership AS (
+    SELECT serial_runs.*,
+        bool_and(tags_match) OVER (PARTITION BY run_number) AS host_matches,
+        first_value(tags_match) OVER (
+            PARTITION BY breakfix_id ORDER BY tags_match IS NULL, occurred_at, id
+        ) AS breakfix_matches
+    FROM serial_runs
+)
+SELECT e.id, e.created_at, e.occurred_at, e.hostname, e.workflow_id, e.run_id,
+       e.event_type, e.tags, e.breakfix_id, e.cluster_id
+FROM event_ownership e CROSS JOIN exact_match m
+WHERE e.id = m.id OR (
+    (e.occurred_at, e.id) > (m.occurred_at, m.id)
+    AND e.breakfix_id > 0 AND e.breakfix_matches AND e.host_matches
+)
+ORDER BY e.occurred_at DESC, e.id DESC
+LIMIT 1`
+
+// LatestSerialEvent returns the last exact serial_number match before the cutoff,
+// or nil if none exists. A later breakfix event on the same host and cluster takes
+// precedence only if both the breakfix's first tags and the host's latest tags
+// identify this serial. This keeps hostname reuse from transferring ownership.
+func (mod *Module) LatestSerialEvent(ctx context.Context, serial, clusterID string, before time.Time) (*NodeHistory, error) {
+	rows, err := mod.pool.Query(ctx, latestSerialEventQuery, pgx.NamedArgs{
+		"tenant_uuid": tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID),
+		"serial":      serial,
+		"cluster_id":  clusterID,
+		"before":      before.UTC(),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to query serial %q: %w", serial, err)
+	}
+	records, err := pgx.CollectRows(rows, pgx.RowToAddrOfStructByName[NodeHistory])
+	if err != nil || len(records) == 0 {
+		return nil, err
+	}
+	return records[0], nil
+}
+
 // LastEventsByType returns the newest row per hostname per requested type,
 // not just the newest overall, so a caller asking for two types gets both:
 // an entry attestation survives beside the exit that followed it. No
