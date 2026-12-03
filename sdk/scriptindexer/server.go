@@ -649,8 +649,8 @@ func (s *Server) createWorkflowRunsTable(ctx context.Context, temporalUIBaseURL 
 		FitViewport:           true,
 		DefaultSort:           &htmlutil.SortOption{Column: "started_at", Direction: htmlutil.SortDesc},
 		FieldFormatters:       createWorkflowRunsTableFormatters(temporalUIBaseURL),
-		RowActions:            createWorkflowRunsInlineActions(temporalUIBaseURL),
-		RowContextMenuActions: createWorkflowRunsContextMenuActions(),
+		RowActions:            createWorkflowRunsInlineActions(temporalUIBaseURL, tenant.IdentifierFromContext(ctx)),
+		RowContextMenuActions: createWorkflowRunsContextMenuActions(tenant.IdentifierFromContext(ctx)),
 		MultiSelect: &htmlutil.MultiSelectConfig{
 			Enabled:        rbac.Allowed(ctx, rbac.ScopeWorkflowOperate) || rbac.Allowed(ctx, rbac.ScopeIndexerWrite),
 			IDField:        "workflow_id",

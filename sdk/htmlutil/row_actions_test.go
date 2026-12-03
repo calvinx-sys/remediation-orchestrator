@@ -124,3 +124,17 @@ func TestAnalysisActionEncodesQueryAndStaysInCurrentTab(t *testing.T) {
 		t.Fatal("expected no new-window attributes for internal analysis link")
 	}
 }
+
+func TestWorkflowAnalysisDownloadActionEncodesIdentity(t *testing.T) {
+	action := NewRowAction(DownloadWorkflowAnalysis(ExtractWorkflowIDs))
+	row := map[string]any{"workflow_id": "workflow/one?state=running", "run_id": "run&one"}
+	if got := action.Href(row); got != "/api/v1/script/debug/download?run_id=run%26one&workflow_id=workflow%2Fone%3Fstate%3Drunning" {
+		t.Errorf("download URL = %q", got)
+	}
+	if got, ok := action.HtmlAttrs(row)["download"]; !ok || got != "" {
+		t.Errorf("download attribute = %q, present = %t; want server-selected filename", got, ok)
+	}
+	if action.DisableReason(map[string]any{}) == "" {
+		t.Error("download should be disabled without a workflow ID")
+	}
+}

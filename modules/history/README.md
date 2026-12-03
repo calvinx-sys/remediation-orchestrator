@@ -141,7 +141,7 @@ Tags:
   {
     // Expected
     "reason": "Replace hardware",
-    "ticket": "DCA-12345",
+    "ticket": "TICKET-12345",
     "status": "OPEN",
     "resolved": "false",
 
@@ -168,7 +168,7 @@ Tags:
   {
     // Expected
     "reason": "Nil reference",
-    "ticket": "DCA-12345",
+    "ticket": "TICKET-12345",
     "status": "OPEN",
     "resolved": "false",
 
@@ -276,7 +276,7 @@ Tags:
     "reason": "batch_gpu_replacement",
 
     // Optional
-    "ticket": "DCA-12345",
+    "ticket": "TICKET-12345",
     "serial": "S000000X0000000",
     "model": "H100",
     "cluster": "example-dc-cs-001"

@@ -3,9 +3,9 @@
 
 ---- tern: disable-tx ----
 
--- Drop the bare-id companion indexes migration 175 (DCA-8841) added to keep
+-- Drop the bare-id companion indexes migration 175 added to keep
 -- WHERE id = $1 / JOIN ON parent.id = child.fk lookups off seq-scan while the
--- results-cluster query layer was still tenant-blind. DCA-8926 threaded
+-- results-cluster query layer was still tenant-blind. A later change threaded
 -- tenant_uuid through every one of those call sites, so the lookups now lead
 -- with tenant_uuid and are served by the compound PK (tenant_uuid, id) — or, for
 -- classification_corrections, by the UNIQUE (tenant_uuid, failure_id). The

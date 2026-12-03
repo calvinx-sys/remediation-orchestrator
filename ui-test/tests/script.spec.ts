@@ -678,6 +678,7 @@ test.describe('Script Explorer', () => {
         const copyAnalysisJSON = analysisViews.getByTestId('analysis-copy-json')
         await expect(workflowActions).toHaveAttribute('workflow-id', workflowId)
         await expect(workflowActions).toHaveAttribute('run-id', analysisRunId)
+        await page.getByTestId('analysis-json-menu-toggle').click()
         await copyAnalysisJSON.click()
         const copyTooltip = page
             .getByTestId('shared-tooltip')
@@ -1015,6 +1016,7 @@ test.describe('Script Explorer', () => {
                 .filter({ hasText: /^\d+record$/ })
         ).toHaveAttribute('data-selected', 'true')
 
+        await page.getByTestId('analysis-json-menu-toggle').click()
         await page.getByTestId('analysis-upload-toggle').click()
         const uploadPanel = page.getByTestId('analysis-upload-panel')
         await expect(uploadPanel).toBeVisible()
@@ -1022,6 +1024,11 @@ test.describe('Script Explorer', () => {
             name: 'Raw workflow analysis JSON',
         })
         await uploadJsonInput.fill('{}')
+        await uploadPanel.getByLabel('Close JSON upload').click()
+        await expect(uploadPanel).toHaveCount(0)
+        await page.getByTestId('analysis-json-menu-toggle').click()
+        await page.getByTestId('analysis-upload-toggle').click()
+        await expect(uploadJsonInput).toHaveValue('{}')
         await page.getByTestId('analysis-upload-load').click()
         await expect(page.getByTestId('analysis-upload-error')).toContainText(
             'Uploaded JSON must contain a non-empty events array.'
@@ -1324,13 +1331,15 @@ test.describe('Script Explorer', () => {
                     '/script/analysis?workflow_id=unavailable-workflow&run_id=unavailable-run'
                 )
                 const loadError = page.getByTestId('analysis-load-error')
-                await expect(loadError).toContainText(
-                    'Live workflow analysis is unavailable'
-                )
-                await expect(loadError).toContainText(unavailableMessage)
-                await expect(loadError).toContainText(
-                    'Upload downloaded workflow analysis JSON to continue with local analysis.'
-                )
+                await expect
+                    .soft(loadError)
+                    .toContainText('Unable to display workflow analysis')
+                await expect.soft(loadError).toContainText(unavailableMessage)
+                await expect
+                    .soft(loadError)
+                    .toContainText(
+                        'You can also upload an analysis JSON file below.'
+                    )
                 const unavailableUploadPanel = page.getByTestId(
                     'analysis-upload-panel'
                 )
@@ -1603,6 +1612,7 @@ test.describe('Script Explorer', () => {
             await page.clock.fastForward(60_000)
             expect.soft(requestCount).toBe(requestsBeforeRefresh + 1)
 
+            await page.getByTestId('analysis-json-menu-toggle').click()
             await page.getByTestId('analysis-upload-toggle').click()
             await page
                 .getByRole('textbox', { name: 'Raw workflow analysis JSON' })
@@ -1773,6 +1783,7 @@ test.describe('Script Explorer', () => {
             await sourceSelect.selectOption('analysis-helper.star')
             await page.getByTestId('timeline-collapse-expand-all').click()
             await expect(helperRow).toHaveCount(0)
+            await page.getByTestId('analysis-json-menu-toggle').click()
             await page.getByTestId('analysis-upload-toggle').click()
             await page
                 .getByRole('textbox', { name: 'Raw workflow analysis JSON' })
@@ -1783,6 +1794,179 @@ test.describe('Script Explorer', () => {
             await expect.soft(helperRow).toBeVisible()
             await expect.soft(page).not.toHaveURL(/#/)
         })
+    })
+
+    test('full workflow JSON downloads survive display failures across analysis views', async ({
+        page,
+        testData,
+    }) => {
+        await withRole(page, 'viewer')
+        const workflowID = testData['SCRIPT_ANALYSIS_WORKFLOW_ID']
+        const runID = testData['SCRIPT_ANALYSIS_RUN_ID']
+        const params = new URLSearchParams({
+            workflow_id: workflowID,
+            run_id: runID,
+            tenant: 'default',
+        })
+        const analysisResponse = page.waitForResponse(
+            '**/api/v1/script/debug?**'
+        )
+        await page.goto(`/script/analysis?${params}`)
+        const expected = await (await analysisResponse).json()
+        expect(expected.events.length).toBeGreaterThan(0)
+        expect.soft(expected.script_body).toContain('analysis_main')
+        await expect(page.getByTestId('analysis-layout')).toBeVisible()
+
+        async function downloadAnalysis() {
+            const menuToggle = page.getByTestId('analysis-json-menu-toggle')
+            if (await menuToggle.count()) {
+                await menuToggle.click()
+                await expect(page.getByTestId('analysis-json-menu')).toHaveCSS(
+                    'opacity',
+                    '1'
+                )
+            }
+            const link = page.getByTestId('analysis-download-json')
+            await link.hover()
+            const downloadTooltip = page.getByTestId('shared-tooltip').filter({
+                hasText: 'Download the complete workflow analysis JSON.',
+            })
+            await expect.soft(downloadTooltip).toHaveCSS('opacity', '1')
+            const downloading = page.waitForEvent('download')
+            await link.click()
+            if (await menuToggle.count()) {
+                await expect
+                    .soft(page.getByTestId('analysis-json-menu'))
+                    .toHaveCSS('opacity', '0')
+            }
+            const download = await downloading
+            expect
+                .soft(download.suggestedFilename())
+                .toBe(`workflow-analysis-${runID}.json`)
+            const url = new URL(download.url())
+            expect.soft(url.searchParams.get('tenant')).toBe('default')
+            expect.soft(url.searchParams.get('run_id')).toBe(runID)
+            const stream = await download.createReadStream()
+            let text = ''
+            for await (const chunk of stream) text += chunk.toString()
+            const data = JSON.parse(text)
+            expect.soft(data.events).toEqual(expected.events)
+            expect.soft(data.script_body).toBe(expected.script_body)
+            expect.soft(data.workflow_execution_info.run_id).toBe(runID)
+            expect.soft(data.workflow_status).toBe(expected.workflow_status)
+            return data
+        }
+
+        await test.step('healthy analysis keeps full export and pins an omitted run ID', async () => {
+            await page.goto(
+                `/script/analysis?workflow_id=${encodeURIComponent(workflowID)}&tenant=default`
+            )
+            await expect(page.getByTestId('analysis-layout')).toBeVisible()
+            await downloadAnalysis()
+            await expect.soft(page.getByTestId('analysis-layout')).toBeVisible()
+        })
+
+        await page.route(
+            '**/api/v1/script/debug?**',
+            async function failDisplayParsing(route) {
+                await route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: 'incomplete JSON',
+                })
+            }
+        )
+        for (const view of ['timeline', 'debug', 'analysis']) {
+            await test.step(`${view} downloads without parsing the failed display response`, async () => {
+                await page.goto(`/script/${view}?${params}`)
+                await expect(
+                    page.getByTestId('analysis-load-error')
+                ).toContainText('Unable to display workflow analysis')
+                const data = await downloadAnalysis()
+                await expect
+                    .soft(page.getByTestId('analysis-load-error'))
+                    .toBeVisible()
+                if (view === 'analysis') {
+                    await page
+                        .getByRole('textbox', {
+                            name: 'Raw workflow analysis JSON',
+                        })
+                        .fill(JSON.stringify(data))
+                    await page.getByTestId('analysis-upload-load').click()
+                    await expect(
+                        page.getByTestId('analysis-layout')
+                    ).toBeVisible()
+                    await expect
+                        .soft(page.getByTestId('analysis-download-json'))
+                        .toHaveCount(0)
+                }
+            })
+        }
+        await page.goto(`/script/analysis?${params}`)
+        await expect(page.getByTestId('analysis-load-error')).toBeVisible()
+        await page.unroute('**/api/v1/script/debug?**')
+        await page.getByTestId('analysis-retry').click()
+        await expect(page.getByTestId('analysis-layout')).toBeVisible()
+        await expect
+            .soft(page.getByTestId('analysis-load-error'))
+            .toHaveCount(0)
+    })
+
+    test('expired workflow history hides download recovery and permits retry', async ({
+        page,
+    }) => {
+        await withExpectedConsoleErrors(
+            page,
+            async function checkExpiredHistory() {
+                await page.route(
+                    '**/api/v1/script/debug?**',
+                    async function expiredHistory(route) {
+                        await route.fulfill({
+                            status: 404,
+                            contentType: 'text/plain',
+                            body: 'workflow not found',
+                        })
+                    }
+                )
+                await page.goto(
+                    '/script/analysis?workflow_id=expired-workflow&run_id=expired-run'
+                )
+                const loadError = page.getByTestId('analysis-load-error')
+                await expect(loadError).toContainText('workflow not found')
+                await expect
+                    .soft(page.getByTestId('analysis-download-json'))
+                    .toHaveCount(0)
+                await expect
+                    .soft(loadError)
+                    .not.toContainText('Try downloading')
+                await expect
+                    .soft(page.getByTestId('analysis-upload-panel'))
+                    .toBeVisible()
+                await page.unroute('**/api/v1/script/debug?**')
+                await page.route(
+                    '**/api/v1/script/debug?**',
+                    async function failedAnalysis(route) {
+                        await route.fulfill({
+                            status: 500,
+                            contentType: 'text/plain',
+                            body: 'replay failed',
+                        })
+                    }
+                )
+                await page.getByTestId('analysis-retry').click()
+                await expect(loadError).toContainText('replay failed')
+                await expect
+                    .soft(page.getByTestId('analysis-download-json'))
+                    .toBeVisible()
+                await expect.soft(loadError).toContainText('Try downloading')
+            },
+            {
+                expectedErrors: [
+                    /Failed to load resource: the server responded with a status of 404/,
+                    /Failed to load resource: the server responded with a status of 500/,
+                ],
+            }
+        )
     })
 
     test('workflow analysis without an ID offers JSON recovery', async ({
@@ -1798,12 +1982,16 @@ test.describe('Script Explorer', () => {
             })
         ).toBeVisible()
         const loadError = page.getByTestId('analysis-load-error')
-        await expect(loadError).toContainText(
-            'Live workflow analysis is unavailable'
-        )
-        await expect(loadError).toContainText(
-            'workflow_id query parameter is missing.'
-        )
+        await expect
+            .soft(loadError)
+            .toContainText('Unable to display workflow analysis')
+        await expect
+            .soft(loadError)
+            .toContainText('workflow_id query parameter is missing.')
+        await expect
+            .soft(page.getByTestId('analysis-download-json'))
+            .toHaveCount(0)
+        await expect.soft(page.getByTestId('analysis-retry')).toHaveCount(0)
         await expect(page.getByTestId('analysis-upload-panel')).toBeVisible()
         await expect
             .soft(page.getByRole('link', { name: 'Workflows', exact: true }))

@@ -42,6 +42,8 @@ type tenantRunClient struct {
 	executeCalls   int
 	describeCalls  int
 	historyCalls   int
+	resolvedRunID  string
+	historyRunID   string
 	describeErr    error
 	searchAttrData []byte
 }
@@ -58,7 +60,8 @@ func (c *tenantRunClient) DescribeWorkflowExecution(_ context.Context, workflowI
 	}
 	return &workflowservice.DescribeWorkflowExecutionResponse{
 		WorkflowExecutionInfo: &workflowpb.WorkflowExecutionInfo{
-			Status: enums.WORKFLOW_EXECUTION_STATUS_COMPLETED,
+			Status:    enums.WORKFLOW_EXECUTION_STATUS_COMPLETED,
+			Execution: &commonpb.WorkflowExecution{WorkflowId: workflowID, RunId: c.resolvedRunID},
 			SearchAttributes: &commonpb.SearchAttributes{IndexedFields: map[string]*commonpb.Payload{
 				core.SearchAttributeTenantUUID: {Data: attr},
 			}},
@@ -70,8 +73,9 @@ type emptyTenantHistory struct{ client.HistoryEventIterator }
 
 func (emptyTenantHistory) HasNext() bool { return false }
 
-func (c *tenantRunClient) GetWorkflowHistory(context.Context, string, string, bool, enums.HistoryEventFilterType) client.HistoryEventIterator {
+func (c *tenantRunClient) GetWorkflowHistory(_ context.Context, _ string, runID string, _ bool, _ enums.HistoryEventFilterType) client.HistoryEventIterator {
 	c.historyCalls++
+	c.historyRunID = runID
 	return emptyTenantHistory{}
 }
 
@@ -156,6 +160,7 @@ func TestWorkflowRunActionsRespectSelectedTenant(t *testing.T) {
 		{"cancel", http.MethodPost, "/api/v1/workflow/cancel", workflowTenantForm(t, map[string]string{"workflow_id": tenantRunID}), "multipart/form-data"},
 		{"command", http.MethodPost, "/api/v1/script/command", workflowTenantForm(t, map[string]string{"workflow_id": tenantRunID, "command": "cancel"}), "multipart/form-data"},
 		{"analysis", http.MethodGet, "/api/v1/script/debug?workflow_id=" + tenantRunID, nil, ""},
+		{"analysis download", http.MethodGet, "/api/v1/script/debug/download?workflow_id=" + tenantRunID, nil, ""},
 		{"bulk cancel query", http.MethodGet, "/api/v1/script/bulk_cancel_workflow/" + url.PathEscape(tenantRunID), nil, ""},
 		{"bulk restart query", http.MethodGet, "/api/v1/script/bulk_restart_workflow/" + url.PathEscape(tenantRunID), nil, ""},
 		{"bulk terminate query", http.MethodGet, "/api/v1/script/bulk_terminate_workflow/" + url.PathEscape(tenantRunID), nil, ""},

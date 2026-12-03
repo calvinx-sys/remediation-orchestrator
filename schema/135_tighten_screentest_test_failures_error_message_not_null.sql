@@ -7,7 +7,7 @@
 -- the column has been effectively NOT NULL in practice. The schema never enforced it.
 -- A test that omitted the column produced a NULL row, and pgx.RowToAddrOfStructByName
 -- then panicked scanning NULL into the non-pointer string field
--- ParsedFailure.ErrorMessage. DCA-8102.
+-- ParsedFailure.ErrorMessage.
 --
 -- Locking shape on a populated table: the failure classification steps
 -- read screentest_test_failures continuously via Temporal activities. A naive
