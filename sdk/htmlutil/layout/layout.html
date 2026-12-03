@@ -505,7 +505,7 @@
                     title = 'Workflows Partially Paused'
                     msg = 'Some pause-on-maintenance workflows are paused and will not launch.'
                 }
-                msg += data.workflows.some(wf => wf.status === 'manually_disabled')
+                msg += data.workflows.some((wf) => wf.status === 'manually_disabled')
                     ? ' End the pause from Break/Fix > Maintenance. Manually disabled workflows stay disabled.'
                     : ' Resume them from Break/Fix > Maintenance.'
                 banner.style.cssText =
