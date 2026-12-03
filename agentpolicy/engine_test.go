@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -125,6 +126,19 @@ func TestEngineFailsClosed(t *testing.T) {
 		t.Fatal("a document that is not an object must be an error")
 	}
 
+	// JSON null decodes without an error; it must be reported, not passed on to the store.
+	null := filepath.Join(dir, "null.json")
+	if err = os.WriteFile(null, []byte("null\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e, _ = NewEngine(query, null)
+	if _, err = e.Check(ctx); err == nil || !strings.Contains(err.Error(), "is not a JSON object") {
+		t.Fatalf("Check must report a document that is null, got %v", err)
+	}
+	if _, err = e.Decide(ctx, approvedInput(time.Now())); err == nil {
+		t.Fatal("a document that is null must be an error")
+	}
+
 	empty := filepath.Join(dir, "empty.json")
 	if err = os.WriteFile(empty, []byte(`{}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -148,6 +162,82 @@ func TestEngineFailsClosed(t *testing.T) {
 	e, _ = NewEngine(query, "data.json")
 	if _, err = e.Decide(cancelled, approvedInput(time.Now())); err == nil {
 		t.Fatal("a cancelled context must be an error")
+	}
+}
+
+// expiringContext reports no error the first time it is asked and a passed
+// deadline from then on, and its Done channel never closes, so the evaluator's
+// watcher never sees the end: the context of a caller whose deadline passes
+// while a decision is being made.
+type expiringContext struct {
+	context.Context
+	asked atomic.Int32
+}
+
+func (c *expiringContext) Err() error {
+	if c.asked.Add(1) == 1 {
+		return nil
+	}
+	return context.DeadlineExceeded
+}
+
+func TestDecideReturnsNoDecisionOnceTheContextEnded(t *testing.T) {
+	e, err := NewEngine(query, "data.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	d, err := e.Decide(context.Background(), approvedInput(now))
+	if err != nil || !d.Allow {
+		t.Fatalf("within its context the call is allowed, got %+v, %v", d, err)
+	}
+	d, err = e.Decide(&expiringContext{Context: context.Background()}, approvedInput(now))
+	if d != nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a context that ended during the evaluation must be an error and no decision, got %+v, %v", d, err)
+	}
+}
+
+// A decision whose answer and allow field disagree is no decision: a rules
+// directory that answers allow without allowing must not let a caller that reads
+// the answer run a call, on a remembered approval or otherwise.
+func TestDecideRefusesADecisionThatContradictsItself(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name     string
+		decision string
+		wantErr  bool
+		allow    bool
+	}{
+		{name: "answer allow without allow", decision: `{"allow": false, "answer": "allow", "grant": {"layer": "remembered", "id": "7"}}`, wantErr: true},
+		{name: "answer allow with no allow field", decision: `{"answer": "allow"}`, wantErr: true},
+		{name: "allow with the answer ask", decision: `{"allow": true, "answer": "ask"}`, wantErr: true},
+		{name: "allow with the answer refuse", decision: `{"allow": true, "answer": "refuse"}`, wantErr: true},
+		{name: "answer allow and allow", decision: `{"allow": true, "answer": "allow", "grant": {"layer": "remembered", "id": "7"}}`, allow: true},
+		{name: "answer ask without allow", decision: `{"allow": false, "answer": "ask"}`},
+		{name: "allow and no answer", decision: `{"allow": true}`, allow: true},
+		{name: "deny and no answer", decision: `{"allow": false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := t.TempDir()
+			src := "package maestro.cdc\n\ndecision := " + tc.decision + "\n"
+			if err := os.WriteFile(filepath.Join(rules, "cdc.rego"), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			e, err := NewEngine(query, "data.json", WithRulesDir(rules))
+			if err != nil {
+				t.Fatal(err)
+			}
+			d, err := e.Decide(ctx, map[string]any{})
+			if tc.wantErr {
+				if d != nil || !errors.Is(err, ErrNoDecision) {
+					t.Fatalf("a contradictory decision must be ErrNoDecision and no decision, got %+v, %v", d, err)
+				}
+				return
+			}
+			if err != nil || d.Allow != tc.allow {
+				t.Fatalf("a consistent decision is returned as it is, got %+v, %v; want allow=%t", d, err, tc.allow)
+			}
+		})
 	}
 }
 

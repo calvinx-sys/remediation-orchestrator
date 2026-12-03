@@ -17,7 +17,8 @@ The module consults the policy at two points:
   policy here too, with no approval in its input, so the answer is never `allow`.
 
 The decision's `answer` field decides the outcome. A call runs only on `allow`; the `allow` field is true
-exactly then. `deny_reasons` explains an `ask` or a `refuse`. A non-empty list is not by itself a refusal:
+exactly then, and a decision whose `answer` and `allow` disagree, which only other rules than the ones here
+can give, is an error that refuses the call. `deny_reasons` explains an `ask` or a `refuse`. A non-empty list is not by itself a refusal:
 with `ask` it names what an approval would settle, for example `no approval`. An engine or data error, an
 undefined decision and a timeout never let a call run (the module fails closed). Every decision gets an id
 and a revision, `policy:<hash of the sources> data:<hash of the data document>`, both written to the
@@ -63,6 +64,10 @@ treated as production, one without `repair_armed` as not armed, one without `sch
 facts the run read before it started; live state (is the slot really unattended, does a stopped-run record
 exist) is the lakehouse module's own check inside the function the tool calls, and that check fails closed too.
 
+Policy data of the wrong shape is refused in the same way: `tenants` or `envs` that is not an object, a tenant or
+environment entry that is not an object, an input without a tenant, an approval without an approver, and an
+`operations` value that is not a list each refuse the call instead of leaving the rules without a say.
+
 ## Where the rules and the data live, how to read and change them
 
 | | Lives in | Changed through | Read back from |
@@ -94,6 +99,8 @@ The agent module can ask the policy before any person (`policy_first`). The refu
 the rules. `hard_deny` is what no person can lift: rule 7, the facts, the DDL allowlist, business hours, the
 armed repair. `approval_deny` is what an approval settles: rule 1 and the approver-group halves of rules 2 and
 4. `deny_reason` is both, as it always was, and with an approval in the input the decision is what it was.
+A rule a deployment adds that no approval may lift goes into `hard_deny`: that set refuses by membership,
+whatever the text of its reason, so a reason worded like one of the approval rules' is still a hard refusal.
 
 Asked with no approval in the input, the decision carries an `answer`:
 

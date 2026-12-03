@@ -81,6 +81,15 @@ test_deny_expired_even_on_rig if {
 	"approval expired" in cdc.deny_reason with input as bad with data.cdc as cdc_data
 }
 
+# The expiry instant itself is past the approval's life; the second before it is not.
+test_deny_expired_at_the_expiry_instant if {
+	at := json.patch(good, [{"op": "replace", "path": "/now", "value": "2026-10-28T10:30:00Z"}])
+	not cdc.allow with input as at with data.cdc as cdc_data
+	"approval expired" in cdc.deny_reason with input as at with data.cdc as cdc_data
+	before := json.patch(good, [{"op": "replace", "path": "/now", "value": "2026-10-28T10:29:59Z"}])
+	cdc.allow with input as before with data.cdc as cdc_data
+}
+
 test_deny_no_approval if {
 	bad := json.remove(good, ["/approval"])
 	not cdc.allow with input as bad with data.cdc as cdc_data
@@ -365,6 +374,103 @@ test_deny_ddl_without_allowlist if {
 	"policy data missing: data.cdc.ddl_allowlist" in cdc.deny_reason with input as ddl with data.cdc as partial
 }
 
+# --- policy data and facts of the wrong shape refuse ---------------------------------------------
+
+test_deny_tenants_not_an_object if {
+	bad_data := object.union(cdc_data, {"tenants": []})
+	bad := json.patch(good, [{"op": "replace", "path": "/approval/approver", "value": "nobody"}])
+	not cdc.allow with input as bad with data.cdc as bad_data
+	"policy data malformed: data.cdc.tenants is not an object" in cdc.deny_reason with input as bad with data.cdc as bad_data
+}
+
+test_deny_envs_not_an_object if {
+	bad_data := object.union(cdc_data, {"envs": []})
+	not cdc.allow with input as good with data.cdc as bad_data
+	"policy data malformed: data.cdc.envs is not an object" in cdc.deny_reason with input as good with data.cdc as bad_data
+}
+
+# A scalar, null and false where the object belongs refuse like the list does. false is the case a bare
+# reference in the rule body would let through.
+test_deny_tenants_scalar_null_or_false if {
+	every value in [7, "x", null, false] {
+		bad_data := object.union(cdc_data, {"tenants": value})
+		d := cdc.decision with input as good with data.cdc as bad_data
+		d.allow == false
+		d.answer == "refuse"
+		"policy data malformed: data.cdc.tenants is not an object" in d.deny_reasons
+	}
+}
+
+test_deny_envs_scalar_null_or_false if {
+	call := with_tool("prepare_source")
+	cdc.allow with input as call with data.cdc as cdc_data
+	every value in [7, "x", null, false] {
+		bad_data := object.union(cdc_data, {"envs": value})
+		d := cdc.decision with input as call with data.cdc as bad_data
+		d.allow == false
+		d.answer == "refuse"
+		"policy data malformed: data.cdc.envs is not an object" in d.deny_reasons
+	}
+}
+
+test_deny_tenant_entry_not_an_object if {
+	bad_data := json.patch(cdc_data, [{"op": "replace", "path": "/tenants/cdc-ops", "value": "x"}])
+	not cdc.allow with input as good with data.cdc as bad_data
+	"policy data malformed: the tenant's entry is not an object" in cdc.deny_reason with input as good with data.cdc as bad_data
+}
+
+test_deny_env_entry_not_an_object if {
+	bad_data := json.patch(cdc_data, [{"op": "replace", "path": "/envs/prod-a", "value": "x"}])
+	bad := with_env(good, "prod-a")
+	not cdc.allow with input as bad with data.cdc as bad_data
+	"policy data malformed: the environment's entry is not an object" in cdc.deny_reason with input as bad with data.cdc as bad_data
+}
+
+test_deny_missing_tenant if {
+	bad := json.remove(good, ["/tenant"])
+	not cdc.allow with input as bad with data.cdc as cdc_data
+	"required field missing: tenant" in cdc.deny_reason with input as bad with data.cdc as cdc_data
+}
+
+test_deny_tenant_not_a_string if {
+	bad := object.union(good, {"tenant": 7})
+	not cdc.allow with input as bad with data.cdc as cdc_data
+	"required field malformed: tenant is not a string" in cdc.deny_reason with input as bad with data.cdc as cdc_data
+}
+
+# A key the data does not carry is never permission: no tool list reviews no tool, no environment list
+# holds no environment, no approver list permits nobody.
+
+test_deny_tenant_without_tools if {
+	bad_data := json.remove(cdc_data, ["/tenants/cdc-ops/tools"])
+	not cdc.allow with input as good with data.cdc as bad_data
+	"tool is not a reviewed cdc operation" in cdc.deny_reason with input as good with data.cdc as bad_data
+}
+
+test_deny_tenant_without_envs if {
+	bad_data := json.remove(cdc_data, ["/tenants/cdc-ops/envs"])
+	not cdc.allow with input as good with data.cdc as bad_data
+	"environment is not in the tenant's list" in cdc.deny_reason with input as good with data.cdc as bad_data
+}
+
+test_deny_no_approvers_anywhere if {
+	bad_data := json.remove(cdc_data, ["/tenants/cdc-ops/approvers", "/envs/test-rig/approvers"])
+	not cdc.allow with input as good with data.cdc as bad_data
+	"approver not permitted" in cdc.deny_reason with input as good with data.cdc as bad_data
+}
+
+test_deny_approval_without_approver if {
+	bad := json.remove(good, ["/approval/approver"])
+	not cdc.allow with input as bad with data.cdc as cdc_data
+	"approval has no approver" in cdc.deny_reason with input as bad with data.cdc as cdc_data
+}
+
+test_deny_operations_not_a_list if {
+	bad := json.patch(with_tool("ensure_raw_table"), [{"op": "replace", "path": "/params/operations", "value": "drop_table"}])
+	not cdc.allow with input as bad with data.cdc as cdc_data
+	"required field malformed: operations is not a list" in cdc.deny_reason with input as bad with data.cdc as cdc_data
+}
+
 # Smoke tests against the shipped example document (../data.json, loaded by `opa test` as the data
 # root): no `with data.cdc` override, so a broken or drifted example fails `opa test` on this
 # directory in seconds, and the Go test of this package in CI. The cases above carry their own fixture.
@@ -592,4 +698,16 @@ test_a_reason_added_to_deny_reason_refuses if {
 	asked_first := cdc.decision with input as with_rows([row]) with data.cdc as mem_data with cdc.deny_reason as extra
 	asked_first.answer == "refuse"
 	asked_first.deny_reasons == ["override: this tool is refused here"]
+}
+
+# A hard refusal is hard by its rule set, not by its text: one that words its reason as an approval rule
+# does is not taken for that rule, so a remembered approval that covers the call does not lift it.
+test_a_hard_refusal_worded_like_an_approval_rule_refuses if {
+	same_text := {"no approval"}
+	covered := cdc.decision with input as with_rows([row]) with data.cdc as mem_data
+	covered.answer == "allow"
+	d := cdc.decision with input as with_rows([row]) with data.cdc as mem_data with cdc.hard_deny as same_text
+	d.answer == "refuse"
+	d.allow == false
+	d.deny_reasons == ["no approval"]
 }

@@ -54,10 +54,12 @@ env_gate_exempt if {
 	env.allow_all == true
 }
 
+# A tenant or an environment that names no approvers has none: the list is empty, never undefined, so
+# "approver not permitted" refuses instead of having no say.
 approvers := a if {
 	env != null
-	a := object.get(env, "approvers", tenant.approvers)
-} else := tenant.approvers
+	a := object.get(env, "approvers", object.get(tenant, "approvers", []))
+} else := object.get(tenant, "approvers", [])
 
 # --- the two sets of refusals (see the header); deny_reason is both, as it always was -------------
 
@@ -65,9 +67,12 @@ deny_reason contains r if some r in hard_deny
 
 deny_reason contains r if some r in approval_deny
 
-# What no person can lift: every refusal that is not an approval matter. A rule that an environment's own
-# rules add to deny_reason, as an override did before the sets existed, is in here too.
-refusals := deny_reason - approval_deny
+# What no person can lift. hard_deny counts as a set of rules, not by the text of its reasons: a hard
+# refusal that words its reason as an approval rule does stays a refusal, so a remembered approval cannot
+# lift it. A rule that an environment's own rules add belongs in hard_deny. A reason such a rule adds to
+# deny_reason directly, as an override did before the sets existed, is in here too, unless an approval
+# rule gives the same text for the same call: deny_reason holds strings and cannot tell the two apart.
+refusals := hard_deny | (deny_reason - approval_deny)
 
 # --- policy data (missing data refuses: an undefined document must not read as "nothing forbids") --
 
@@ -80,9 +85,42 @@ hard_deny contains "policy data missing: data.cdc.ddl_allowlist" if {
 	not data.cdc.ddl_allowlist
 }
 
+# --- policy data of the wrong shape refuses as well ----------------------------------------------
+# object.get on a value that is not an object is undefined, and an undefined tenant or environment
+# leaves every rule that reads it without a say. A list, a scalar, null or false where an object belongs,
+# or an entry that is not an object, must not read as "nothing forbids". The two documents are bound to a
+# name before the test: a bare reference to false fails the rule body, so false would never reach it.
+
+hard_deny contains "policy data malformed: data.cdc.tenants is not an object" if {
+	tenants := data.cdc.tenants
+	not is_object(tenants)
+}
+
+hard_deny contains "policy data malformed: data.cdc.envs is not an object" if {
+	envs := data.cdc.envs
+	not is_object(envs)
+}
+
+hard_deny contains "policy data malformed: the tenant's entry is not an object" if {
+	tenant != null
+	not is_object(tenant)
+}
+
+hard_deny contains "policy data malformed: the environment's entry is not an object" if {
+	env != null
+	not is_object(env)
+}
+
 # --- required facts (missing facts refuse) -------------------------------------------------------
 
 hard_deny contains "required field missing: tool" if not input.tool
+
+hard_deny contains "required field missing: tenant" if not input.tenant
+
+hard_deny contains "required field malformed: tenant is not a string" if {
+	input.tenant
+	not is_string(input.tenant)
+}
 
 hard_deny contains "required field missing: env" if not input.params.env
 
@@ -90,7 +128,7 @@ hard_deny contains "tenant not enrolled in cdc-ops" if tenant == null
 
 hard_deny contains "tool is not a reviewed cdc operation" if {
 	tenant != null
-	not input.tool in tenant.tools
+	not input.tool in object.get(tenant, "tools", [])
 }
 
 hard_deny contains "environment is unknown" if {
@@ -102,7 +140,7 @@ hard_deny contains "environment is unknown" if {
 hard_deny contains "environment is not in the tenant's list" if {
 	tenant != null
 	env != null
-	not env_name in tenant.envs
+	not env_name in object.get(tenant, "envs", [])
 }
 
 # --- Rule 1: the approval binds the code hash and has not expired ---------------------------------
@@ -147,9 +185,16 @@ approval_deny contains "current time unreadable" if {
 	not well_formed_time(input.now)
 }
 
+# An approval ends at its expiry instant, as a remembered approval does (covering, below): at that instant
+# it no longer holds.
 approval_deny contains "approval expired" if {
 	input.approval.expires_at
-	time.parse_rfc3339_ns(input.approval.expires_at) < time.parse_rfc3339_ns(input.now)
+	time.parse_rfc3339_ns(input.approval.expires_at) <= time.parse_rfc3339_ns(input.now)
+}
+
+approval_deny contains "approval has no approver" if {
+	input.approval
+	not input.approval.approver
 }
 
 approval_deny contains "approver not permitted" if {
@@ -297,6 +342,12 @@ hard_deny contains "ensure_raw_table operation is not in the DDL allowlist" if {
 hard_deny contains "required field missing: operations" if {
 	input.tool == "ensure_raw_table"
 	count(object.get(input.params, "operations", [])) == 0
+}
+
+# A value that is not a list has no operations to check against the allowlist, so it is refused here.
+hard_deny contains "required field malformed: operations is not a list" if {
+	input.tool == "ensure_raw_table"
+	not is_array(object.get(input.params, "operations", []))
 }
 
 # --- Rule 6: a pod restart only after a confirmed credential refresh and never during a repair begin step

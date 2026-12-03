@@ -43,7 +43,8 @@ import (
 var sources embed.FS
 
 // ErrNoDecision reports that the query evaluated to nothing (no such package or
-// rule) or to something other than an object.
+// rule), to something other than an object, or to an object whose answer and
+// allow fields contradict each other.
 var ErrNoDecision = errors.New("policy query returned no decision document")
 
 // Modules returns the embedded policy sources by path, the form the engine
@@ -277,6 +278,11 @@ func (e *Engine) load(ctx context.Context) (rego.PreparedEvalQuery, string, erro
 	if err = json.Unmarshal(raw, &doc); err != nil {
 		return rego.PreparedEvalQuery{}, "", fmt.Errorf("policy data file %s is not a JSON object: %w", e.dataFile, err)
 	}
+	// JSON null decodes into a nil map without an error, and the store panics on
+	// a root that is not an object. An empty object is a document and stays one.
+	if doc == nil {
+		return rego.PreparedEvalQuery{}, "", fmt.Errorf("policy data file %s is not a JSON object: it is null", e.dataFile)
+	}
 	pq, err := prepare(ctx, e.query, inmem.NewFromObject(doc), modules)
 	if err != nil {
 		return rego.PreparedEvalQuery{}, "", fmt.Errorf("compile policy (%s) with %s: %w", e.RulesSource(), e.dataFile, err)
@@ -325,6 +331,13 @@ func (e *Engine) Decide(ctx context.Context, input map[string]any) (*Decision, e
 	d := &Decision{DecisionID: uuid.NewString(), Revision: rev}
 	d.Allow, _ = doc["allow"].(bool)
 	d.Answer, _ = doc["answer"].(string)
+	// A policy that gives an answer allows exactly when the answer is allow. A
+	// document that says otherwise is not a decision: a caller that reads one
+	// field, for example to run a call on a remembered approval, would act
+	// against the other.
+	if d.Answer != "" && d.Allow != (d.Answer == "allow") {
+		return nil, fmt.Errorf("%w: %s has allow %t with the answer %q", ErrNoDecision, e.query, d.Allow, d.Answer)
+	}
 	if grant, ok := doc["grant"].(map[string]any); ok {
 		d.GrantLayer, _ = grant["layer"].(string)
 		d.GrantID, _ = grant["id"].(string)
@@ -355,6 +368,12 @@ func (e *Engine) Decide(ctx context.Context, input map[string]any) (*Decision, e
 				d.DenyReasons = append(d.DenyReasons, s)
 			}
 		}
+	}
+	// The context can end while the files are loaded or the query is evaluated,
+	// and the evaluator can still return a result: its watcher goroutine may not
+	// have run yet. A decision is returned only within the caller's context.
+	if cerr := ctx.Err(); cerr != nil {
+		return nil, fmt.Errorf("evaluate policy: %w", cerr)
 	}
 	return d, nil
 }
