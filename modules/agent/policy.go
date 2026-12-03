@@ -97,6 +97,22 @@ func (o approvalOutcome) granted() bool {
 	return o.Result == approvalResultApproved || o.Result == approvalResultNotRequired
 }
 
+// approvalEnded says why the approval a call would run on no longer holds at
+// now, or "" while it holds. A call that runs on a remembered approval ends
+// with that approval (grantEnd). Any other approved call ends when its wait
+// would have (ExpiresAt). An end that is not known is not compared: a call
+// that waited for nobody carries none.
+func approvalEnded(approval approvalOutcome, grantEnd, now time.Time) string {
+	end, what := approval.ExpiresAt, "the approval"
+	if !grantEnd.IsZero() {
+		end, what = grantEnd, "the remembered approval"
+	}
+	if end.IsZero() || now.Before(end) {
+		return ""
+	}
+	return what + " ended before the call could run"
+}
+
 // policyApplies reports whether a call is put to the policy before it runs. An
 // approved call always is. A call that did not wait is put to it too when its
 // tool is marked approval_required: the module's require_approval is off there,

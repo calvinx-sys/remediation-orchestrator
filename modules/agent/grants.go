@@ -116,6 +116,22 @@ func (g ApprovalGrantRow) forPolicy() policyGrant {
 	}
 }
 
+// grantEndOf returns the end of the remembered approval with the given id among
+// the rows the policy was given, or the zero time when the row is not among
+// them or its end does not parse.
+func grantEndOf(grants []policyGrant, id string) time.Time {
+	for _, g := range grants {
+		if g.ID != id {
+			continue
+		}
+		if end, err := time.Parse(time.RFC3339, g.ExpiresAt); err == nil {
+			return end
+		}
+		break
+	}
+	return time.Time{}
+}
+
 // LiveGrants returns the tenant's remembered approvals for a tool that are
 // neither revoked nor past their life. Whether one covers a call is the
 // policy's decision.

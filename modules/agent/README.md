@@ -240,10 +240,13 @@ refuse it. With neither the switch nor `policy_data_file`, a marked tool runs li
 there. The setting needs the slack module: the agent module does not start when it is set and `[modules.slack]`
 is not configured.
 
-The policy consult takes time, so the workflow looks at its clock again when the consult has returned. An
-approval for the one call that ended in the meantime does not run the call: the tool-call row reads
-`approval_result = expired` beside the policy's `allow`, and the model is told. A call that the policy allowed
-only after `workflow_timeout` passed does not start, and the run ends with `TIMEOUT`.
+Steps that take time lie between a decision and the call: the row update and the notices after a person's
+decision, the policy consult, the write of a remembered approval and the claim of one. The workflow therefore
+looks at its clock again right before the call runs, with or without a policy. An approval for the one call
+that ended in the meantime does not run the call, and neither does a remembered approval that ended after it
+was claimed: the tool-call row reads `approval_result = expired`, beside the policy's `allow` when a policy
+was consulted, and the model is told. A call that the policy allowed only after `workflow_timeout` passed does
+not start, and the run ends with `TIMEOUT`.
 
 **Policy first, and the choices of an approval.** With `policy_first = true` and `policy_data_file` set, a
 marked call is put to the policy before anyone is asked, with the live remembered approvals for the tool in its

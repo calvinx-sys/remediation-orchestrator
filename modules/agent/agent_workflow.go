@@ -361,6 +361,10 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 		// with the other settings through one side effect, so a run keeps the order it
 		// started with.
 		refusedFirst, ranOnGrant := false, false
+		// grantEnd is the end of the remembered approval the call runs on, when it
+		// runs on one: the one claimed below, or the one written after a person
+		// approved for more than the call.
+		var grantEnd time.Time
 		var offer policyOffer
 		if !validateResult.IsChooseCall && approvalPolicyVersion >= approvalPolicyVersionGate && approvalSettings.PolicyFirst && approvalSettings.PolicyDataFile != "" {
 			if tool, marked := toolsMap[validateResult.Command]; marked && tool.ApprovalRequired {
@@ -396,6 +400,7 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 						}
 						policy = first
 						ranOnGrant = true
+						grantEnd = grantEndOf(input.Grants, first.GrantID)
 						mod.notify(ctx, notifyState, notifyEvent{Kind: notifyRanOnGrant, AgentLabel: agentLabel, Tenant: tenantName, WorkflowID: wfID, RunID: runID, Tool: validateResult.Command, Approver: first.GrantedBy, GrantID: first.GrantID, GrantScope: first.GrantScope})
 					}
 				default:
@@ -550,17 +555,24 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 					}).Get(ctx); saveErr != nil {
 						workflow.GetLogger(ctx).Warn("the approval could not be remembered; it holds for this call only", "error", saveErr)
 						approval.Choice = approvalChoiceOnce
+					} else {
+						grantEnd = approval.ApprovedAt.Add(life)
 					}
 				}
-				// The policy compared the approval's expiry with the clock at the time
-				// the consult was scheduled, and the consult and the write above are
-				// activities that can wait in a queue or be retried. An approval for the
-				// one call must still be live by the clock now, with nothing left between
-				// it and the call. An approval that was just remembered covers the call
-				// by its own life.
-				if !remembers(approval.Choice) && !approval.ExpiresAt.IsZero() && !workflow.Now(ctx).Before(approval.ExpiresAt) {
+			}
+
+			// An approval holds until its end, and the end is compared with the clock
+			// here, with nothing left between the check and the call. Every step that
+			// can wait in a queue or be retried lies before it: the row update and the
+			// notices that follow a person's decision, the policy consult, the write of
+			// a remembered approval and the claim of one. An approval for the one call
+			// ends when its wait would have, whether or not a policy is configured. A
+			// call that runs on a remembered approval, claimed or just written, ends
+			// with that approval.
+			if approvalPolicyVersion >= 1 {
+				if reason := approvalEnded(approval, grantEnd, workflow.Now(ctx)); reason != "" {
 					approval.Result = approvalResultExpired
-					approval.Reason = "the approval ended while the policy was consulted"
+					approval.Reason = reason
 					lastError = "approval expired: " + approval.Reason
 					totalErrors++
 					mod.recordIterationError(ctx, "approval_expired")
