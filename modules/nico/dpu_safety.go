@@ -187,21 +187,9 @@ func (a *activities) validateDpuTarget(ctx context.Context, restClient *client, 
 		return nil, dpuSafetyError("NICo DPU identity, host relation, or site is mismatched")
 	}
 
-	instanceID := host.InstanceID
-	tenantID := host.TenantID
-	if host.Instance != nil {
-		if instanceID != "" && host.Instance.ID != "" && host.Instance.ID != instanceID {
-			return nil, dpuSafetyError("NICo host instance identities disagree")
-		}
-		if tenantID != "" && host.Instance.TenantID != "" && host.Instance.TenantID != tenantID {
-			return nil, dpuSafetyError("NICo host tenant identities disagree")
-		}
-		if instanceID == "" {
-			instanceID = host.Instance.ID
-		}
-		if tenantID == "" {
-			tenantID = host.Instance.TenantID
-		}
+	instanceID, tenantID, err := hostInstanceIdentity(host)
+	if err != nil {
+		return nil, err
 	}
 	if instanceID != "" || tenantID != "" || host.Instance != nil {
 		if instanceID == "" || tenantID == "" || !req.AcknowledgeAttachedInstance || req.ExpectedInstanceID != instanceID || req.ExpectedTenantID != tenantID {
@@ -212,6 +200,26 @@ func (a *activities) validateDpuTarget(ctx context.Context, restClient *client, 
 	}
 
 	return &DpuTarget{Host: host, Dpu: dpu, InstanceID: instanceID, TenantID: tenantID}, nil
+}
+
+func hostInstanceIdentity(host *Machine) (instanceID, tenantID string, err error) {
+	instanceID = host.InstanceID
+	tenantID = host.TenantID
+	if host.Instance != nil {
+		if instanceID != "" && host.Instance.ID != "" && host.Instance.ID != instanceID {
+			return "", "", dpuSafetyError("NICo host instance identities disagree")
+		}
+		if tenantID != "" && host.Instance.TenantID != "" && host.Instance.TenantID != tenantID {
+			return "", "", dpuSafetyError("NICo host tenant identities disagree")
+		}
+		if instanceID == "" {
+			instanceID = host.Instance.ID
+		}
+		if tenantID == "" {
+			tenantID = host.Instance.TenantID
+		}
+	}
+	return instanceID, tenantID, nil
 }
 
 func (a *activities) GetDpuMachineActivity(ctx context.Context, args GetDpuMachineArgs) (*GetDpuMachineResult, error) {

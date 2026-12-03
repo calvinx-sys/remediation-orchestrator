@@ -19,6 +19,8 @@ const (
 	dpuRecoverySampleByteLimit     = 256 * 1024
 	dpuRecoveryCheckpointByteLimit = 512 * 1024
 	dpuRecoveryArgsByteLimit       = 64 * 1024
+
+	dpuRecoveryReleasePendingErrorType = "DpuRecoveryReleasePending"
 )
 
 // Only the read-only child rolls over. The parent remains the claim owner, so

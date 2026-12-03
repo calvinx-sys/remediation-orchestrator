@@ -51,7 +51,7 @@ func TestMigrateTo175_RebuildsClassificationMetricsRunLevelUniqueIndex(t *testin
 	// Phase 4 companion indexes: the compound PK can no longer serve
 	// the bare WHERE id = / WHERE failure_id = paths in results/store.go
 	// and failure_classification_store.go. These six indexes pin those
-	// paths off seq-scan until DCA-8313 threads tenant_uuid through every
+	// paths off seq-scan until query parameterization threads tenant_uuid through every
 	// call site. Asserting them here catches a future migration that
 	// drops one accidentally.
 	for _, idx := range []string{

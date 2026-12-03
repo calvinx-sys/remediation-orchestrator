@@ -8,6 +8,7 @@ go_library(
     name = "pipeline",
     srcs = [
         "activities.go",
+        "batch_launch.go",
         "catalog.go",
         "claimed_node.go",
         "launch_args.go",
@@ -20,6 +21,7 @@ go_library(
     importpath = "github.com/dsx-ai-factory/remediation-orchestrator/modules/screentest/pipeline",
     visibility = ["//visibility:public"],
     deps = [
+        "//modules/screentest/sharedresultstore",
         "//modules/screentest/testnames",
         "//modules/slurm/slurmutil",
         "//sdk/identity",

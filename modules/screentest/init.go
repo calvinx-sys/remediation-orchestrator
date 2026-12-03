@@ -236,8 +236,8 @@ func newModuleFromConfig(cfg *ModuleConfig, l *modules.Loader, infra modules.Inf
 		GetEntrypointsByScriptIDFn: m.GetEntrypointsByScriptID,
 		// context.Context ops cannot bind to the workflow-bound core instance;
 		// they go through core.NewMinimal at call time, mirroring slurm.
-		ExecuteFnFn: func(ctx context.Context, fn *starlark.Function, args map[string]any) (*scriptrt.ExecuteHandle, error) {
-			return infra.MaestroCtx(ctx, w).ExecuteFn(ctx, fn, args)
+		ExecuteFnFn: func(ctx context.Context, fn *starlark.Function, args map[string]any, threadModifiers ...scriptrt.ThreadModifier) (*scriptrt.ExecuteHandle, error) {
+			return infra.MaestroCtx(ctx, w).ExecuteFnWithThreadModifiers(ctx, fn, args, threadModifiers...)
 		},
 		GetWorkflowArgsFn: infra.GetWorkflowArgs,
 	}

@@ -428,3 +428,36 @@ func isUnknownQueryTypeError(err error) bool {
 	}
 	return false
 }
+
+type (
+	cancelWorkflowsArgs struct {
+		Workflows []workflowToCancel
+	}
+	workflowToCancel struct {
+		WorkflowID          string
+		FirstExecutionRunID string
+	}
+	cancelWorkflowsResult struct{}
+)
+
+// cancelWorkflows requests cancellation of the running execution of each
+// workflow chain. The server accepts a request for a closed execution, and
+// reports not found when no execution of the chain is current.
+func (a *activities) cancelWorkflows(ctx context.Context, args cancelWorkflowsArgs) (*cancelWorkflowsResult, error) {
+	temporalClient := activity.GetClient(ctx)
+	var errs []error
+	for _, w := range args.Workflows {
+		err := temporalClient.CancelWorkflowWithOptions(ctx, client.CancelWorkflowOptions{
+			WorkflowID:          w.WorkflowID,
+			FirstExecutionRunID: w.FirstExecutionRunID,
+		})
+		var notFound *serviceerror.NotFound
+		if err != nil && !errors.As(err, &notFound) {
+			errs = append(errs, fmt.Errorf("failed to cancel workflow %s: %w", w.WorkflowID, err))
+		}
+	}
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	return &cancelWorkflowsResult{}, nil
+}

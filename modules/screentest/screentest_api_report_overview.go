@@ -27,6 +27,7 @@ type reportOverviewResponse struct {
 	RunID         string                         `json:"run_id"`
 	Status        ScreenTestRunStatus            `json:"status"`
 	StartedAt     *time.Time                     `json:"started_at" extensions:"x-nullable"`
+	CompletedAt   *time.Time                     `json:"completed_at" extensions:"x-nullable"`
 	Configuration reportConfigurationResponse    `json:"configuration"`
 	Warnings      []string                       `json:"warnings"`
 	Phases        []*reportPhaseResponse         `json:"phases"`
@@ -175,6 +176,7 @@ func (m *Module) buildReportOverview(ctx context.Context, run *ScreenTestRun) (*
 		RunID:         run.RunID,
 		Status:        run.Status,
 		StartedAt:     run.StartedAt,
+		CompletedAt:   run.CompletedAt,
 		Configuration: reportConfigurationResponse{ScreenTestOptions: run.toScreenTestOptions()},
 		Warnings:      []string{},
 		Phases:        phases,

@@ -876,10 +876,18 @@ func ExecuteFn(wctx workflow.Context, rt *Runtime, fn *starlark.Function, argsMa
 }
 
 // ExecuteFnInActivity calls fn from an activity. fn keeps the globals of the
-// session that loaded it, so its script is not loaded again.
-func ExecuteFnInActivity(ctx context.Context, rt *Runtime, fn *starlark.Function, argsMap map[string]any) (*ExecuteHandle, error) {
+// session that loaded it, so its script is not loaded again. threadModifiers
+// apply after the activity's own, so a caller can opt into thread behaviour
+// such as cancellation without changing it for every caller
+func ExecuteFnInActivity(ctx context.Context, rt *Runtime, fn *starlark.Function, argsMap map[string]any, threadModifiers ...ThreadModifier) (*ExecuteHandle, error) {
 	logger := activity.GetLogger(ctx)
-	return executeFn(logger, activity.GetMetricsHandler(ctx), rt, fn, argsMap, activityThreadModifier(logger, fn))
+	base := activityThreadModifier(logger, fn)
+	return executeFn(logger, activity.GetMetricsHandler(ctx), rt, fn, argsMap, func(t *starlark.Thread) {
+		base(t)
+		for _, modify := range threadModifiers {
+			modify(t)
+		}
+	})
 }
 
 // ExecuteFnWithArgsInActivity calls fn from an activity with args that are

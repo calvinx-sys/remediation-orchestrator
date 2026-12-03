@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/log"
 	"go.temporal.io/sdk/temporal"
 	"go.temporal.io/sdk/workflow"
 
@@ -554,6 +555,16 @@ func (sta *screentestActivities) executeScreenTestCanLaunchFn(ctx context.Contex
 		return nil, temporal.NewNonRetryableApplicationError("failed to get entrypoint", "InvalidArgument", err, nil)
 	}
 
+	launchableHostnames, err := sta.runCanLaunchFn(ctx, logger, entrypoint, args.Hostnames)
+	if err != nil {
+		return nil, err
+	}
+	return &executeScreenTestCanLaunchFnResult{Hostnames: launchableHostnames}, nil
+}
+
+// runCanLaunchFn is the can_launch gate over an already-loaded entrypoint, so
+// a batch launch loads each test once and gates every request against it
+func (sta *screentestActivities) runCanLaunchFn(ctx context.Context, logger log.Logger, entrypoint *scriptrt.Entrypoint, hostnames []string, threadModifiers ...scriptrt.ThreadModifier) ([]string, error) {
 	logger.Info("extracting can launch fn from entrypoint")
 	canLaunchFn, err := scriptrt.GetOptionalEntrypointOpt[*starlark.Function](entrypoint, ScreenTestCanLaunchOptionsKey)
 	if err != nil {
@@ -563,12 +574,12 @@ func (sta *screentestActivities) executeScreenTestCanLaunchFn(ctx context.Contex
 
 	if *canLaunchFn == nil {
 		logger.Info("can launch fn is nil, assuming true")
-		return &executeScreenTestCanLaunchFnResult{Hostnames: args.Hostnames}, nil
+		return hostnames, nil
 	}
 
 	handle, err := sta.module.wfOps.ExecuteFn(ctx, *canLaunchFn, map[string]any{
-		"hostnames": args.Hostnames,
-	})
+		"hostnames": hostnames,
+	}, threadModifiers...)
 	if err != nil {
 		return nil, fmt.Errorf("failed to execute can launch fn: %w", err)
 	}
@@ -586,7 +597,7 @@ func (sta *screentestActivities) executeScreenTestCanLaunchFn(ctx context.Contex
 			launchableHostnames = append(launchableHostnames, hostname)
 		}
 	}
-	return &executeScreenTestCanLaunchFnResult{Hostnames: launchableHostnames}, nil
+	return launchableHostnames, nil
 }
 
 // nodeSelectionPageSize is the maximum number of candidate nodes a selection may

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -1091,5 +1092,47 @@ func TestServer_BulkSkipIndexing(t *testing.T) {
 
 	if !skipIndexing {
 		t.Fatalf("skip_indexing = false, want true")
+	}
+}
+
+func TestWorkflowRunActionLinksIncludeTenant(t *testing.T) {
+	for _, tenantID := range []string{"fleet-demo", "other&ops", ""} {
+		t.Run(tenantID, func(t *testing.T) {
+			actions := append(createWorkflowRunsInlineActions("https://temporal.example/", tenantID), createWorkflowRunsContextMenuActions(tenantID)...)
+			for _, runID := range []string{"run-id", ""} {
+				row := map[string]any{"workflow_id": "workflow/id", "run_id": runID}
+				for _, action := range actions {
+					href := action.Href(row)
+					if action.DisableReason(row) != "" {
+						if href != "" {
+							t.Errorf("disabled %s link = %q, want empty", action.Label, href)
+						}
+						continue
+					}
+					link, err := url.Parse(href)
+					if err != nil {
+						t.Fatalf("parse %s link: %v", action.Label, err)
+					}
+					if link.Host != "" {
+						if link.Query().Has("tenant") {
+							t.Errorf("external %s link includes tenant: %s", action.Label, link)
+						}
+						continue
+					}
+					if got := link.Query().Get("tenant"); got != tenantID {
+						t.Errorf("%s tenant = %q, want %q", action.Label, got, tenantID)
+					}
+					if got := link.Query().Get("workflow_id"); got != "workflow/id" {
+						t.Errorf("%s workflow_id = %q", action.Label, got)
+					}
+					if got := link.Query().Get("run_id"); got != runID {
+						t.Errorf("%s run_id = %q, want %q", action.Label, got, runID)
+					}
+					if got := action.Href(map[string]any{}); got != "" {
+						t.Errorf("%s missing workflow link = %q, want empty", action.Label, got)
+					}
+				}
+			}
+		})
 	}
 }

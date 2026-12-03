@@ -354,6 +354,7 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 			}
 		}
 
+		scriptCtx := core.WithAttachedChildren(ctx, ctx)
 		defer func() {
 			if !args.SkipIndexing {
 				return
@@ -365,12 +366,17 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 			// Use a disconnected context so the activity can run when the workflow was canceled
 			// (the original ctx is canceled at that point).
 			disconnectedCtx, _ := workflow.NewDisconnectedContext(ctx)
+			wasCanceled := ctx.Err() != nil
 			if _, err := wr.selfCompleteSkipIndexingFn(disconnectedCtx, selfCompleteSkipIndexingWorkflowRunArgs{
 				WorkflowID:  workflowID,
 				RunID:       runID,
 				CompletedAt: completedAt,
 			}).Get(disconnectedCtx); err != nil {
 				workflow.GetLogger(ctx).Warn("failed to record completion time for skip-indexing workflow run", "error", err)
+			}
+			// Cancellation can arrive while the disconnected activity is running.
+			if !wasCanceled && ctx.Err() != nil {
+				core.CancelAttachedChildren(scriptCtx)
 			}
 		}()
 
@@ -388,7 +394,7 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 			}
 		}
 
-		runScriptWorkflow := func(ctx workflow.Context) error {
+		runScript := func(ctx workflow.Context) error {
 			if _, err := wr.printWorkflowLogsUrlFn(ctx, printWorkflowLogsUrlArgs{
 				WorkflowID: workflowID,
 				RunID:      runID,
@@ -733,11 +739,21 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 			return fmt.Errorf("error encountered while running starlark: %w", err)
 		}
 
-		if workflow.GetVersion(ctx, "script-workflow-control", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
-			return runScriptWorkflow(ctx)
+		runScriptWorkflow := func(scriptCtx workflow.Context) error {
+			err := runScript(scriptCtx)
+			// Only a cancelled workflow cancels its children. The control loop
+			// below also cancels scriptCtx when it restarts the workflow.
+			if ctx.Err() != nil {
+				core.CancelAttachedChildren(scriptCtx)
+			}
+			return err
 		}
 
-		cctx, cancel := workflow.WithCancel(ctx)
+		if workflow.GetVersion(ctx, "script-workflow-control", workflow.DefaultVersion, 1) == workflow.DefaultVersion {
+			return runScriptWorkflow(scriptCtx)
+		}
+
+		cctx, cancel := workflow.WithCancel(scriptCtx)
 		fut, setter := workflow.NewFuture(cctx)
 		defer cancel()
 
@@ -776,6 +792,14 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 			case ScriptWorkflowControlCommandNop:
 				// do nothing
 			case ScriptWorkflowControlCommandRestartWithLatest:
+				// A cancelled workflow finishes its cancellation, including
+				// cancelling its attached children, instead of restarting.
+				// Runs that started earlier recorded no marker and restart.
+				if ctx.Err() != nil && workflow.GetVersion(ctx, "ignore-restart-after-cancel", workflow.DefaultVersion, 1) != workflow.DefaultVersion {
+					workflow.GetLogger(ctx).Info("ignoring workflow control signal after cancellation", "command", rawCommand)
+					rawCommand = ""
+					continue
+				}
 				if args.BoundHistory {
 					return fmt.Errorf("incident workflows cannot restart from the script entrypoint; retain claim ownership and use operator recovery")
 				}

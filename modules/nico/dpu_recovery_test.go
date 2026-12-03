@@ -486,16 +486,21 @@ func TestDpuRecoveryTimeoutDoesNotProduceEvidence(t *testing.T) {
 
 func TestDpuRecoveryStarlarkEvidenceCompletesOnlyOnSuccess(t *testing.T) {
 	for _, tt := range []struct {
-		name, action string
-		success      bool
+		name, action      string
+		success, attached bool
 	}{
-		{"restart success", "restart", true},
-		{"restart escalation", "restart", false},
-		{"firmware success", "firmware", true},
-		{"earlier firmware request", "firmware", false},
+		{"restart success", "restart", true, false},
+		{"attached restart success", "restart", true, true},
+		{"restart escalation", "restart", false, false},
+		{"firmware success", "firmware", true, false},
+		{"earlier firmware request", "firmware", false, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			success := tt.success
+			attachedIDs := ""
+			if tt.attached {
+				attachedIDs = `, expected_instance_id="instance-1", expected_tenant_id="tenant-1"`
+			}
 			cfg := validConfig()
 			m, err := NewModule(&cfg, workertest.NewRecordingWorker(), WithTenantWorkflowExecutor(workflowexec.NewTenantExecutor(workflowexec.ModeSingle)))
 			if err != nil {
@@ -517,8 +522,11 @@ func TestDpuRecoveryStarlarkEvidenceCompletesOnlyOnSuccess(t *testing.T) {
 					DpuMachineID: args.DpuMachineID, Mode: args.Mode, SubmittedAt: env.Now().Add(-time.Second), AcceptedAt: env.Now(),
 				}, nil
 			}, activity.RegisterOptions{Name: "nico/dpu_reprovision"})
-			env.RegisterActivityWithOptions(func(context.Context, DpuRecoveryArgs) (*DpuRecoverySample, error) {
+			env.RegisterActivityWithOptions(func(_ context.Context, args DpuRecoveryArgs) (*DpuRecoverySample, error) {
 				calls++
+				if tt.attached != (args.ExpectedInstanceID == "instance-1" && args.ExpectedTenantID == "tenant-1") {
+					t.Errorf("recovery args = %+v", args)
+				}
 				sample := recoveryTestSample(env.Now())
 				if calls == 1 {
 					if tt.action == "firmware" {
@@ -553,7 +561,7 @@ def main():
     if action == "firmware":
         receipt = nico.dpu_reprovision_set("dh1", "host-1", "dpu-1", site_id="site-1", incident_key="incident-1")
         versions = {"nic": "approved-version"}
-    recovery = nico.wait_for_dpu_recovery("dh1", "site-1", "host-1", ["dpu-1"], "incident-1", action, policy, firmware_request=receipt, expected_versions=versions)
+    recovery = nico.wait_for_dpu_recovery("dh1", "site-1", "host-1", ["dpu-1"], "incident-1", action, policy, firmware_request=receipt, expected_versions=versions` + attachedIDs + `)
     if not recovery.recovered:
         fail(recovery.reason)
     return claim.complete_dpu_recovery(recovery)

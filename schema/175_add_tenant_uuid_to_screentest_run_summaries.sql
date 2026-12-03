@@ -2,8 +2,8 @@
 -- SPDX-License-Identifier: Apache-2.0
 
 -- Add tenant_uuid to the screentest results-table cluster: screentest_run_summaries
--- and the full FK closure rooted at it (DCA-8841). Companion to DCA-8310
--- (migration 165) which did the same for the screentest_runs cluster.
+-- and the full FK closure rooted at it. Companion to migration 165,
+-- which did the same for the screentest_runs cluster.
 --
 -- Compound PK/FK pattern: every table gets PRIMARY KEY (tenant_uuid, <original_pk>);
 -- every FK becomes (tenant_uuid, fk_col) -> parent(tenant_uuid, pk_col), so a child
@@ -15,7 +15,7 @@
 -- run_summaries is the root: migration 075 dropped its FK to screentest_runs, so its
 -- run_id is an independent UNIQUE text column (child-workflow Temporal RunID), not a
 -- reference into the runs cluster. screentest_dynamic_thresholds is deliberately
--- excluded (no FK into this graph; tracked under DCA-8897).
+-- excluded (no FK into this graph).
 --
 -- Strategy: drop every FK in the closure first so no PK rebuild is blocked, rebuild
 -- all PKs/uniques as compound, then re-add every FK as compound.
@@ -171,7 +171,7 @@ ALTER TABLE screentest_failure_classifications ADD CONSTRAINT screentest_failure
 -- longer serve WHERE id = $1 or JOIN ON parent.id = child.fk (id is non-leading).
 -- These tables are looked up / joined by bare id (or bare failure_id) in
 -- results/store.go and failure_classification_store.go; companion indexes
--- keep those paths off seq-scan until query parameterization (DCA-8313)
+-- keep those paths off seq-scan until query parameterization
 -- threads tenant_uuid through every call site.
 -- ============================================================
 CREATE INDEX IF NOT EXISTS idx_screentest_run_summaries_id ON screentest_run_summaries (id);

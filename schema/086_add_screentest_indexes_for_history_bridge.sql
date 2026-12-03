@@ -3,7 +3,7 @@
 
 -- Add indexes for screentest history bridge queries
 --
--- The DCA-6851 changes introduced queries that join screentest_history and
+-- The history bridge changes introduced queries that join screentest_history and
 -- screentest_runs on run_id and workflow_id respectively. These indexes
 -- support the history bridge queries used in GetTests and
 -- GetSummariesForWorkflow methods.

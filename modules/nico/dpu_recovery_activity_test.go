@@ -7,12 +7,14 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	nicopb "github.com/NVIDIA/infra-controller/rest-api/proto/core/gen/v1"
+	"go.temporal.io/sdk/temporal"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -24,6 +26,10 @@ func TestReadDpuRecoveryVerifiesHostScopeAndOnlyReads(t *testing.T) {
 		assigned, unprotected, extraDpu, badRelation, badSite, pending, topOnly, both, missingRelation, conflictingTop bool
 		preserving, lostPreservingOwner                                                                                bool
 		lostRestTenant                                                                                                 bool
+		confirmed, onlyInstanceID                                                                                      bool
+		attachedInstance, restTenantID                                                                                 string
+		restOnlyInstance                                                                                               string
+		wantRetryable                                                                                                  bool
 	}{
 		{name: "restart snapshot", action: "restart"},
 		{name: "top-level association", action: "restart", topOnly: true},
@@ -41,6 +47,15 @@ func TestReadDpuRecoveryVerifiesHostScopeAndOnlyReads(t *testing.T) {
 		{name: "preserving recovery rejects changed owner", action: "firmware", preserving: true, lostPreservingOwner: true, wantError: "ownership changed"},
 		{name: "preserving recovery rejects changed REST tenant", action: "firmware", preserving: true, lostRestTenant: true, wantError: "expected REST/Core"},
 		{name: "preserving recovery rejects lost hold", action: "firmware", preserving: true, unprotected: true, wantError: "deletion protection"},
+		{name: "attached restart with confirmed IDs", action: "restart", confirmed: true, attachedInstance: "instance-1"},
+		{name: "attached restart continues after instance release", action: "restart", confirmed: true},
+		{name: "attached restart rejects changed tenant", action: "restart", confirmed: true, attachedInstance: "instance-1", restTenantID: "tenant-2", wantError: "matching instance and tenant IDs"},
+		{name: "attached restart retries while REST lags release", action: "restart", confirmed: true, restOnlyInstance: "instance-1", wantError: "released recovery instance", wantRetryable: true},
+		{name: "attached restart rejects REST-only replaced instance", action: "restart", confirmed: true, restOnlyInstance: "instance-2", wantError: "matching instance and tenant IDs"},
+		{name: "attached restart rejects replaced instance", action: "restart", confirmed: true, attachedInstance: "instance-2", wantError: "matching instance and tenant IDs"},
+		{name: "attached restart requires confirmed IDs", action: "restart", attachedInstance: "instance-1", wantError: "assigned-host recovery"},
+		{name: "confirmed IDs are restart only", action: "firmware", pending: true, confirmed: true, wantError: "only supported for restart"},
+		{name: "confirmed IDs are provided together", action: "restart", confirmed: true, onlyInstanceID: true, wantError: "provided together"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -75,12 +90,15 @@ func TestReadDpuRecoveryVerifiesHostScopeAndOnlyReads(t *testing.T) {
 						}
 						response.(*nicopb.MachineList).Machines = []*nicopb.Machine{host, dpu}
 					case nicopb.Forge_FindInstanceByMachineID_FullMethodName:
+						instanceID, tenant := tt.attachedInstance, "tenant-org-1"
 						if tt.preserving {
-							tenant := "tenant-org-1"
-							if tt.lostPreservingOwner {
-								tenant = "other-tenant"
-							}
-							response.(*nicopb.InstanceList).Instances = []*nicopb.Instance{{Id: &nicopb.InstanceId{Value: "instance-1"}, MachineId: &nicopb.MachineId{Id: "host-1"}, Config: &nicopb.InstanceConfig{Tenant: &nicopb.TenantConfig{TenantOrganizationId: tenant}}, Status: &nicopb.InstanceStatus{Tenant: &nicopb.InstanceTenantStatus{State: nicopb.TenantState_READY}}}}
+							instanceID = "instance-1"
+						}
+						if tt.lostPreservingOwner {
+							tenant = "other-tenant"
+						}
+						if instanceID != "" {
+							response.(*nicopb.InstanceList).Instances = []*nicopb.Instance{{Id: &nicopb.InstanceId{Value: instanceID}, MachineId: &nicopb.MachineId{Id: "host-1"}, Config: &nicopb.InstanceConfig{Tenant: &nicopb.TenantConfig{TenantOrganizationId: tenant}}, Status: &nicopb.InstanceStatus{Tenant: &nicopb.InstanceTenantStatus{State: nicopb.TenantState_READY}}}}
 						}
 					case nicopb.Forge_Version_FullMethodName:
 						response.(*nicopb.BuildInfo).BuildVersion = "qualified-core"
@@ -120,6 +138,18 @@ func TestReadDpuRecoveryVerifiesHostScopeAndOnlyReads(t *testing.T) {
 					if tt.assigned {
 						host.InstanceID = "instance-1"
 					}
+					if tt.restOnlyInstance != "" {
+						host.InstanceID = tt.restOnlyInstance
+						host.TenantID = "tenant-1"
+					}
+					if tt.attachedInstance != "" {
+						host.InstanceID = tt.attachedInstance
+						host.TenantID = "tenant-1"
+						if tt.restTenantID != "" {
+							host.TenantID = tt.restTenantID
+						}
+						host.Tenant = &TenantSummary{Org: "tenant-org-1"}
+					}
 					if tt.unprotected {
 						host.Health = nil
 					}
@@ -148,6 +178,13 @@ func TestReadDpuRecoveryVerifiesHostScopeAndOnlyReads(t *testing.T) {
 			})
 			acts := &activities{dpuRemediationEnabled: true, halls: []dataHallEntry{{cluster: "dh1", siteID: "site-1", admin: admin, client: rest}}}
 			args := recoveryTestArgs(tt.action)
+			if tt.confirmed {
+				args.ExpectedInstanceID = "instance-1"
+				args.ExpectedTenantID = "tenant-1"
+			}
+			if tt.onlyInstanceID {
+				args.ExpectedTenantID = ""
+			}
 			if args.FirmwareRequest != nil {
 				args.FirmwareRequest.SubmittedAt = now.Add(-time.Second)
 				args.FirmwareRequest.AcceptedAt = now
@@ -161,6 +198,10 @@ func TestReadDpuRecoveryVerifiesHostScopeAndOnlyReads(t *testing.T) {
 			if tt.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 					t.Fatalf("error=%v want=%s", err, tt.wantError)
+				}
+				var appErr *temporal.ApplicationError
+				if !errors.As(err, &appErr) || appErr.NonRetryable() == tt.wantRetryable {
+					t.Fatalf("error=%v retryable=%v", err, tt.wantRetryable)
 				}
 				return
 			}

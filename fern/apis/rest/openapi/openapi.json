@@ -1062,6 +1062,10 @@
           },
           "type": "array"
         },
+        "completed_at": {
+          "type": "string",
+          "x-nullable": true
+        },
         "configuration": {
           "$ref": "#/definitions/reportConfigurationResponse"
         },
