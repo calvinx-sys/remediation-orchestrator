@@ -126,7 +126,7 @@ const tooltipPanelStyle: React.CSSProperties = {
  * switching authentication or tenant context to reset suggestion state. */
 export type TagsSuggestionsProps =
     | { suggestionsEndpoint: string; fetcher: typeof fetch }
-    | { suggestionsEndpoint?: undefined; fetcher?: undefined }
+    | { suggestionsEndpoint?: ''; fetcher?: undefined }
 
 // Tags Input Component - reusable across modules
 export type TagsInputProps = {
