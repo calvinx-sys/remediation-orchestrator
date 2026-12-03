@@ -90,7 +90,7 @@
         "third_party/starlark-go": {
             "classification": "unmodified",
             "reason": "Upstream google/starlark-go snapshot v0.0.0-20250603171236 with reviewed NVIDIA Bazel and Go module-path integration overlays",
-            "sha256": "79fec248b9615a28d64362e3f4422006a57fc6494587cc38a9e626915bb3948f",
+            "sha256": "8cd7b1009ff1f287fccf1905d196efd1be2132b84d2b3cdb8901a784e2c299d7",
             "license": "BSD-3-Clause",
             "nvidia_owned_patterns": [
                 "BUILD.bazel",
