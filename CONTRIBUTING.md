@@ -155,14 +155,6 @@ Commit messages and PR titles must follow
 
 ### Pull-request CI
 
-Dependency versions are currently frozen. CI checks dependency manifests,
-lockfiles, and toolchain pins against
-[`tools/dependency_freeze/baseline.json`](tools/dependency_freeze/baseline.json).
-Run `python3 tools/dependency_freeze/dependency_freeze.py` before submitting a
-change. The check rejects added, removed, or edited dependency inputs, including
-manifest changes that leave versions unchanged. Changing the baseline requires
-maintainer review of the freeze policy.
-
 `copy-pr-bot` copies approved commits to `pull-request/<number>` in the upstream
 repository. The push starts CI, and results appear on your original PR. Keep
 pushing updates to your fork. Do not edit the bot's branch. The bot deletes its

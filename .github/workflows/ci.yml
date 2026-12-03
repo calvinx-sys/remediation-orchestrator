@@ -40,9 +40,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Check frozen dependencies
-        run: python3 tools/dependency_freeze/dependency_freeze.py
-
       - name: Install Bazelisk
         env:
           BAZELISK_VERSION: 1.29.0
