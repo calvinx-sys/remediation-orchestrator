@@ -27,7 +27,7 @@ go_test(
         "scan_test.go",
         "walk_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + ["parse.go"],
     embed = [":syntax"],
     deps = [
         "//third_party/starlark-go/internal/chunkedfile",
