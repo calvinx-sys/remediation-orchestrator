@@ -1,7 +1,7 @@
 {
-    "digest": "3e3c6074d64dc942920e20b1a8fc7564c17683189d6ca83cf5b3ba87998c277e",
+    "digest": "f3c9d7075bbf6745dc9186516078c84b156c0bd7a793858bd3fa419b23f2f882",
     "files": {
-        "guardwords.json": "ab9bfbbaad49255387f6c80ef49e84b1e148e97196158479893e1f7fb20a2670",
+        "guardwords.json": "4bf7b85c94aa1db447a4bc8a3a2a9cf8661c1c53e75bdcb0dc8c712c60119364",
         "private-modules.json": "d1a29998e81bfb0911493d5a0d1355672e0e8d46939f43515cd05a89ba3cb1f3"
     }
 }

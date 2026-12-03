@@ -21,8 +21,10 @@ var linkPoints = []string{
 	"cmd/maestroctl/app/modules_link_test.go",
 	"docs/cmd/genstarlarkreference/main.go",
 	"docs/internal/starlarkreference/modules_link_test.go",
+	"integration/modules_link.go",
 	"sdk/onboarding/testmain_test.go",
 	"sdk/scripttest/modules_link_test.go",
 	"sdk/tenantmanager/modules_link_test.go",
 	"testenv/modules_link_test.go",
+	"ui-test/tests/modules_link_test.go",
 }

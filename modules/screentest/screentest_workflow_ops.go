@@ -23,7 +23,7 @@ type WorkflowOps struct {
 	HasEntrypointFn            func(workflow.Context, scriptrt.EntrypointType, string, string) (bool, error)
 	GetEntrypointsFn           func(workflow.Context, scriptrt.EntrypointType) ([]*scriptrt.Entrypoint, error)
 	GetEntrypointFn            func(workflow.Context, scriptrt.EntrypointType, string, string) (*scriptrt.Entrypoint, error)
-	ExecuteFnFn                func(context.Context, *starlark.Function, map[string]any) (*scriptrt.ExecuteHandle, error)
+	ExecuteFnFn                func(context.Context, *starlark.Function, map[string]any, ...scriptrt.ThreadModifier) (*scriptrt.ExecuteHandle, error)
 	GetEntrypointsByScriptIDFn func(workflow.Context, uuid.UUID, scriptrt.EntrypointType) ([]*scriptrt.Entrypoint, error)
 }
 
@@ -55,8 +55,8 @@ func (o WorkflowOps) GetEntrypoint(ctx workflow.Context, et scriptrt.EntrypointT
 	return o.GetEntrypointFn(ctx, et, scriptName, entrypointName)
 }
 
-func (o WorkflowOps) ExecuteFn(ctx context.Context, fn *starlark.Function, args map[string]any) (*scriptrt.ExecuteHandle, error) {
-	return o.ExecuteFnFn(ctx, fn, args)
+func (o WorkflowOps) ExecuteFn(ctx context.Context, fn *starlark.Function, args map[string]any, threadModifiers ...scriptrt.ThreadModifier) (*scriptrt.ExecuteHandle, error) {
+	return o.ExecuteFnFn(ctx, fn, args, threadModifiers...)
 }
 
 func (o WorkflowOps) GetEntrypointsByScriptID(ctx workflow.Context, id uuid.UUID, et scriptrt.EntrypointType) ([]*scriptrt.Entrypoint, error) {

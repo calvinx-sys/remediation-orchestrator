@@ -5,6 +5,7 @@ package scriptrt
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"iter"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/neilotoole/slogt"
+	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/testsuite"
 	"go.temporal.io/sdk/workflow"
 
@@ -2085,5 +2087,29 @@ func TestThreadLocalStorageRunningWorkflow(t *testing.T) {
 	tls.SetRunningWorkflow(RunningWorkflow{ScriptName: "pipeline.star", Workflow: "pipeline_main"})
 	if _, ok := tls.RunningWorkflow(); ok {
 		t.Error("storage without a script id reports a running workflow")
+	}
+}
+
+// a caller's thread modifiers must reach the thread, since a caller that needs
+// a call cancelled has no other way in
+func TestExecuteFnInActivityAppliesCallerThreadModifiers(t *testing.T) {
+	t.Parallel()
+	rt := NewRuntimeWithModules(slogt.New(t), NewModules())
+	ses, err := rt.LoadScript(&Script{Name: "test.star", Contents: "def answer():\n    return 1\n"})
+	if err != nil {
+		t.Fatalf("load script: %v", err)
+	}
+	global, err := ses.GetGlobal("answer")
+	if err != nil {
+		t.Fatalf("get answer: %v", err)
+	}
+	fn := global.(*starlark.Function)
+	env := (&testsuite.WorkflowTestSuite{}).NewTestActivityEnvironment()
+	env.RegisterActivityWithOptions(func(ctx context.Context) error {
+		_, err := ExecuteFnInActivity(ctx, rt, fn, nil, func(thread *starlark.Thread) { thread.Cancel("cancelled by the caller") })
+		return err
+	}, activity.RegisterOptions{Name: "execute_fn"})
+	if _, err := env.ExecuteActivity("execute_fn"); err == nil || !strings.Contains(err.Error(), "cancelled by the caller") {
+		t.Errorf("execute = %v, want the caller's modifier to cancel the thread", err)
 	}
 }

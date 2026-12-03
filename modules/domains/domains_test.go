@@ -525,14 +525,14 @@ func TestSetGetDomain(t *testing.T) {
 
 		_, err = a.setDomain(ctx, setDomainArgs{
 			ClusterID: "c1", Name: "rack03",
-			Metadata: map[string]any{"ticket": "DCA-1"},
+			Metadata: map[string]any{"ticket": "TICKET-1"},
 		})
 		require.NoError(t, err)
 
 		got, err := a.getDomain(ctx, getDomainArgs{ClusterID: "c1", Name: "rack03"})
 		require.NoError(t, err)
 		assert.Equal(t, "draining", got.State, "empty state on update should preserve existing state")
-		assert.Equal(t, "DCA-1", got.Metadata["ticket"])
+		assert.Equal(t, "TICKET-1", got.Metadata["ticket"])
 	})
 
 	t.Run("set with empty metadata preserves existing metadata", func(t *testing.T) {

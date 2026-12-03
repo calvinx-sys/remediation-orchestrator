@@ -71,6 +71,9 @@ type ExecuteWorkflowOptions struct {
 	// false (default) means index normally, true means skip indexing.
 	SkipIndexing      bool
 	ParentClosePolicy enums.ParentClosePolicy
+	// Attached records a child started with ExecuteChildWorkflow for
+	// CancelAttachedChildren. See WithAttached.
+	Attached bool
 }
 
 // WithAuthoritativeWorkflowID preserves the caller's durable orchestration identity.
@@ -135,6 +138,16 @@ func WithSkipIndexing(skip bool) ExecuteWorkflowOption {
 func WithParentClosePolicy(policy enums.ParentClosePolicy) ExecuteWorkflowOption {
 	return func(o *ExecuteWorkflowOptions) {
 		o.ParentClosePolicy = policy
+	}
+}
+
+// WithAttached marks a child, started from a context that derives from
+// WithAttachedChildren, for CancelAttachedChildren to cancel when the context
+// it was started with is cancelled. A detached child, started from a
+// disconnected context, must not use it.
+func WithAttached() ExecuteWorkflowOption {
+	return func(o *ExecuteWorkflowOptions) {
+		o.Attached = true
 	}
 }
 
@@ -835,6 +848,14 @@ func (m *Maestro) ExecuteChildWorkflow(
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to start child workflow %s: %w", req.WorkflowName, err)
+	}
+	if opts.Attached {
+		// Record the child before waiting for it to start, so that cleanup
+		// that runs while this coroutine waits still finds it.
+		m.trackAttachedChild(ctx, future)
+		if startErr := waitForAttachedStart(ctx, future); startErr != nil {
+			return nil, fmt.Errorf("workflow cancelled before child workflow %s started: %w", req.WorkflowName, startErr)
+		}
 	}
 
 	// Get the workflow execution info

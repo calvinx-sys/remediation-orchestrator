@@ -5,7 +5,7 @@
 --
 -- Compound PK pattern: every root table gets PRIMARY KEY (tenant_uuid, <original_pk>);
 -- every child table gets (tenant_uuid, fk_col) → parent(tenant_uuid, pk_col).
--- screentest_node_locks PK rebuild (dropping cluster_id) deferred to DCA-8312.
+-- screentest_node_locks PK rebuild (dropping cluster_id) deferred to a later migration.
 --
 -- Default tenant '00000000-0000-0000-0000-000000000001' backfills all existing rows.
 -- No deployed environment is multi-tenant today; this is a structural preparation step.
@@ -81,7 +81,7 @@ ALTER TABLE screentest_subscriptions ADD CONSTRAINT screentest_subscriptions_run
 -- FK is NOT VALID: run_id was added to screentest_node_locks in migration 066 (2026-01-08);
 -- rows written before that have NULL run_id. Postgres exempts NULL FK columns from enforcement,
 -- so VALIDATE CONSTRAINT would pass, but those rows are not fully referentially intact.
--- PK rebuild (dropping cluster_id) deferred to DCA-8312.
+-- PK rebuild (dropping cluster_id) deferred to a later migration.
 ALTER TABLE screentest_node_locks ADD COLUMN IF NOT EXISTS tenant_uuid uuid DEFAULT '00000000-0000-0000-0000-000000000001';
 ALTER TABLE screentest_node_locks ALTER COLUMN tenant_uuid SET NOT NULL;
 ALTER TABLE screentest_node_locks ADD CONSTRAINT screentest_node_locks_run_id_fkey

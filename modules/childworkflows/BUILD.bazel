@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 load("@rules_go//go:def.bzl", "go_library")
+load("//rules/go:defs.bzl", "go_test")
 
 go_library(
     name = "childworkflows",
@@ -21,6 +22,24 @@ go_library(
         "//sdk/worker",
         "@io_temporal_go_api//enums/v1:enums",
         "@io_temporal_go_sdk//temporal",
+        "@io_temporal_go_sdk//workflow",
+    ],
+)
+
+go_test(
+    name = "childworkflows_test",
+    srcs = ["cancellation_test.go"],
+    tags = ["cpu:2"],
+    deps = [
+        "//modules/all",
+        "//sdk/core",
+        "//sdk/scriptrt",
+        "//sdk/scriptworkflow",
+        "//testenv",
+        "@com_github_neilotoole_slogt//:slogt",
+        "@io_temporal_go_api//enums/v1:enums",
+        "@io_temporal_go_api//history/v1:history",
+        "@io_temporal_go_api//serviceerror",
         "@io_temporal_go_sdk//workflow",
     ],
 )

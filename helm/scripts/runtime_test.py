@@ -42,6 +42,42 @@ class RuntimeTest(unittest.TestCase):
         with self.assertRaises(TaskError):
             gates.conninfo_quote("nul\0")
 
+    def test_database_failed_sql_reports_safe_diagnostic(self):
+        uri = b"postgresql://owner:s3cret@db/nro"
+        password = b"s3cret"
+        secret = b"\n".join(base64.b64encode(value) for value in (uri, b"owner", password)) + b"\n"
+        sql_error = b'psql: FATAL: password authentication failed for user "owner"'
+        responses = [
+            subprocess.CompletedProcess([], 0, b"", b""),  # Cluster Ready.
+            subprocess.CompletedProcess([], 0, secret, b""),  # Secret read.
+            subprocess.CompletedProcess([], 0, b"db-1", b""),  # Primary lookup.
+            subprocess.CompletedProcess([], 2, uri, sql_error + b" " + password),
+        ]
+        stdout = io.StringIO()
+        # End the budget after a completed SQL failure. With real time, a final
+        # retry can instead time out and legitimately replace this diagnostic.
+        # The hanging-exec readiness test separately exercises a real timeout.
+        with (
+            patch.object(gates, "run", side_effect=responses) as run,
+            patch.object(gates, "pause"),
+            patch.object(gates.time, "monotonic", side_effect=[0, 0, 10]),
+            patch.object(sys, "stdout", stdout),
+        ):
+            status, stderr = self.cli_run("wait-for-postgresql", "ns", "db", "app", "nro", "owner", "10")
+        self.assertEqual(status, 1)
+        self.assertEqual(run.call_count, 4)
+        self.assertIn("exec", run.call_args.args[0])
+        self.assertEqual(run.call_args.kwargs["input"], password + b"\n")
+        self.assertIn(
+            "PostgreSQL gate: SELECT 1 as owner on database nro through Service ns/db-rw (run in pod db-1) "
+            "did not succeed within the 10s readiness deadline (readiness.timeoutSeconds); "
+            "last error: authenticated SELECT 1 failed or returned an unexpected result",
+            stderr,
+        )
+        output = stdout.getvalue() + stderr
+        for untrusted in (b"psql:", b"password authentication failed", uri, password, base64.b64encode(password)):
+            self.assertNotIn(untrusted.decode(), output)
+
     def test_primary_lookup_timeout_preserves_previous_sql_failure(self):
         secret = b"\n".join(base64.b64encode(value) for value in (b"postgres://db/nro", b"owner", b"password")) + b"\n"
         for status, diagnostic in (

@@ -196,6 +196,26 @@ func Analysis(extract WorkflowIDExtractor) ActionConfig {
 	}
 }
 
+// DownloadWorkflowAnalysis makes the full export available without opening a
+// viewer that may exceed browser memory limits.
+func DownloadWorkflowAnalysis(extract WorkflowIDExtractor) ActionConfig {
+	return ActionConfig{
+		IconName: "download",
+		Label:    "Download JSON",
+		Extract:  extract,
+		HrefFn: func(wfID, runID string) string {
+			values := url.Values{"workflow_id": {wfID}}
+			if runID != "" {
+				values.Set("run_id", runID)
+			}
+			return "/api/v1/script/debug/download?" + values.Encode()
+		},
+		AttrsFn: func(_, _ string) map[string]string {
+			return map[string]string{"download": ""}
+		},
+	}
+}
+
 // Debug returns an ActionConfig that links to the Remediation Orchestrator debug view.
 func Debug(extract WorkflowIDExtractor) ActionConfig {
 	return ActionConfig{

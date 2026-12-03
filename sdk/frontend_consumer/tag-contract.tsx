@@ -19,6 +19,8 @@ const form = {
 declare const fetcher: typeof fetch
 
 export const disabled = <TagsInput {...base} />
+export const emptyEndpoint = <TagsInput {...base} suggestionsEndpoint="" />
+export const emptyFormEndpoint = <TagsForm {...form} suggestionsEndpoint="" />
 export const enabled = (
     <TagsInput {...base} suggestionsEndpoint="/tags" fetcher={fetcher} />
 )

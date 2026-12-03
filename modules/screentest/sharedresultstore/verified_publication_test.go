@@ -58,8 +58,8 @@ func TestPublishVerifiedDispatchInActivity_Envelope(t *testing.T) {
 	if decodeErr := json.Unmarshal([]byte(client.bodies[0]), &envelope); decodeErr != nil {
 		t.Fatalf("decode posted body: %v", decodeErr)
 	}
-	if envelope.Kind != "dispatch" || envelope.DocumentID != "arbitrary-message-id" || envelope.CorrelationID != "dispatch-correlation" || envelope.SchemaVersion != "3.0.0" || envelope.ContentHash != "" || envelope.PublishedAt <= 0 || envelope.Payload != contract {
-		t.Fatalf("posted body = %s, want a dispatch envelope carrying the original bytes and identity", client.bodies[0])
+	if envelope.Kind != "dispatch" || envelope.DocumentID != "arbitrary-message-id" || envelope.CorrelationID != "dispatch-correlation" || envelope.SchemaVersion != "3.0.0" || envelope.ContentHash != "" || envelope.PublishedAt <= 0 || envelope.Payload != `{"schema_version":"3.0.0","message_id":"arbitrary-message-id","correlation_id":"dispatch-correlation","test_invocation":{"framework_config":{"run.max_parallel":2}}}` {
+		t.Fatalf("posted body = %s, want a dispatch envelope carrying the compact document and identity", client.bodies[0])
 	}
 }
 

@@ -5,11 +5,14 @@ const workflowAnalysisDebugPath = '/api/v1/script/debug'
 
 export class WorkflowAnalysisEventsError extends Error {}
 
-export function buildWorkflowAnalysisDebugURL(
-    workflowID,
-    runID = '',
-    isTest = false
-) {
+export class WorkflowAnalysisHTTPError extends Error {
+    constructor(message, status) {
+        super(message)
+        this.status = status
+    }
+}
+
+export function buildWorkflowAnalysisDebugURL(workflowID, runID = '') {
     if (!workflowID) {
         throw new Error('workflowID is required.')
     }
@@ -18,10 +21,16 @@ export function buildWorkflowAnalysisDebugURL(
     if (runID) {
         url += `&run_id=${encodeURIComponent(runID)}`
     }
-    if (isTest) {
-        url += '&test=true'
-    }
     return url
+}
+
+export function buildWorkflowAnalysisDownloadURL(workflowID, runID = '') {
+    if (!workflowID) {
+        throw new Error('workflowID is required.')
+    }
+    const params = new URLSearchParams({ workflow_id: workflowID })
+    if (runID) params.set('run_id', runID)
+    return `${workflowAnalysisDebugPath}/download?${params}`
 }
 
 export async function readWorkflowAnalysisResponse(response) {
@@ -43,10 +52,11 @@ export async function readWorkflowAnalysisResponse(response) {
             data && typeof data === 'object' && typeof data.error === 'string'
                 ? data.error.trim()
                 : ''
-        throw new Error(
+        throw new WorkflowAnalysisHTTPError(
             jsonError ||
                 responseText.trim() ||
-                `Workflow analysis request failed with status ${response.status}.`
+                `Workflow analysis request failed with status ${response.status}.`,
+            response.status
         )
     }
 

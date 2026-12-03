@@ -47,6 +47,7 @@ type reportOverviewWireResponse struct {
 	RunID         string         `json:"run_id"`
 	Status        string         `json:"status"`
 	StartedAt     *time.Time     `json:"started_at"`
+	CompletedAt   *time.Time     `json:"completed_at"`
 	Configuration map[string]any `json:"configuration"`
 	Warnings      []string       `json:"warnings"`
 	Phases        []struct {
@@ -167,7 +168,7 @@ func testAPIReportOverview(t *testing.T, pool *pgxpool.Pool) {
 
 	t.Run("exact execution with recorded and history phases", func(t *testing.T) {
 		got := overview(t)
-		if got.WorkflowID != prefix+"workflow" || got.RunID != prefix+"run" || got.Configuration["script_name"] != "test.star" || got.Configuration["max_parallel_tests"] != float64(1) || got.StartedAt != nil {
+		if got.WorkflowID != prefix+"workflow" || got.RunID != prefix+"run" || got.Configuration["script_name"] != "test.star" || got.Configuration["max_parallel_tests"] != float64(1) || got.StartedAt != nil || got.CompletedAt != nil {
 			t.Fatalf("identity/configuration=%+v", got)
 		}
 		if _, recorded := got.Configuration["node_lock_mode"]; recorded {
@@ -259,20 +260,29 @@ func testAPIReportOverview(t *testing.T, pool *pgxpool.Pool) {
 	})
 
 	for _, tc := range []struct {
-		status ScreenTestRunStatus
-		want   []string
+		status   ScreenTestRunStatus
+		want     []string
+		finished bool
 	}{
-		{ScreenTestRunStatusCompleted, []string{}},
-		{ScreenTestRunStatusRunning, []string{"This execution is not finished. Results and counts may change."}},
-		{ScreenTestRunStatusFailed, []string{"This execution did not complete. Recorded results may be partial."}},
+		{ScreenTestRunStatusCompleted, []string{}, false},
+		{ScreenTestRunStatusRunning, []string{"This execution is not finished. Results and counts may change."}, false},
+		{ScreenTestRunStatusCompleted, []string{}, true},
+		{ScreenTestRunStatusFailed, []string{"This execution did not complete. Recorded results may be partial."}, true},
 	} {
 		t.Run("warning for "+string(tc.status), func(t *testing.T) {
 			started := time.Date(2026, 3, 3, 11, 0, 0, 0, time.UTC)
-			if err := UpdateScreentestRun(ctx, pool, UpdateScreentestRunArgs{RunID: prefix + "run", Status: &tc.status, StartedAt: &started}); err != nil {
+			var completed *time.Time
+			if tc.finished {
+				end := started.Add(40 * time.Minute)
+				completed = &end
+			}
+			if err := UpdateScreentestRun(ctx, pool, UpdateScreentestRunArgs{RunID: prefix + "run", Status: &tc.status, StartedAt: &started, CompletedAt: completed}); err != nil {
 				t.Fatal(err)
 			}
 			got := overview(t)
-			if got.Status != string(tc.status) || got.StartedAt == nil || !got.StartedAt.Equal(started) || !reflect.DeepEqual(got.Warnings, tc.want) {
+			completedMatches := got.CompletedAt == nil && completed == nil ||
+				got.CompletedAt != nil && completed != nil && got.CompletedAt.Equal(*completed)
+			if got.Status != string(tc.status) || got.StartedAt == nil || !got.StartedAt.Equal(started) || !completedMatches || !reflect.DeepEqual(got.Warnings, tc.want) {
 				t.Fatalf("run=%+v warnings=%v", got.Status, got.Warnings)
 			}
 		})

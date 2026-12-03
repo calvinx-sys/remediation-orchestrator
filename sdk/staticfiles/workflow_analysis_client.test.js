@@ -5,10 +5,12 @@ import { describe, expect, jest, test } from '@jest/globals'
 import {
     assertWorkflowAnalysisHasEvents,
     buildWorkflowAnalysisDebugURL,
+    buildWorkflowAnalysisDownloadURL,
     parseUploadedWorkflowAnalysis,
     readWorkflowAnalysisResponse,
     validateWorkflowAnalysis,
     WorkflowAnalysisEventsError,
+    WorkflowAnalysisHTTPError,
 } from './workflow_analysis_client.js'
 
 function responseWithText({ ok, status, text }) {
@@ -28,21 +30,37 @@ describe('workflow analysis debug URL', function workflowAnalysisDebugURLTests()
         )
     })
 
-    test('encodes identifiers and includes test mode', function encodesURL() {
+    test('encodes identifiers', function encodesURL() {
         expect(
-            buildWorkflowAnalysisDebugURL(
-                'cluster/workflow: 1',
-                'run id/+',
-                true
-            )
+            buildWorkflowAnalysisDebugURL('cluster/workflow: 1', 'run id/+')
         ).toBe(
-            '/api/v1/script/debug?workflow_id=cluster%2Fworkflow%3A%201&run_id=run%20id%2F%2B&test=true'
+            '/api/v1/script/debug?workflow_id=cluster%2Fworkflow%3A%201&run_id=run%20id%2F%2B'
         )
     })
 
     test('requires a workflow ID', function requiresWorkflowID() {
         expect(function buildWithoutWorkflowID() {
             return buildWorkflowAnalysisDebugURL('')
+        }).toThrow('workflowID is required.')
+    })
+})
+
+describe('workflow analysis download URL', function workflowAnalysisDownloadURLTests() {
+    test('encodes the workflow and pinned run without test mode', function encodesIdentity() {
+        const url = new URL(
+            buildWorkflowAnalysisDownloadURL('workflow/&?+', 'run/+&?'),
+            'http://localhost'
+        )
+        expect(url.pathname).toBe('/api/v1/script/debug/download')
+        expect([...url.searchParams]).toEqual([
+            ['workflow_id', 'workflow/&?+'],
+            ['run_id', 'run/+&?'],
+        ])
+        expect(buildWorkflowAnalysisDownloadURL('workflow')).toBe(
+            '/api/v1/script/debug/download?workflow_id=workflow'
+        )
+        expect(function buildWithoutIdentity() {
+            return buildWorkflowAnalysisDownloadURL('')
         }).toThrow('workflowID is required.')
     })
 })
@@ -87,6 +105,22 @@ describe('workflow analysis response', function workflowAnalysisResponseTests() 
         )
         expect(response.text).toHaveBeenCalledTimes(1)
     })
+
+    test.each([404, 500])(
+        'retains HTTP status %s for recovery actions',
+        async function retainsStatus(status) {
+            const response = responseWithText({
+                ok: false,
+                status,
+                text: 'workflow not found',
+            })
+            const result = readWorkflowAnalysisResponse(response)
+            await expect(result).rejects.toBeInstanceOf(
+                WorkflowAnalysisHTTPError
+            )
+            await expect(result).rejects.toMatchObject({ status })
+        }
+    )
 
     test('uses status when the response text is empty', async function usesStatusError() {
         const response = responseWithText({

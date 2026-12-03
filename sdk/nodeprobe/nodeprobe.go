@@ -33,7 +33,7 @@ type FindHealthyNodeResult struct {
 // it finds one that executes successfully (err == nil && result.ExitCode == 0).
 // The node list is randomized before testing to distribute load (unless DisableRandomization is true).
 //
-// # TODO(DCA-4896) Investigate doing multithreaded nodeprobe
+// # TODO: Investigate doing multithreaded nodeprobe
 //
 // Returns:
 // - The first node that successfully executes the command
