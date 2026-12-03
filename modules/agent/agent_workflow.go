@@ -356,7 +356,8 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 		// ends the call and nobody is asked; so does a consult that fails, because a
 		// call that the policy cannot allow is refused after an approval as well, and
 		// a person would be asked for nothing. An allow that names a remembered approval
-		// lets the call run on it. Every other answer goes on to the approval wait below,
+		// lets the call run on it, when that approval is one of the rows the policy was
+		// given. Every other answer goes on to the approval wait below,
 		// with the choices the policy said a person may be offered. The switch is read
 		// with the other settings through one side effect, so a run keeps the order it
 		// started with.
@@ -388,6 +389,14 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 				switch {
 				case first.Answer == policyAnswerRefuse, first.Decision == policyDecisionError:
 					policy = first
+					refusedFirst = true
+				case first.Answer == policyAnswerAllow && first.GrantLayer == grantLayerRemembered && grantEndOf(input.Grants, first.GrantID).IsZero():
+					// A call runs only on a row the policy was given, and only while that
+					// row's end is known: the end is compared with the clock right before
+					// the call. An answer that names any other row is not a decision the
+					// call can run on. It is refused before a use is counted on that row,
+					// and nobody is asked.
+					policy = &policyRecord{Decision: policyDecisionError, Reasons: []string{unknownGrantReason(first.GrantID)}, DecisionID: first.DecisionID, BundleRev: first.BundleRev}
 					refusedFirst = true
 				case first.Answer == policyAnswerAllow && first.GrantLayer == grantLayerRemembered:
 					// Count the use; a row that was revoked or ended since it was read is

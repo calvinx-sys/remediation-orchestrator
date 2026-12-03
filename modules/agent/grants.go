@@ -132,6 +132,12 @@ func grantEndOf(grants []policyGrant, id string) time.Time {
 	return time.Time{}
 }
 
+// unknownGrantReason says why a call does not run on the remembered approval a
+// policy named: there is no end to compare with the clock before the call.
+func unknownGrantReason(id string) string {
+	return "the policy named remembered approval " + strconv.Quote(id) + ", which is not among the rows it was given or has an end that cannot be read"
+}
+
 // LiveGrants returns the tenant's remembered approvals for a tool that are
 // neither revoked nor past their life. Whether one covers a call is the
 // policy's decision.

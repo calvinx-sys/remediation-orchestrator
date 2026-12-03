@@ -7,6 +7,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -525,6 +526,51 @@ func TestAgentRememberedApprovalThatEndsAfterItsClaimDoesNotRun(t *testing.T) {
 			result := f.execute()
 			if result.Choice != "DONE" || f.effects != tc.effects || result.TotalErrors != tc.errors {
 				t.Fatalf("result=%+v effects=%d; want DONE with %d executed calls and %d errors", result, f.effects, tc.effects, tc.errors)
+			}
+		})
+	}
+}
+
+// A call runs only on a remembered approval that the policy was given and whose
+// end can be read: that end is what is compared with the clock before the call.
+// A policy that names any other row is refused before a use is counted on it,
+// and the run goes on to its next iteration with one refused call. Nobody
+// votes here, so a run that waited for a person would end in a timeout.
+func TestAgentPolicyThatNamesARememberedApprovalWithNoKnownEndIsRefused(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	for _, tc := range []struct {
+		name  string
+		given policyGrant
+		named string
+	}{
+		{name: "the row is not among those the policy was given", given: policyGrant{ID: "7", Scope: "workflow", Tool: "act", ExpiresAt: start.Add(time.Hour).Format(time.RFC3339)}, named: "9"},
+		{name: "the row's end cannot be read", given: policyGrant{ID: "7", Scope: "workflow", Tool: "act", ExpiresAt: "soon"}, named: "7"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApprovalWorkflowFixture(t, "act()", `choose("DONE", "Done")`)
+			f.env.SetStartTime(start)
+			f.mod.config.PolicyFirst = true
+			f.mod.config.PolicyDataFile = "/etc/config/agent-policy/data.json"
+			loadGrants := func(context.Context, loadGrantsArgs) (*loadGrantsResult, error) {
+				return &loadGrantsResult{Grants: []policyGrant{tc.given}}, nil
+			}
+			f.mod.loadApprovalGrants = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_load_grants", loadGrants, temporalutil.DefaultFastTimeout)
+			f.env.RegisterActivityWithOptions(loadGrants, activity.RegisterOptions{Name: ModuleName + "/approval_test_load_grants"})
+			evaluate := func(context.Context, policyEvalArgs) (*policyEvalResult, error) {
+				return &policyEvalResult{Allow: true, Answer: policyAnswerAllow, GrantLayer: grantLayerRemembered, GrantID: tc.named, GrantScope: "workflow", GrantedBy: "operator"}, nil
+			}
+			f.mod.evaluatePolicy = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_evaluate_policy", evaluate, temporalutil.DefaultFastTimeout)
+			f.env.RegisterActivityWithOptions(evaluate, activity.RegisterOptions{Name: ModuleName + "/approval_test_evaluate_policy"})
+			var claims atomic.Int32
+			claim := func(context.Context, useGrantArgs) (*useGrantResult, error) {
+				claims.Add(1)
+				return &useGrantResult{Used: true}, nil
+			}
+			f.mod.useApprovalGrant = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_use_grant", claim, temporalutil.DefaultFastTimeout)
+			f.env.RegisterActivityWithOptions(claim, activity.RegisterOptions{Name: ModuleName + "/approval_test_use_grant"})
+			result := f.execute()
+			if result.Choice != "DONE" || f.effects != 0 || result.TotalErrors != 1 || claims.Load() != 0 {
+				t.Fatalf("result=%+v effects=%d claims=%d; want DONE after one refused call that neither executed nor counted a use", result, f.effects, claims.Load())
 			}
 		})
 	}

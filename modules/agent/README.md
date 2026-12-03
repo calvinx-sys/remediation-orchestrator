@@ -261,6 +261,11 @@ input (`grants`), and the policy's `answer` decides what happens next:
 | `allow`, naming a remembered approval | counts one use of that approval and runs the call; nobody is asked | `approval_result = approved` with the person and the time of the remembered approval, `approval_grant_id`, `policy_decision = allow` and a reason that names the approval |
 | any other (`ask`, none) | waits for a person as described above, offering the choices the policy named (`offer`); the approved call is then put to the policy again, with the approval in its input | as described above, plus `approval_choice` |
 
+A call runs only on a remembered approval that is among the `grants` the policy was given and whose end can be
+read, because that end is what the workflow compares with its clock before the call. An `allow` that names any
+other approval is refused like a consult that failed: no use is counted, nobody is asked, and the row reads
+`policy_decision = error` with the reason.
+
 A person who is asked approves the one call, as before, or picks a wider choice when the policy offered one:
 
 | Choice | The approval then also covers |
