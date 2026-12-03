@@ -113,11 +113,17 @@ func ParseExpr(filename string, src interface{}, mode Mode) (expr Expr, err erro
 // A comma-separated list of expressions is parsed as a tuple.
 // See Parse for explanation of parameters.
 func (opts *FileOptions) ParseExpr(filename string, src interface{}, mode Mode) (expr Expr, err error) {
+	return opts.parseExprAtDepth(filename, src, mode, 0)
+}
+
+// parseExprAtDepth is ParseExpr for a parser that starts at the given
+// recursion depth, so f-string fields count toward the nesting limit.
+func (opts *FileOptions) parseExprAtDepth(filename string, src interface{}, mode Mode, depth int) (expr Expr, err error) {
 	in, err := newScanner(filename, src, mode&RetainComments != 0)
 	if err != nil {
 		return nil, err
 	}
-	p := parser{options: opts, in: in}
+	p := parser{options: opts, in: in, depth: depth}
 	defer p.in.recover(&err)
 
 	p.nextToken() // read first lookahead token
@@ -1007,7 +1013,7 @@ func (p *parser) parseFStringParts(raw string, pos Position) []FStringPart {
 				p.in.errorf(pos, "empty expression in f-string")
 			}
 
-			expr, err := p.options.ParseExpr(pos.Filename(), exprText, 0)
+			expr, err := p.options.parseExprAtDepth(pos.Filename(), exprText, 0, p.depth)
 			if err != nil {
 				p.in.errorf(pos, "f-string: %v", err)
 			}
