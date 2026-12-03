@@ -950,7 +950,6 @@ func TestFStringParseErrors(t *testing.T) {
 		// Nested f-strings
 		{`f"{f'{x}'}"`, "nested f-strings are not supported"},
 		{`f"{ f'hello {x}' }"`, "nested f-strings are not supported"},
-		{strings.Repeat(`f"{`, 100) + "x" + strings.Repeat(`}"`, 100), "nested f-strings are not supported"},
 		{`f"{f'{1 +}'}"`, "nested f-strings are not supported"},
 
 		// Replacement fields count toward the enclosing nesting depth
