@@ -25,6 +25,7 @@ go_library(
         "result.go",
         "returnvalue.go",
         "script.go",
+        "script_bindings.go",
         "scriptrt.go",
         "scriptrt_testing_module.go",
         "starlark.go",

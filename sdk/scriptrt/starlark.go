@@ -328,16 +328,32 @@ func (s *starFn) MarshalJSON() ([]byte, error) {
 }
 
 func (s *starFn) ToStarValue(rt *Runtime, name string) (starlark.Value, error) {
-	requiredCount := 0
+	fn, err := s.prepare(rt, make([]callParam, len(s.params)))
+	if err != nil {
+		return nil, err
+	}
+	return fn.builtin(rt, name), nil
+}
+
+type preparedStarFn struct {
+	gofn                    reflect.Value
+	params                  []callParam
+	required                int
+	allowedDuringValidation bool
+}
+
+// prepare validates the Go signature and fills one slot in params for each
+// declared parameter. The result uses that same slice. This lets the loader
+// capture each signature during module setup and build its callable later,
+// if the script references the module.
+func (s *starFn) prepare(rt *Runtime, params []callParam) (preparedStarFn, error) {
+	required := 0
 	for _, param := range s.params {
 		if !param.Optional {
-			requiredCount++
+			required++
 		}
 	}
-	params := make([]callParam, len(s.params))
-	requiredParams := params[:0:requiredCount]
-	optionalParams := params[requiredCount:requiredCount]
-
+	requiredParams, optionalParams := params[:0:required], params[required:required]
 	err := s.visitParams(rt, func(param Param, _ string, _ reflect.Type) {
 		if param.Optional {
 			optionalParams = append(optionalParams, callParam{name: param.Name, defaultValue: param.Default})
@@ -346,10 +362,20 @@ func (s *starFn) ToStarValue(rt *Runtime, name string) (starlark.Value, error) {
 		}
 	})
 	if err != nil {
-		return nil, fmt.Errorf("couldn't get param types: %w", err)
+		return preparedStarFn{}, fmt.Errorf("couldn't get param types: %w", err)
 	}
 
-	return makeStarFnWithKwargs(rt, name, s.gofn, requiredParams, optionalParams, s.allowedDuringValidation), nil
+	return preparedStarFn{
+		gofn:                    s.gofn,
+		params:                  params,
+		required:                required,
+		allowedDuringValidation: s.allowedDuringValidation,
+	}, nil
+}
+
+func (fn preparedStarFn) builtin(rt *Runtime, name string) *starlark.Builtin {
+	required, optional := fn.params[:fn.required:fn.required], fn.params[fn.required:]
+	return makeStarFnWithKwargs(rt, name, fn.gofn, required, optional, fn.allowedDuringValidation)
 }
 
 // MakeStarFn creates a builtin Starlark function from a Go function.
