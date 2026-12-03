@@ -978,10 +978,10 @@ func TestTenantStore(t *testing.T) {
 
 			// Only a change of active config advances the activation
 			// generation, so reactivating config1 differs from its first activation.
-			if err := store.SetActiveConfig(t.Context(), created.UUID, config2.ID); err != nil {
+			if err = store.SetActiveConfig(t.Context(), created.UUID, config2.ID); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.SetActiveConfig(t.Context(), created.UUID, config1.ID); err != nil {
+			if err = store.SetActiveConfig(t.Context(), created.UUID, config1.ID); err != nil {
 				t.Fatal(err)
 			}
 			reactivated, err := store.GetActiveConfig(t.Context(), created.UUID)

@@ -99,9 +99,9 @@ func (c *dynamicMuxCache) resolver() router.TenantMuxResolver {
 			return
 		}
 		checkVersion := func() int {
-			active, _, err := c.snapshot(ctx, tenantID)
-			if err != nil {
-				c.logger.Error("failed to recheck tenant HTTP mux", "error", err)
+			active, _, snapshotErr := c.snapshot(ctx, tenantID)
+			if snapshotErr != nil {
+				c.logger.Error("failed to recheck tenant HTTP mux", "error", snapshotErr)
 				return http.StatusInternalServerError
 			}
 			if active != version {

@@ -546,10 +546,15 @@ func TestHistory_QuerySerialOwnershipEndsAtHostnameReuse(t *testing.T) {
 	at := time.Date(2026, 3, 10, 0, 0, 0, 0, time.UTC)
 	var rows []*NodeHistory
 	for _, r := range []struct{ event, serial string }{
-		{SEEN, "previous"}, {ENTERED_BREAKFIX, "original"}, {SEEN, "original"},
-		{DIAGNOSED, " \t"}, {EXITED_BREAKFIX, ""}, {SEEN, ""},
+		{SEEN, "previous"},
+		{ENTERED_BREAKFIX, "original"},
+		{SEEN, "original"},
+		{DIAGNOSED, " \t"},
+		{EXITED_BREAKFIX, ""},
+		{SEEN, ""},
 		{DIAGNOSED, "intermediate"},
-		{SEEN, "replacement"}, {DIAGNOSED, ""},
+		{SEEN, "replacement"},
+		{DIAGNOSED, ""},
 	} {
 		event := &NodeHistory{Hostname: "reused-host", ClusterID: "cluster", EventType: r.event, OccurredAt: at}
 		if r.serial != "" {
@@ -609,12 +614,17 @@ func TestHistory_QuerySerialOwnershipEndsAtHostnameReuse(t *testing.T) {
 			{ENTERED_BREAKFIX, "serial_number", "aliased"}, {DIAGNOSED, "serial", "other"}, {EXITED_BREAKFIX, "", ""},
 		}},
 		{"swap-host", "old", EXITED_BREAKFIX, []struct{ event, key, serial string }{
-			{ENTERED_BREAKFIX, "serial_number", "old"}, {ENTERED_BREAKFIX, "serial_number", "new"},
-			{EXITED_BREAKFIX, "serial_number", "old"}, {DIAGNOSED, "", ""},
+			{ENTERED_BREAKFIX, "serial_number", "old"},
+			{ENTERED_BREAKFIX, "serial_number", "new"},
+			{EXITED_BREAKFIX, "serial_number", "old"},
+			{DIAGNOSED, "", ""},
 		}},
 		{"reconfirm-host", "new", EXITED_BREAKFIX, []struct{ event, key, serial string }{
-			{ENTERED_BREAKFIX, "serial_number", "old"}, {ENTERED_BREAKFIX, "serial_number", "new"},
-			{EXITED_BREAKFIX, "serial_number", "old"}, {DIAGNOSED, "serial_number", "new"}, {EXITED_BREAKFIX, "", ""},
+			{ENTERED_BREAKFIX, "serial_number", "old"},
+			{ENTERED_BREAKFIX, "serial_number", "new"},
+			{EXITED_BREAKFIX, "serial_number", "old"},
+			{DIAGNOSED, "serial_number", "new"},
+			{EXITED_BREAKFIX, "", ""},
 		}},
 		{"seen-host", "seen", ENTERED_BREAKFIX, []struct{ event, key, serial string }{
 			{SEEN, "serial_number", "seen"}, {SEEN, "serial", "other"}, {ENTERED_BREAKFIX, "serial", "seen"},
