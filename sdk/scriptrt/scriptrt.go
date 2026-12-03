@@ -541,7 +541,23 @@ func (s *Session) executeGlobal() error {
 		}
 
 		thread := s.getThread()
-		globals, err = starlark.ExecFileOptions(fileOptions, thread, s.script.Name, s.script.Contents, builtIns)
+		// Compiled functions keep their file's predeclared dictionary alive.
+		// Retain only the names the resolver finds, including in nested functions.
+		referenced := make(starlark.StringDict)
+		var program *starlark.Program
+		_, program, err = starlark.SourceProgramOptions(fileOptions, s.script.Name, s.script.Contents, func(name string) bool {
+			value, ok := builtIns[name]
+			if ok {
+				referenced[name] = value
+			}
+			return ok
+		})
+		builtIns = nil
+		if err == nil {
+			globals, err = program.Init(thread, referenced)
+			// Match ExecFileOptions, including its partial-result error path.
+			globals.Freeze()
+		}
 		if err != nil {
 			err = fmt.Errorf("couldn't exec file: %w", err)
 			return

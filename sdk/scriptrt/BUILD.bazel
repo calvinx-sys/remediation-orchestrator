@@ -61,6 +61,7 @@ go_test(
     size = "small",
     srcs = [
         "args_test.go",
+        "binding_retention_test.go",
         "dependency_script_loader_test.go",
         "durable_value_test.go",
         "execution_limit_test.go",
