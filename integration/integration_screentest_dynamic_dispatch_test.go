@@ -70,7 +70,7 @@ func assertBareScreentestWorkflowCompletes(t *testing.T, env *TestEnvironment) {
 	// the tenant's config and constructs the screentest module, exactly as the
 	// production worker does.
 	opts := client.StartWorkflowOptions{
-		ID:        "dca8835-clean-up-node-locks",
+		ID:        "bare-clean-up-node-locks",
 		TaskQueue: core.ScriptWorkflowName,
 		Memo: map[string]any{
 			tenantcontext.WorkflowMemoKeyTenantUUID: tenant.String(),

@@ -354,8 +354,7 @@ jobs:
     name: Integration test (${{ matrix.group }})
     runs-on: linux-amd64-cpu32
     timeout-minutes: 120
-    # The groups split the tests by target name, the same way as the GitLab
-    # no-remote integration jobs.
+    # The groups split the tests by target name.
     strategy:
       fail-fast: false
       matrix:

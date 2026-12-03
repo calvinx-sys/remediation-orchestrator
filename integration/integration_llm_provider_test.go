@@ -16,7 +16,7 @@ import (
 //
 // Run:
 //
-//	bazel test //src/maestro/integration:integration_llm_provider_test \
+//	bazel test //integration:integration_llm_provider_test \
 //	  --test_filter=TestLLMProvider_Integration \
 //	  --test_output=streamed \
 //	  --spawn_strategy=local \
@@ -122,7 +122,7 @@ fast_cheap = [
 	env.DebugWorkflow(wfRun)
 }
 
-//	bazel test //src/maestro/integration:integration_llm_provider_test \
+//	bazel test //integration:integration_llm_provider_test \
 //	  --test_filter=TestLLMProvider_Fallback \
 //	  --test_output=streamed \
 //	  --spawn_strategy=local \
