@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.temporal.io/api/serviceerror"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/testenv"
 	"github.com/dsx-ai-factory/remediation-orchestrator/third_party/starlark-go/starlark"
@@ -85,7 +86,10 @@ func (e *execution) answerAgentApproval(env *testenv.Environment) *starlark.Buil
 }
 
 // answerPendingAgentApproval answers one pending approval if an agent run is
-// waiting. It reports done=false while nothing waits yet.
+// waiting. It reports done=false while nothing waits yet. A query that fails
+// for any reason other than a run that is gone, and an answer that does not
+// decode, are errors: looking again would not change them, and the caller
+// would only report that nothing asked for an approval.
 func answerPendingAgentApproval(env *testenv.Environment, decision, actor, choice string, answeredCalls map[string]struct{}) (starlark.Value, bool, error) {
 	ctx := env.Context()
 	var workflowID, runID string
@@ -98,8 +102,12 @@ func answerPendingAgentApproval(env *testenv.Environment, decision, actor, choic
 	}
 	encoded, err := env.TemporalService.GetClient().QueryWorkflow(ctx, workflowID, runID, agentApprovalStateQuery)
 	if err != nil {
-		// The run may have moved on between the two reads; try again.
-		return nil, false, nil
+		var notFound *serviceerror.NotFound
+		if errors.As(err, &notFound) {
+			// The run is gone between the two reads; look again.
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("read the approval state of %s: %w", workflowID, err)
 	}
 	var state struct {
 		Pending *struct {
@@ -108,7 +116,10 @@ func answerPendingAgentApproval(env *testenv.Environment, decision, actor, choic
 			Offer    []string `json:"offer"`
 		} `json:"pending"`
 	}
-	if decodeErr := encoded.Get(&state); decodeErr != nil || state.Pending == nil {
+	if decodeErr := encoded.Get(&state); decodeErr != nil {
+		return nil, false, fmt.Errorf("decode the approval state of %s: %w", workflowID, decodeErr)
+	}
+	if state.Pending == nil {
 		return nil, false, nil
 	}
 	if _, answered := answeredCalls[state.Pending.CallID]; answered {
@@ -149,8 +160,10 @@ func answerPendingAgentApproval(env *testenv.Environment, decision, actor, choic
 	}
 	answeredCalls[state.Pending.CallID] = struct{}{}
 	answer := starlark.NewDict(6)
-	for key, value := range map[string]string{"workflow_id": workflowID, "run_id": runID, "tool": state.Pending.ToolName, "decision": decision, "choice": choice} {
-		if setErr := answer.SetKey(starlark.String(key), starlark.String(value)); setErr != nil {
+	// A Starlark dict keeps insertion order, so the keys go in one fixed order:
+	// a test that prints the answer or walks its keys sees the same thing each run.
+	for _, field := range [][2]string{{"workflow_id", workflowID}, {"run_id", runID}, {"tool", state.Pending.ToolName}, {"decision", decision}, {"choice", choice}} {
+		if setErr := answer.SetKey(starlark.String(field[0]), starlark.String(field[1])); setErr != nil {
 			return nil, false, setErr
 		}
 	}

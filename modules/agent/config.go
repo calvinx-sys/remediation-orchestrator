@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -44,10 +45,19 @@ type ModuleConfig struct {
 	// object loaded as OPA's data root (for example
 	// /etc/config/agent-policy/data.json, with the tenants, environments and
 	// allowlists under "cdc"). The policy itself is compiled into the binary
-	// (package agentpolicy). When set, every tool call that required approval is
-	// evaluated after the approval and before execution, and runs only on an
-	// explicit allow; the file is re-read whenever it changes. Empty disables
-	// the gate.
+	// (package agentpolicy). When set, a tool call is put to the policy before
+	// it executes and runs only on an explicit allow, in two cases: a call that
+	// required approval is evaluated after the approval, and, with
+	// RequireApproval off, a call of a tool marked approval_required is
+	// evaluated with no approval in its input, which the rules compiled into the
+	// binary refuse. The file is re-read whenever it changes. Empty disables the
+	// gate.
+	//
+	// The rules compiled into the binary refuse an approval that has no expiry,
+	// and the expiry comes from ApprovalTimeout. A configuration that sets this
+	// file, leaves PolicyRulesDir empty and has no positive ApprovalTimeout is
+	// therefore rejected at start; with a rules directory of its own a
+	// deployment decides that for itself.
 	//
 	// The policy settings (this one, PolicyRulesDir, PolicyTimeout, PolicyQuery
 	// and PolicyFirst) are not on the onboarding form: they name files that the
@@ -63,12 +73,15 @@ type ModuleConfig struct {
 	// refuses every reviewed call until fixed. Empty keeps the embedded rules.
 	PolicyRulesDir string `toml:"policy_rules_dir" form:"-"`
 
-	// PolicyTimeout bounds one policy call; the default is five seconds.
+	// PolicyTimeout bounds one policy call; the default is five seconds. The
+	// most is 20 seconds, the time one attempt of the policy activity may run: a
+	// larger value could not take effect and is rejected at start.
 	PolicyTimeout time.Duration `toml:"policy_timeout" form:"-"`
 
-	// PolicyQuery names the decision document the engine evaluates, for example
-	// "data.maestro.ops.decision" for the host operations rules. Empty means the
-	// rules for the lakehouse pipeline tools, "data.maestro.cdc.decision".
+	// PolicyQuery names the decision document the engine evaluates, for a
+	// deployment whose own rules (PolicyRulesDir) decide in another package.
+	// Empty means the rules for the lakehouse pipeline tools,
+	// "data.maestro.cdc.decision".
 	PolicyQuery string `toml:"policy_query" form:"-"`
 
 	// PolicyFirst asks the policy about a marked tool call before any person is
@@ -94,9 +107,22 @@ func (ModuleConfig) Dependencies() []string {
 const (
 	defaultMaxIterations = 20
 	maxIterationsLimit   = 50
+
+	// policyActivityStartToClose is how long one attempt of the evaluate_policy
+	// activity may run. The policy call inside it is bounded by PolicyTimeout,
+	// which therefore cannot be longer.
+	policyActivityStartToClose = 20 * time.Second
 )
 
+// Validate rejects settings that cannot work as written, so that a deployment
+// learns of them at start and not at the first refused call.
 func (c ModuleConfig) Validate() error {
+	if c.PolicyTimeout > policyActivityStartToClose {
+		return fmt.Errorf("policy_timeout is %s; the most is %s, the time one attempt of the policy activity may run", c.PolicyTimeout, policyActivityStartToClose)
+	}
+	if c.PolicyDataFile != "" && c.PolicyRulesDir == "" && c.ApprovalTimeout <= 0 {
+		return errors.New("approval_timeout must be set when policy_data_file is set and policy_rules_dir is empty: the rules compiled into the binary refuse an approval that has no expiry")
+	}
 	return nil
 }
 

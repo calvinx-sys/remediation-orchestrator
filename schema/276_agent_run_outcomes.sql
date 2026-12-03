@@ -1,12 +1,18 @@
 -- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
--- Outcomes derived from the runs themselves. For every agent run, the next run with the same
--- label on the same target (the next reading of the same kind) and a judgement: 'held' when
--- that reading agrees, 'changed' when it does not, 'changed_after_action' when an approved and
--- allowed mutating call ran on the target between the two, and 'open' until the next reading
--- exists. The next run of any label on the target is carried too, so an action's own row can be
--- read against the reading that followed it. The target is the environment or host the run's
--- debug_metadata names, else the parent host. The view records nothing: it is a derivation over
+-- Outcomes derived from the runs themselves. For every agent run that has a target, the next run
+-- with the same label on the same target (the next reading of the same kind) and a judgement:
+-- 'held' when that reading agrees, 'changed' when it does not, 'changed_after_action' when a run
+-- acted on the target between the two, and 'open' until both readings exist: the next run, and a
+-- final choice on each side. A run that is still going, or one that ended without a choice, made
+-- no reading, so its pair is neither a change nor an agreement. A run acted when one of its calls
+-- reached its tool: the call was approved and the policy did not refuse it, the meaning of
+-- 'executed' in agent_decision_records. A tool that failed may still have changed the target, so
+-- the call's error is not looked at. The next run of any label on the target is carried too, so an
+-- action's own row can be read against the reading that followed it. The target is the
+-- environment or host the run's debug_metadata names, else the parent host. A run with none of
+-- them is left out: such runs share nothing, and pairing them would read unrelated runs as
+-- consecutive readings of one target. The view records nothing: it is a derivation over
 -- agent_runs and agent_tool_calls, cheap to drop and replace; outcome events written later by an
 -- evaluator supersede it.
 CREATE OR REPLACE VIEW agent_run_outcomes AS
@@ -17,8 +23,7 @@ WITH runs AS (
            r.status, r.final_choice, r.started_at, r.completed_at,
            EXISTS (SELECT 1 FROM agent_tool_calls c
                     WHERE c.agent_run_id = r.id AND c.approval_result = 'approved'
-                      AND COALESCE(c.policy_decision, 'skipped') IN ('allow', 'skipped')
-                      AND c.error IS NULL)                                AS acted
+                      AND COALESCE(c.policy_decision, 'skipped') IN ('allow', 'skipped')) AS acted
     FROM agent_runs r
 ),
 seq AS (
@@ -33,6 +38,7 @@ seq AS (
            LEAD(x.started_at)   OVER w_target AS next_target_started_at,
            SUM(CASE WHEN x.acted THEN 1 ELSE 0 END) OVER w_target_cum   AS acted_cum
     FROM runs x
+    WHERE x.target <> ''
     WINDOW w_label      AS (PARTITION BY x.tenant_uuid, x.agent_label, x.target ORDER BY x.started_at, x.id),
            w_target     AS (PARTITION BY x.tenant_uuid, x.target ORDER BY x.started_at, x.id),
            w_target_cum AS (PARTITION BY x.tenant_uuid, x.target ORDER BY x.started_at, x.id
@@ -53,8 +59,9 @@ SELECT p.id                                   AS agent_run_id,
             ELSE (EXTRACT(EPOCH FROM (p.next_started_at - p.started_at)) / 60)::int END   AS minutes_to_next,
        CASE WHEN p.next_run_id IS NULL THEN NULL
             ELSE GREATEST(p.next_acted_cum - p.acted_cum - p.next_acted, 0)::int END      AS actions_between,
-       CASE WHEN p.next_run_id IS NULL                                        THEN 'open'
-            WHEN p.next_choice IS NOT DISTINCT FROM p.final_choice             THEN 'held'
+       CASE WHEN p.next_run_id IS NULL OR p.final_choice IS NULL
+                 OR p.next_choice IS NULL                                     THEN 'open'
+            WHEN p.next_choice = p.final_choice                                THEN 'held'
             WHEN GREATEST(p.next_acted_cum - p.acted_cum - p.next_acted, 0) > 0 THEN 'changed_after_action'
             ELSE 'changed' END                                                             AS judgement,
        p.next_target_run_id, p.next_target_label, p.next_target_choice, p.next_target_started_at

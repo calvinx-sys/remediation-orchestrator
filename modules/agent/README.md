@@ -236,8 +236,9 @@ rules without a release) before it runs and executes only on an explicit allow (
 `policy_reasons`, `policy_decision_id`). A marked call that did not wait, because `require_approval` is off, is
 put to the policy as well, with no approval in its input: rules that ask for one, as the compiled-in rules do,
 refuse it. With neither the switch nor `policy_data_file`, a marked tool runs like any other. When
-`approval_notify` names a Slack channel or user id and the slack module is loaded, the engine posts the request,
-its outcome and the verdict there.
+`approval_notify` names a Slack channel or user id, the engine posts the request, its outcome and the verdict
+there. The setting needs the slack module: the agent module does not start when it is set and `[modules.slack]`
+is not configured.
 
 **Policy first, and the choices of an approval.** With `policy_first = true` and `policy_data_file` set, a
 marked call is put to the policy before anyone is asked, with the live remembered approvals for the tool in its
@@ -308,17 +309,19 @@ require_approval = false
 # Approval and policy for tools flagged approval_required (see "Approval Required"); all optional.
 approval_timeout = "30m"                                  # how long a call waits for a person; 0 = until the workflow times out
 policy_data_file = "/etc/config/agent-policy/data.json"   # the policy engine's data document; empty = no policy gate
-policy_timeout = "5s"                                     # one policy evaluation; the default
+policy_timeout = "5s"                                     # one policy evaluation; the default, 20s at most
 policy_rules_dir = ""                                     # a directory of .rego files that replaces the compiled-in rules
 policy_query = ""                                         # the decision to evaluate; empty = data.maestro.cdc.decision
 policy_first = false                                      # ask the policy before any person and offer the choices of an approval; see "Policy first"
-approval_notify = ""                                      # a Slack channel or user id for the request, the decision and the verdict
+approval_notify = ""                                      # a Slack channel or user id for the request, the decision and the verdict; needs [modules.slack]
 ```
 
-With `policy_data_file` set, set `approval_timeout` as well: the rules refuse an approval that carries no
-expiry, so without it every approved call is denied. A deployment whose programs mark tools `approval_required`
-sets `require_approval = true`: with it off those calls do not wait, and the compiled-in rules then refuse them
-for want of an approval.
+With `policy_data_file` set and the compiled-in rules in use (`policy_rules_dir` empty), `approval_timeout` is
+required, and the module does not start without it: those rules refuse an approval that carries no expiry, so
+every approved call would be denied. A deployment with its own `policy_rules_dir` decides that in its rules.
+`policy_timeout` is at most 20s, the time one attempt of the policy evaluation may run; a larger value is
+rejected at start. A deployment whose programs mark tools `approval_required` sets `require_approval = true`:
+with it off those calls do not wait, and the compiled-in rules then refuse them for want of an approval.
 
 ## How it works
 

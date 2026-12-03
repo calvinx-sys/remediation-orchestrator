@@ -33,6 +33,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"sort"
 	"time"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/agentpolicy"
@@ -189,37 +191,36 @@ func rulesSource(rulesDir string) string {
 	return rulesDir
 }
 
-// policyInputJSON is the input document as the engine receives it: the built
-// document round-tripped through JSON, so the policy sees plain objects, lists,
-// strings and numbers, the same document the decision log records and a replay with the opa CLI evaluates.
-func policyInputJSON(req policyInputBuilder) ([]byte, map[string]any, error) {
-	raw, err := json.Marshal(req.build())
+// policyInputJSON builds the input document once and returns it as the engine
+// receives it: the built document round-tripped through JSON, so the policy
+// sees plain objects, lists, strings and numbers, the same document the
+// decision log records and a replay with the opa CLI evaluates. The third
+// result names the flat parameters the document leaves out (flatParams).
+func policyInputJSON(req policyInputBuilder) ([]byte, map[string]any, []string, error) {
+	doc, omitted := req.build()
+	raw, err := json.Marshal(doc)
 	if err != nil {
-		return nil, nil, fmt.Errorf("encode policy input: %w", err)
+		return nil, nil, nil, fmt.Errorf("encode policy input: %w", err)
 	}
 	var input map[string]any
 	if err := json.Unmarshal(raw, &input); err != nil {
-		return nil, nil, fmt.Errorf("decode policy input: %w", err)
+		return nil, nil, nil, fmt.Errorf("decode policy input: %w", err)
 	}
-	return raw, input, nil
+	return raw, input, omitted, nil
 }
 
-// evaluatePolicy asks the engine within the timeout. Any failure to obtain a
-// decision is an error; the caller treats every error as a refusal.
-func evaluatePolicy(ctx context.Context, engine *agentpolicy.Engine, args policyEvalArgs) (*policyEvalResult, error) {
+// evaluatePolicy asks the engine about a built input document within the
+// timeout. Any failure to obtain a decision is an error; the caller treats
+// every error as a refusal.
+func evaluatePolicy(ctx context.Context, engine *agentpolicy.Engine, input map[string]any, timeout time.Duration) (*policyEvalResult, error) {
 	if engine == nil {
 		return nil, errors.New("policy engine is not configured")
 	}
-	timeout := args.Timeout
 	if timeout <= 0 {
 		timeout = 5 * time.Second
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	_, input, err := policyInputJSON(args.Request)
-	if err != nil {
-		return nil, err
-	}
 	d, err := engine.Decide(ctx, input)
 	if err != nil {
 		return nil, err
@@ -252,8 +253,18 @@ func (mod *Module) evaluatePolicyActivity(ctx context.Context, args policyEvalAr
 		logger.ErrorContext(ctx, "policy engine unavailable; the call is refused", append(attrs, "error", err)...)
 		return nil, err
 	}
+	// The document is built once: the engine decides on it and the debug line
+	// below records the same value.
+	raw, input, omitted, err := policyInputJSON(req)
+	if err != nil {
+		logger.ErrorContext(ctx, "policy input could not be built; the call is refused", append(attrs, "error", err)...)
+		return nil, err
+	}
+	if len(omitted) > 0 {
+		logger.WarnContext(ctx, "policy input leaves out parameters that modules pass with different values", append(attrs, "params", omitted)...)
+	}
 	started := time.Now()
-	res, err := evaluatePolicy(ctx, engine, args)
+	res, err := evaluatePolicy(ctx, engine, input, args.Timeout)
 	attrs = append(attrs, "elapsed", time.Since(started))
 	if err != nil {
 		logger.ErrorContext(ctx, "policy decision failed; the call is refused", append(attrs, "error", err)...)
@@ -265,9 +276,7 @@ func (mod *Module) evaluatePolicyActivity(ctx context.Context, args policyEvalAr
 	}
 	logger.InfoContext(ctx, "policy decision", append(attrs, "decision", decision, "answer", res.Answer, "grant_layer", res.GrantLayer, "grant_id", res.GrantID, "deny_reasons", res.DenyReasons, "decision_id", res.DecisionID, "revision", res.Revision)...)
 	if logger.Enabled(ctx, slog.LevelDebug) {
-		if raw, _, err := policyInputJSON(req); err == nil {
-			logger.DebugContext(ctx, "policy input", "decision_id", res.DecisionID, "input", string(raw))
-		}
+		logger.DebugContext(ctx, "policy input", "decision_id", res.DecisionID, "input", string(raw))
 	}
 	return res, nil
 }
@@ -305,15 +314,50 @@ type runScope struct {
 	RunID      string `json:"run_id,omitempty"`
 }
 
-// build returns the input document the policy evaluates. Every value comes
-// from Maestro's own state; nothing is taken from the agent's reasoning.
-func (b policyInputBuilder) build() map[string]any {
+// flatParams merges the parameter groups into the flat view the rules read as
+// input.params, walking the groups in name order. A key that several groups
+// pass with the same value stays. A key they pass with different values is
+// left out, so a rule that needs it refuses the call for a missing field
+// instead of deciding on the value of an arbitrary group. The second result
+// names the keys left out, sorted.
+func (b policyInputBuilder) flatParams() (map[string]any, []string) {
+	groups := make([]string, 0, len(b.ToolParams))
+	for name := range b.ToolParams {
+		groups = append(groups, name)
+	}
+	sort.Strings(groups)
 	flat := map[string]any{}
-	for _, group := range b.ToolParams {
-		for k, v := range group {
-			flat[k] = v
+	conflicting := map[string]struct{}{}
+	for _, name := range groups {
+		for k, v := range b.ToolParams[name] {
+			if _, left := conflicting[k]; left {
+				continue
+			}
+			prev, seen := flat[k]
+			if !seen {
+				flat[k] = v
+				continue
+			}
+			if !reflect.DeepEqual(prev, v) {
+				delete(flat, k)
+				conflicting[k] = struct{}{}
+			}
 		}
 	}
+	omitted := make([]string, 0, len(conflicting))
+	for k := range conflicting {
+		omitted = append(omitted, k)
+	}
+	sort.Strings(omitted)
+	return flat, omitted
+}
+
+// build returns the input document the policy evaluates and the flat
+// parameters it leaves out (flatParams); tool_params carries every group as
+// passed. Every value comes from Maestro's own state; nothing is taken from
+// the agent's reasoning.
+func (b policyInputBuilder) build() (map[string]any, []string) {
+	flat, omitted := b.flatParams()
 	in := map[string]any{
 		"tenant":             b.Tenant,
 		"tenant_uuid":        b.TenantUUID,
@@ -349,18 +393,19 @@ func (b policyInputBuilder) build() map[string]any {
 		}
 		in["approval"] = appr
 	}
-	return in
+	return in, omitted
 }
 
-// param returns one flattened tool parameter as a string, for log lines.
+// param returns one flat tool parameter as a string, for log lines. It reads
+// the view the policy reads, so a parameter left out of it reads as empty.
 func (b policyInputBuilder) param(name string) string {
-	for _, group := range b.ToolParams {
-		if v, ok := group[name]; ok {
-			if s, ok := v.(string); ok {
-				return s
-			}
-			return fmt.Sprint(v)
-		}
+	flat, _ := b.flatParams()
+	v, ok := flat[name]
+	if !ok {
+		return ""
 	}
-	return ""
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
 }

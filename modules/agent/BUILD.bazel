@@ -123,6 +123,7 @@ go_test(
         "//modules",
         "//modules/llm",
         "//modules/metrics",
+        "//modules/slack",
         "//sdk/auth/authz",
         "//sdk/auth/rbac",
         "//sdk/auth/token",

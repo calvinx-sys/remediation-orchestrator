@@ -12,69 +12,7 @@
             each one again at every use; a revoked or ended one asks a person again.</div
         >
     </div>
-    {{if not .Grants}}
-    <p nve-text="body muted">No approval has been remembered.</p>
-    {{else}}
-    <nve-card>
-        <nve-card-content>
-            <table
-                id="agent-grants-table"
-                style="width: 100%; border-collapse: collapse"
-                nve-text="body sm"
-            >
-                <thead>
-                    <tr style="text-align: left; border-bottom: 1px solid #c8c8c8">
-                        <th style="padding: 6px 8px">Id</th>
-                        <th style="padding: 6px 8px">State</th>
-                        <th style="padding: 6px 8px">Tool</th>
-                        <th style="padding: 6px 8px">Holds for</th>
-                        <th style="padding: 6px 8px">Given by</th>
-                        <th style="padding: 6px 8px">Given</th>
-                        <th style="padding: 6px 8px">Ends</th>
-                        <th style="padding: 6px 8px">Uses</th>
-                        <th style="padding: 6px 8px">Last used</th>
-                        <th style="padding: 6px 8px"></th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {{range .Grants}}
-                    <tr
-                        data-grant-id="{{.ID}}"
-                        style="border-bottom: 1px solid #e4e4e4; vertical-align: top"
-                    >
-                        <td style="padding: 6px 8px">{{.ID}}</td>
-                        <td style="padding: 6px 8px">
-                            <nve-badge color="{{if .Live}}lime-pear{{else if eq .State `revoked`}}pink-rose{{else}}gray-slate{{end}}">{{.State}}</nve-badge>
-                            {{if .Revoked}}
-                            <div nve-text="body sm muted">{{.Revoked}}</div>
-                            {{end}}
-                        </td>
-                        <td style="padding: 6px 8px"><code nve-text="code">{{.ToolName}}</code></td>
-                        <td style="padding: 6px 8px">
-                            <strong>{{.Scope}}</strong>: {{.Reach}}
-                            <div nve-text="body sm muted">given in <a href="/system/agents/{{.Origin}}?run_id={{.OriginRun}}">{{.Origin}}</a></div>
-                        </td>
-                        <td style="padding: 6px 8px">{{.GrantedBy}}</td>
-                        <td style="padding: 6px 8px">{{.GrantedAt}}</td>
-                        <td style="padding: 6px 8px">{{.ExpiresAt}}</td>
-                        <td style="padding: 6px 8px">{{.UseCount}}</td>
-                        <td style="padding: 6px 8px">{{.LastUsed}}</td>
-                        <td style="padding: 6px 8px">
-                            {{if and .Live (hasPermission `workflow:admin`)}}
-                            <nve-button
-                                interaction="destructive"
-                                onclick="revokeGrant('{{.ID}}')"
-                                >Revoke</nve-button
-                            >
-                            {{end}}
-                        </td>
-                    </tr>
-                    {{end}}
-                </tbody>
-            </table>
-        </nve-card-content>
-    </nve-card>
-    {{end}}
+    {{.TableHTML}}
 </main>
 
 <script>

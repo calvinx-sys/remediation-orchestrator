@@ -6,6 +6,7 @@ package agent
 import (
 	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/scriptrt"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/workflowexec"
 )
 
 type queriedApprovalState struct {
@@ -190,6 +192,57 @@ func TestAgentCallApprovalCancellationHasNoEffects(t *testing.T) {
 			}
 			if state := f.state(); state.Pending != nil {
 				t.Fatalf("pending after cancellation: %+v", state)
+			}
+		})
+	}
+}
+
+// Asked first, a policy that cannot be consulted refuses the call and nobody is
+// asked: the run goes on to its next iteration. Nobody votes here, so a run
+// that waited for a person would end in a timeout instead.
+func TestAgentPolicyFirstConsultFailureRefusesWithoutAsking(t *testing.T) {
+	f := newApprovalWorkflowFixture(t, "act()", `choose("DONE", "Done")`)
+	f.mod.config.PolicyFirst = true
+	f.mod.config.PolicyDataFile = "/etc/config/agent-policy/data.json"
+	loadGrants := func(context.Context, loadGrantsArgs) (*loadGrantsResult, error) {
+		return &loadGrantsResult{}, nil
+	}
+	f.mod.loadApprovalGrants = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_load_grants", loadGrants, temporalutil.DefaultFastTimeout)
+	f.env.RegisterActivityWithOptions(loadGrants, activity.RegisterOptions{Name: ModuleName + "/approval_test_load_grants"})
+	evaluate := func(context.Context, policyEvalArgs) (*policyEvalResult, error) {
+		return nil, temporal.NewNonRetryableApplicationError("policy engine unreachable", "PolicyUnavailable", nil)
+	}
+	f.mod.evaluatePolicy = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_evaluate_policy", evaluate, temporalutil.DefaultFastTimeout)
+	f.env.RegisterActivityWithOptions(evaluate, activity.RegisterOptions{Name: ModuleName + "/approval_test_evaluate_policy"})
+	result := f.execute()
+	if result.Choice != "DONE" || f.effects != 0 || result.TotalErrors != 1 {
+		t.Fatalf("result=%+v effects=%d; want DONE after one refused call that did not execute", result, f.effects)
+	}
+}
+
+// The policy decides on the tenant, so a run that cannot resolve its tenant
+// ends with an error when a policy is configured. Without a policy the tenant
+// only labels notifications and the run goes on.
+func TestAgentRunWithoutTenantIdentityFailsOnlyWithAPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dataFile string
+		want     string
+	}{
+		{name: "policy configured", dataFile: "/etc/config/agent-policy/data.json", want: "ERROR"},
+		{name: "no policy", want: "DONE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApprovalWorkflowFixture(t, `choose("DONE", "Done")`)
+			// A multitenant executor finds no tenant in the test environment's context.
+			f.mod.tenantWorkflowExecutor = workflowexec.NewTenantExecutor(workflowexec.ModeMulti)
+			f.mod.config.PolicyDataFile = tc.dataFile
+			result := f.execute()
+			if result.Choice != tc.want {
+				t.Fatalf("result=%+v, want %s", result, tc.want)
+			}
+			if tc.want == "ERROR" && !strings.Contains(result.Description, "tenant identity") {
+				t.Fatalf("the error must name its cause, got %q", result.Description)
 			}
 		})
 	}

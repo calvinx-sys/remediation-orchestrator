@@ -92,7 +92,7 @@ func TestTargetSummary(t *testing.T) {
 		"runner_pod": "ops", "window_seconds": float64(7200),
 	}}
 	if got := targetSummary("renew_certificate()", ctx); got != "certificate=example-cert cluster=test-cluster namespace=example-ns" {
-		t.Errorf("pilot target line: %q", got)
+		t.Errorf("target line: %q", got)
 	}
 	two := map[string]map[string]any{"a": {"namespace": "staging"}, "b": {"namespace": "production"}}
 	if got := targetSummary(`scale(name="web", replicas=3)`, two); got != "name=web replicas=3 a.namespace=staging b.namespace=production" {

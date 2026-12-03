@@ -32,6 +32,10 @@ func isMetricsActivity(activityType string) bool {
 	return strings.HasPrefix(activityType, "metrics/")
 }
 
+// isAgentInternalActivity reports whether the activity is one the agent loop
+// runs for itself. For a history without index_tool_call events, hydration
+// counts every other completed activity as a tool call, so each activity the
+// loop schedules is listed here.
 func isAgentInternalActivity(activityType string) bool {
 	switch activityType {
 	case "agent/generate_code",
@@ -41,7 +45,13 @@ func isAgentInternalActivity(activityType string) bool {
 		"agent/index_tool_call",
 		"agent/index_state_update",
 		"agent/index_complete",
-		"agent/summarize_messages":
+		"agent/index_reflections",
+		"agent/summarize_messages",
+		"agent/evaluate_policy",
+		"agent/load_approval_grants",
+		"agent/save_approval_grant",
+		"agent/use_approval_grant",
+		"agent/notify_approval":
 		return true
 	default:
 		return false
@@ -382,6 +392,7 @@ func (mod *Module) hydrateOneWorkflow(ctx context.Context, workflowID, runID str
 		Choices:          choicesJSON,
 		Tools:            toolsJSON,
 		DebugMetadata:    debugMetaJSON,
+		StartedBy:        optionalString(wfArgs.StartedBy),
 		Status:           status,
 		CurrentIteration: currentIteration,
 		TotalErrors:      totalErrors,
@@ -430,10 +441,9 @@ func (mod *Module) hydrateOneWorkflow(ctx context.Context, workflowID, runID str
 
 	// Insert tool calls
 	for _, tc := range toolCalls {
-		if err := mod.indexStore.InsertToolCall(ctx, ToolCallRecord{
-			WorkflowID: workflowID, RunID: runID, SequenceID: tc.SequenceID, Iteration: tc.Iteration,
-			ToolName: tc.ToolName, ToolInput: tc.ToolInput, ToolOutput: tc.ToolOutput, Error: tc.Error, DurationMs: tc.DurationMs,
-		}); err != nil {
+		call := toolCallRecordFromArgs(tc)
+		call.WorkflowID, call.RunID = workflowID, runID
+		if err := mod.indexStore.InsertToolCall(ctx, call); err != nil {
 			mod.logger.Warn("Failed to insert tool call during hydration", "workflow_id", workflowID, "error", err)
 		}
 	}

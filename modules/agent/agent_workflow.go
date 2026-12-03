@@ -195,8 +195,20 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 	}
 	tenantName, tenantUUID := "", ""
 	if approvalPolicyVersion >= 1 && mod.tenantWorkflowExecutor != nil {
-		if ident, identErr := mod.tenantWorkflowExecutor.ResolveIdentityInWorkflow(ctx); identErr == nil {
+		ident, identErr := mod.tenantWorkflowExecutor.ResolveIdentityInWorkflow(ctx)
+		switch {
+		case identErr == nil:
 			tenantName, tenantUUID = ident.TenantID, ident.TenantUUID
+		case approvalSettings.PolicyDataFile != "":
+			// The policy decides on the tenant, and remembered approvals are kept
+			// per tenant: a run that cannot name its tenant ends here, so that no
+			// call is put to the policy with an empty one.
+			mod.recordChoiceMade(ctx, "ERROR", 0)
+			mod.recordCompletion(ctx, enableIndexing, wfID, runID, "ERROR", fmt.Sprintf("Failed to resolve the tenant identity: %v", identErr), 1, workflowStartTime, "")
+			return &AgentWorkflowResults{Choice: "ERROR", Description: fmt.Sprintf("Failed to resolve the tenant identity: %v", identErr), TotalErrors: 1, AgentLabel: agentLabel}
+		default:
+			// Without a policy the tenant only labels approval notifications.
+			workflow.GetLogger(ctx).Warn("tenant identity could not be resolved; approval notifications carry no tenant", "error", identErr)
 		}
 	}
 
@@ -341,7 +353,9 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 		var approvalErr error
 		// Policy first (policy_first): for a marked tool the policy is asked before any
 		// person, with the live remembered approvals for the tool in its input. A refuse
-		// ends the call and nobody is asked. An allow that names a remembered approval
+		// ends the call and nobody is asked; so does a consult that fails, because a
+		// call that the policy cannot allow is refused after an approval as well, and
+		// a person would be asked for nothing. An allow that names a remembered approval
 		// lets the call run on it. Every other answer goes on to the approval wait below,
 		// with the choices the policy said a person may be offered. The switch is read
 		// with the other settings through one side effect, so a run keeps the order it
@@ -368,7 +382,7 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 				}
 				first := mod.consultPolicy(ctx, approvalSettings, input)
 				switch {
-				case first.Answer == policyAnswerRefuse:
+				case first.Answer == policyAnswerRefuse, first.Decision == policyDecisionError:
 					policy = first
 					refusedFirst = true
 				case first.Answer == policyAnswerAllow && first.GrantLayer == grantLayerRemembered:

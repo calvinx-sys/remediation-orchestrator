@@ -351,6 +351,50 @@ func TestAgentDetailApprovalControlsRequireWorkflowAdmin(t *testing.T) {
 	}
 }
 
+// The tool-call rows hold who approved what and what the policy answered. A
+// run page without them would read as if nothing had been decided, so a load
+// that fails is an error and not a page with the records missing.
+func TestAgentDetailIsAnErrorWhenToolCallsCannotBeLoaded(t *testing.T) {
+	pool := dbtest.NewMaestroTestDB(t)
+	mod := &Module{indexStore: NewAgentIndexStore(pool), logger: slogt.New(t)}
+	tenantUUID := uuid.MustParse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
+	insertAgentRun(t, pool, tenantUUID, AgentRunRow{
+		WorkflowID:       "record-workflow",
+		RunID:            "record-run",
+		AgentLabel:       "test-agent",
+		InitialPrompt:    "test prompt",
+		Choices:          []byte(`{"DONE":"the task is finished"}`),
+		Tools:            []byte("[]"),
+		Status:           "RUNNING",
+		StartedAt:        time.Now().UTC(),
+		IndexedByVersion: AgentIndexerVersion,
+		CreatedAt:        time.Now().UTC(),
+	})
+
+	request := func() *httptest.ResponseRecorder {
+		ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenantUUID}})
+		ctx = temporalutil.WithClient(ctx, &recordingApprovalClient{state: `{"protocol_version":1}`})
+		ctx = rbac.ContextWithScopeChecker(ctx, func(context.Context, string) bool { return false })
+		req := httptest.NewRequest(http.MethodGet, "/system/agents/record-workflow?run_id=record-run", nil).WithContext(ctx)
+		req.SetPathValue("workflowID", "record-workflow")
+		response := httptest.NewRecorder()
+		mod.getAgentDetailHandler(response, req)
+		return response
+	}
+	if response := request(); response.Code != http.StatusOK {
+		t.Fatalf("with the records readable: status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+	}
+
+	// The test database is this test's own, so the table can be taken away to
+	// make the load fail.
+	if _, err := pool.Exec(t.Context(), `ALTER TABLE agent_tool_calls RENAME TO agent_tool_calls_unavailable`); err != nil {
+		t.Fatal(err)
+	}
+	if response := request(); response.Code != http.StatusInternalServerError {
+		t.Fatalf("with the records unreadable: status = %d, want %d: %s", response.Code, http.StatusInternalServerError, response.Body.String())
+	}
+}
+
 func TestSendApprovalHandlerScopesSignalsToTenantOwnedRun(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	store := NewAgentIndexStore(pool)

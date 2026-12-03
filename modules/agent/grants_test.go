@@ -4,6 +4,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/neilotoole/slogt"
 
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/rbac"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/dbtest"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/temporalutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
@@ -147,7 +149,7 @@ func TestApprovalChoicesForUISayWhatEachChoiceHoldsFor(t *testing.T) {
 // the loop has them, so an input without them is the document it always was.
 func TestPolicyInputCarriesTheRememberedApprovals(t *testing.T) {
 	base := policyInputBuilder{Tenant: "default", Tool: "start_repair", Now: time.Date(2026, 11, 20, 10, 0, 0, 0, time.UTC)}
-	plain := base.build()
+	plain, _ := base.build()
 	for _, key := range []string{"workflow", "run_scope", "grants"} {
 		if _, ok := plain[key]; ok {
 			t.Errorf("an input without them carries %q", key)
@@ -156,7 +158,7 @@ func TestPolicyInputCarriesTheRememberedApprovals(t *testing.T) {
 	base.Workflow = "cdc_recovery"
 	base.RunScope = runScope{WorkflowID: "parent-wf", RunID: "parent-run"}
 	base.Grants = []policyGrant{{ID: "41", Scope: approvalChoiceCluster, Tool: "start_repair", Cluster: "test-rig"}}
-	_, doc, err := policyInputJSON(base)
+	_, doc, _, err := policyInputJSON(base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,5 +285,65 @@ func TestRevokeGrantHandlerEndsALiveRowOnce(t *testing.T) {
 	var by string
 	if err = pool.QueryRow(t.Context(), "SELECT revoked_by FROM agent_approval_grants WHERE id = $1", id).Scan(&by); err != nil || by != "anonymous" {
 		t.Fatalf("revoked_by = %q, %v", by, err)
+	}
+}
+
+// The page lists the remembered approvals in the shared table. The run an
+// approval was given in is a link to its run page. Revoke is offered on a live
+// row to a viewer who may revoke, and on no row to anyone else.
+func TestGrantsPageLinksTheOriginRunAndOffersRevokeOnlyToAnAdmin(t *testing.T) {
+	store := NewAgentIndexStore(dbtest.NewMaestroTestDB(t))
+	mod := &Module{indexStore: store, logger: slogt.New(t)}
+	ctx := tenant.NewContext(t.Context(), &tenant.TenantContext{SelectedTenants: []uuid.UUID{tenant.DefaultTenantUUID}})
+	live, err := store.InsertGrant(ctx, testGrant(approvalChoiceCluster, "call-live", time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := store.InsertGrant(ctx, testGrant(approvalChoiceWorkflow, "call-ended", -time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	revokeLive := "revokeGrant(" + strconv.FormatInt(live, 10) + ")"
+	revokeEnded := "revokeGrant(" + strconv.FormatInt(ended, 10) + ")"
+	const actionsButton = `id="row-actions-btn-` + agentGrantsTableID
+
+	page := func(canRevoke bool) string {
+		reqCtx := rbac.ContextWithScopeChecker(ctx, func(_ context.Context, scope string) bool {
+			return scope == rbac.ScopeWorkflowView || canRevoke && scope == rbac.ScopeWorkflowAdmin
+		})
+		req := httptest.NewRequest(http.MethodGet, "/system/agent-approvals", nil).WithContext(reqCtx)
+		response := httptest.NewRecorder()
+		mod.getGrantsHandler(response, req)
+		if response.Code != http.StatusOK {
+			t.Fatalf("status = %d, want %d: %s", response.Code, http.StatusOK, response.Body.String())
+		}
+		return response.Body.String()
+	}
+
+	admin := page(true)
+	for _, want := range []string{
+		`href="/system/agents/agent-wf?run_id=agent-run"`,
+		"every workflow on test-rig",
+		"the workflow cdc_recovery on test-rig",
+		"start_repair",
+		actionsButton,
+		revokeLive,
+	} {
+		if !strings.Contains(admin, want) {
+			t.Errorf("the page of a viewer who may revoke lacks %q", want)
+		}
+	}
+	if strings.Contains(admin, revokeEnded) {
+		t.Error("an approval that has ended offers Revoke")
+	}
+
+	viewer := page(false)
+	if !strings.Contains(viewer, "every workflow on test-rig") {
+		t.Error("the page of a viewer who may not revoke lacks the approvals")
+	}
+	for _, unwanted := range []string{actionsButton, revokeLive} {
+		if strings.Contains(viewer, unwanted) {
+			t.Errorf("the page of a viewer who may not revoke contains %q", unwanted)
+		}
 	}
 }

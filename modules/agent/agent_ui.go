@@ -698,13 +698,16 @@ func (mod *Module) getAgentDetailHandler(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
-	// Approval and policy records per tool call; best-effort like the reflections.
-	var toolRecords []ToolRecordForUI
-	if calls, cerr := mod.indexStore.GetToolCalls(r.Context(), run.ID); cerr != nil {
-		mod.logger.Warn("Failed to load tool calls", "workflow_id", workflowID, "error", cerr)
-	} else {
-		toolRecords = toolRecordsForUI(calls)
+	// Approval and policy records per tool call. They are the record of who
+	// approved what and what the policy answered, so a load that fails is an
+	// error page: a page without them would read as if nothing had been decided.
+	calls, toolCallsErr := mod.indexStore.GetToolCalls(r.Context(), run.ID)
+	if toolCallsErr != nil {
+		mod.logger.ErrorContext(r.Context(), "failed to load tool calls", "error", toolCallsErr, "workflow_id", workflowID, "run_id", run.RunID)
+		htmlutil.WriteInternalServerError(w, r, "Failed to load approval records")
+		return
 	}
+	toolRecords := toolRecordsForUI(calls)
 	data := htmlutil.MapPage{
 		"Title":               fmt.Sprintf("Agent: %s", workflowID),
 		"ContentLayoutType":   "None",

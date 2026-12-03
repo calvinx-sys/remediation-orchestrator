@@ -404,6 +404,11 @@ func NewModule(
 	for _, opt := range opts {
 		opt(m)
 	}
+	// The loader supplies the slack module as the notifier when it is
+	// configured. Without one, every notification would be dropped unseen.
+	if config.ApprovalNotify != "" && m.notifier == nil {
+		return nil, fmt.Errorf("approval_notify is set but the slack module is not configured")
+	}
 
 	agentRetryPolicy := agentActivityRetryPolicy()
 	m.registerGenerateCodeActivity(w)
@@ -425,7 +430,7 @@ func NewModule(
 		MaximumInterval:    10 * time.Second,
 		MaximumAttempts:    3,
 	})
-	policyTimeout := temporalutil.Timeout{StartToClose: 20 * time.Second, ScheduleToClose: 60 * time.Second}
+	policyTimeout := temporalutil.Timeout{StartToClose: policyActivityStartToClose, ScheduleToClose: 60 * time.Second}
 	m.evaluatePolicy = temporalutil.RegisterActivity(w, ModuleName, "evaluate_policy", m.evaluatePolicyActivity, policyTimeout, policyRetryPolicy)
 	// The remembered approvals (grants.go). A read or a count that fails asks a
 	// person; a write that fails leaves the approval for the one call.
@@ -778,18 +783,25 @@ func (mod *Module) indexMessageActivity(ctx context.Context, args indexMessageAr
 	return &struct{}{}, nil
 }
 
-func (mod *Module) indexToolCallActivity(ctx context.Context, args indexToolCallArgs) (*struct{}, error) {
-	if mod.indexStore == nil {
-		return nil, fmt.Errorf("index store not configured")
-	}
-	rec := ToolCallRecord{
+// toolCallRecordFromArgs converts an indexed tool call to the row the store
+// persists. The index_tool_call activity and hydration from history both use
+// it, so a row rebuilt from history carries the same approval and policy
+// records as the row written while the run was live.
+func toolCallRecordFromArgs(args indexToolCallArgs) ToolCallRecord {
+	return ToolCallRecord{
 		WorkflowID: args.WorkflowID, RunID: args.RunID, SequenceID: args.SequenceID, Iteration: args.Iteration,
 		ToolName: args.ToolName, ToolInput: args.ToolInput, ToolOutput: args.ToolOutput, Error: args.Error, DurationMs: args.DurationMs,
 		ApprovalResult: args.ApprovalResult, ApprovedBy: args.ApprovedBy, ApprovedAt: args.ApprovedAt, ApprovalCodeHash: args.ApprovalCodeHash,
 		PolicyDecision: args.PolicyDecision, PolicyReasons: args.PolicyReasons, PolicyDecisionID: args.PolicyDecisionID, PolicyBundleRev: args.PolicyBundleRev,
 		ApprovalChoice: args.ApprovalChoice, ApprovalGrantID: args.ApprovalGrantID,
 	}
-	if err := mod.indexStore.InsertToolCall(ctx, rec); err != nil {
+}
+
+func (mod *Module) indexToolCallActivity(ctx context.Context, args indexToolCallArgs) (*struct{}, error) {
+	if mod.indexStore == nil {
+		return nil, fmt.Errorf("index store not configured")
+	}
+	if err := mod.indexStore.InsertToolCall(ctx, toolCallRecordFromArgs(args)); err != nil {
 		return nil, fmt.Errorf("failed to insert tool call: %w", err)
 	}
 	return &struct{}{}, nil
@@ -834,9 +846,9 @@ func (mod *Module) indexReflectionsActivity(ctx context.Context, args indexRefle
 }
 
 // workflowNameFromSearchAttributes reads the ScriptWorkflowName search
-// attribute of the workflow that is calling the agent, when it carries one.
+// attribute of the workflow that is calling the agent, when it carries one. A
+// run without search attributes, or without this one, reads as empty.
 func workflowNameFromSearchAttributes(ctx workflow.Context) string {
-	defer func() { _ = recover() }()
 	if v, ok := workflow.GetTypedSearchAttributes(ctx).GetKeyword(temporal.NewSearchAttributeKeyKeyword(core.SearchAttributeScriptWorkflowName)); ok {
 		return v
 	}
@@ -844,9 +856,9 @@ func workflowNameFromSearchAttributes(ctx workflow.Context) string {
 }
 
 // startedByFromSearchAttributes reads the CreatedBy search attribute of the
-// workflow that is calling the agent, when the caller set one.
+// workflow that is calling the agent, when the caller set one. A run without
+// search attributes, or without this one, reads as empty.
 func startedByFromSearchAttributes(ctx workflow.Context) string {
-	defer func() { _ = recover() }()
 	if v, ok := workflow.GetTypedSearchAttributes(ctx).GetKeyword(temporal.NewSearchAttributeKeyKeyword("CreatedBy")); ok {
 		return v
 	}

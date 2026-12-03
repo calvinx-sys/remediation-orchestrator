@@ -18,7 +18,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"time"
@@ -26,6 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth"
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/auth/rbac"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/htmlutil"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenantcontext"
@@ -387,6 +390,132 @@ func grantsForUI(rows []ApprovalGrantRow, now time.Time) []GrantForUI {
 	return out
 }
 
+// agentGrantsTableID is the id of the table on the remembered-approvals page.
+const agentGrantsTableID = "agent-grants-table"
+
+// grantOfRow returns the remembered approval a row of the table was built from.
+func grantOfRow(row any) (GrantForUI, bool) {
+	fields, ok := row.(map[string]any)
+	if !ok {
+		return GrantForUI{}, false
+	}
+	g, ok := fields["grant"].(GrantForUI)
+	return g, ok
+}
+
+// formatGrantState renders the state of a remembered approval as a badge, and
+// for a revoked one when it was revoked and by whom.
+func formatGrantState(value any) template.HTML {
+	g, ok := value.(GrantForUI)
+	if !ok {
+		return template.HTML(template.HTMLEscapeString(fmt.Sprint(value)))
+	}
+	color := "gray-slate"
+	switch {
+	case g.Live:
+		color = "lime-pear"
+	case g.State == "revoked":
+		color = "pink-rose"
+	}
+	state := fmt.Sprintf(`<nve-badge color="%s">%s</nve-badge>`, color, template.HTMLEscapeString(g.State))
+	if g.Revoked != "" {
+		state += fmt.Sprintf(`<span nve-text="body sm muted">%s</span>`, template.HTMLEscapeString(g.Revoked))
+	}
+	return template.HTML(state)
+}
+
+// formatGrantReach renders what a remembered approval holds for: its scope,
+// then the reach in words.
+func formatGrantReach(value any) template.HTML {
+	g, ok := value.(GrantForUI)
+	if !ok {
+		return template.HTML(template.HTMLEscapeString(fmt.Sprint(value)))
+	}
+	return template.HTML(fmt.Sprintf(`<strong>%s</strong>: %s`, template.HTMLEscapeString(g.Scope), template.HTMLEscapeString(g.Reach)))
+}
+
+// formatGrantTool renders a tool name as code.
+func formatGrantTool(value any) template.HTML {
+	return template.HTML(fmt.Sprintf(`<code nve-text="code">%s</code>`, template.HTMLEscapeString(fmt.Sprint(value))))
+}
+
+// newGrantsTable builds the table of remembered approvals. The run an approval
+// was given in is a linked cell. Revoke is a row action of a live row, built
+// only for a viewer who may revoke; the revoke route checks the same scope.
+func newGrantsTable(ctx context.Context, grants []GrantForUI) (*htmlutil.Table, error) {
+	rows := make([]any, len(grants))
+	for i, g := range grants {
+		rows[i] = map[string]any{
+			"grant":      g,
+			"id":         g.ID,
+			"tool":       g.ToolName,
+			"origin":     g.Origin,
+			"granted_by": g.GrantedBy,
+			"granted_at": g.GrantedAt,
+			"expires_at": g.ExpiresAt,
+			"use_count":  g.UseCount,
+			"last_used":  g.LastUsed,
+		}
+	}
+	var rowActions []htmlutil.RowAction
+	if rbac.Allowed(ctx, rbac.ScopeWorkflowAdmin) {
+		rowActions = []htmlutil.RowAction{{
+			IconName: "cancel",
+			Label:    "Revoke",
+			Status:   htmlutil.RowActionStatusDanger,
+			Hidden: func(row any) bool {
+				g, ok := grantOfRow(row)
+				return !ok || !g.Live
+			},
+			// revokeGrant is the page's function that posts to the revoke route.
+			OnClick: func(row any) template.JS {
+				g, ok := grantOfRow(row)
+				if !ok {
+					return ""
+				}
+				return template.JS("revokeGrant(" + strconv.FormatInt(g.ID, 10) + ")")
+			},
+		}}
+	}
+	return htmlutil.NewTable(htmlutil.TableOptions{
+		ID:               agentGrantsTableID,
+		BasePath:         "/system/agent-approvals",
+		HidePagination:   true,
+		Compact:          true,
+		EmptyPlaceholder: "No approval has been remembered.",
+		Columns: []htmlutil.Column{
+			{ID: "id", Header: "Id", Field: "id", Width: "80px"},
+			// The state and the reach are each made of several fields of the row.
+			{ID: "state", Header: "State", Field: "grant", MinWidth: "200px", WrapContent: true},
+			{ID: "tool", Header: "Tool", Field: "tool", MinWidth: "160px"},
+			{ID: "holds_for", Header: "Holds for", Field: "grant", MinWidth: "260px", WrapContent: true},
+			{
+				ID: "origin", Header: "Given in", Field: "origin", MinWidth: "200px",
+				Href: func(row any) string {
+					g, ok := grantOfRow(row)
+					if !ok || g.Origin == "" {
+						return ""
+					}
+					return agentDetailBasePath + "/" + url.PathEscape(g.Origin) + "?run_id=" + url.QueryEscape(g.OriginRun)
+				},
+			},
+			{ID: "granted_by", Header: "Given by", Field: "granted_by", MinWidth: "140px"},
+			{ID: "granted_at", Header: "Given", Field: "granted_at", MinWidth: "200px"},
+			{ID: "expires_at", Header: "Ends", Field: "expires_at", MinWidth: "200px"},
+			{ID: "use_count", Header: "Uses", Field: "use_count", Width: "80px"},
+			{ID: "last_used", Header: "Last used", Field: "last_used", MinWidth: "200px"},
+		},
+		FieldFormatters: map[string]htmlutil.FieldFormatter{
+			"state":     formatGrantState,
+			"tool":      formatGrantTool,
+			"holds_for": formatGrantReach,
+		},
+		RowContextMenuActions: rowActions,
+	}, htmlutil.FuncDataProvider(func(_ context.Context, _ htmlutil.TableRequest) (htmlutil.TableData, error) {
+		return htmlutil.TableData{Rows: rows, TotalItems: len(rows)}, nil
+	}))
+}
+
 // getGrantsHandler lists the tenant's remembered approvals.
 func (mod *Module) getGrantsHandler(w http.ResponseWriter, r *http.Request) {
 	if mod.indexStore == nil {
@@ -399,10 +528,18 @@ func (mod *Module) getGrantsHandler(w http.ResponseWriter, r *http.Request) {
 		htmlutil.WriteInternalServerError(w, r, "Failed to list remembered approvals")
 		return
 	}
-	htmlutil.RenderTemplate(r.Context(), templateFS, "templates/agent_grants.html", w, htmlutil.MapPage{
-		"Title":  "Remembered approvals",
-		"Grants": grantsForUI(rows, time.Now()),
-	})
+	table, err := newGrantsTable(r.Context(), grantsForUI(rows, time.Now()))
+	if err != nil {
+		mod.logger.ErrorContext(r.Context(), "failed to create the remembered approvals table", "error", err)
+		htmlutil.WriteInternalServerError(w, r, "Failed to list remembered approvals")
+		return
+	}
+	table.CreateHandler(func(tableHTML template.HTML, r *http.Request) ([]byte, error) {
+		return htmlutil.RenderTemplateBytes(r.Context(), templateFS, "templates/agent_grants.html", htmlutil.MapPage{
+			"Title":     "Remembered approvals",
+			"TableHTML": tableHTML,
+		})
+	})(w, r)
 }
 
 // revokeGrantHandler ends one remembered approval.

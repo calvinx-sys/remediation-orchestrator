@@ -1113,7 +1113,7 @@ func TestDecisionRecordView(t *testing.T) {
 	refused, reason := approvalResultDenied, "approval denied"
 	approved, allow, deny, notRequired := approvalResultApproved, policyDecisionAllow, policyDecisionDeny, approvalResultNotRequired
 	approverOne, approverTwo := "approver-one", "approver-two"
-	policyReason, toolFailure := "namespace is not a pilot target", "example_action: timed out"
+	policyReason, toolFailure := "environment is unknown", "example_action: timed out"
 	calls := []ToolCallRecord{
 		{SequenceID: 1, ToolName: "example_action", ApprovalResult: &refused, Error: &reason},
 		{SequenceID: 2, ToolName: "example_action", ApprovalResult: &approved, ApprovedBy: &approverOne, PolicyDecision: &allow},
