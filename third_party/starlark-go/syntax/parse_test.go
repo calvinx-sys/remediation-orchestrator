@@ -950,7 +950,11 @@ func TestFStringParseErrors(t *testing.T) {
 		// Nested f-strings
 		{`f"{f'{x}'}"`, "nested f-strings are not supported"},
 		{`f"{ f'hello {x}' }"`, "nested f-strings are not supported"},
-		{strings.Repeat(`f"{`, 100) + "x" + strings.Repeat(`}"`, 100), "excessive nesting"},
+		{strings.Repeat(`f"{`, 100) + "x" + strings.Repeat(`}"`, 100), "nested f-strings are not supported"},
+		{`f"{f'{1 +}'}"`, "nested f-strings are not supported"},
+
+		// Replacement fields count toward the enclosing nesting depth
+		{strings.Repeat("(", 10) + `f"{` + strings.Repeat("(", 70) + "x" + strings.Repeat(")", 70) + `}"` + strings.Repeat(")", 10), "excessive nesting"},
 
 		// Invalid expression (multiple identifiers)
 		{`f"foo {bar baz}"`, "got identifier after expression, want EOF"},
