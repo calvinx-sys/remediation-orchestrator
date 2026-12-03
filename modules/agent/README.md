@@ -240,6 +240,11 @@ refuse it. With neither the switch nor `policy_data_file`, a marked tool runs li
 there. The setting needs the slack module: the agent module does not start when it is set and `[modules.slack]`
 is not configured.
 
+The policy consult takes time, so the workflow looks at its clock again when the consult has returned. An
+approval for the one call that ended in the meantime does not run the call: the tool-call row reads
+`approval_result = expired` beside the policy's `allow`, and the model is told. A call that the policy allowed
+only after `workflow_timeout` passed does not start, and the run ends with `TIMEOUT`.
+
 **Policy first, and the choices of an approval.** With `policy_first = true` and `policy_data_file` set, a
 marked call is put to the policy before anyone is asked, with the live remembered approvals for the tool in its
 input (`grants`), and the policy's `answer` decides what happens next:
@@ -266,6 +271,9 @@ compiled-in rules ask for the same tool, the same environment and the same code,
 approver, a life that has not ended, and a reach the policy data still admits. The approve route refuses a
 choice the pending question did not offer. `GET /system/agent-approvals` lists the remembered approvals with
 their uses, and `POST /system/agent-approvals/{id}/revoke` ends one; the next call it covered asks a person again.
+The page shows up to 200 rows: the approvals still in force first, then the ended and the revoked ones, each
+newest first. A tenant with more than 200 in force sees the newest 200 of them and no ended row; the table
+`agent_approval_grants` holds them all.
 
 `policy_query` names the decision the engine evaluates; empty means the compiled-in default,
 `data.maestro.cdc.decision`. Rules that give no `answer` send every marked call to the wait, as before. Both

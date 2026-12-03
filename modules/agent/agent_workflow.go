@@ -552,6 +552,45 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 						approval.Choice = approvalChoiceOnce
 					}
 				}
+				// The policy compared the approval's expiry with the clock at the time
+				// the consult was scheduled, and the consult and the write above are
+				// activities that can wait in a queue or be retried. An approval for the
+				// one call must still be live by the clock now, with nothing left between
+				// it and the call. An approval that was just remembered covers the call
+				// by its own life.
+				if !remembers(approval.Choice) && !approval.ExpiresAt.IsZero() && !workflow.Now(ctx).Before(approval.ExpiresAt) {
+					approval.Result = approvalResultExpired
+					approval.Reason = "the approval ended while the policy was consulted"
+					lastError = "approval expired: " + approval.Reason
+					totalErrors++
+					mod.recordIterationError(ctx, "approval_expired")
+					if enableIndexing {
+						toolSeqID++
+						mod.recordRefusedToolCall(ctx, wfID, runID, toolSeqID, currentIteration, validateResult.Command, result.StarlarkCode, lastError, approval, policy)
+					}
+					userMsg := "The approval ended before the code could run, so the code was not executed. Do not repeat the same call; ask for help or conclude with choose()."
+					messages = append(messages, llm.Message{Role: "user", Content: userMsg})
+					msgSeqID++
+					if enableIndexing {
+						mod.indexMessage(ctx, indexMessageArgs{WorkflowID: wfID, RunID: runID, SequenceID: msgSeqID, Iteration: currentIteration, Role: "user", Content: userMsg}).Get(ctx)
+						mod.updateState(ctx, wfID, runID, currentIteration, false, &lastError)
+					}
+					continue
+				}
+			}
+		}
+
+		// The policy consult and the write of a remembered approval above are
+		// activities, and the deadline can pass while they run. It is checked once
+		// more here, so a call that was allowed late does not start after it.
+		if approvalState.ProtocolVersion >= 1 {
+			if lateErr := callExecutionError(ctx, deadline); lateErr != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				mod.recordChoiceMade(ctx, "TIMEOUT", currentIteration)
+				mod.recordCompletion(ctx, enableIndexing, wfID, runID, "TIMEOUT", lateErr.Error(), totalErrors+1, workflowStartTime, lastModel)
+				return &AgentWorkflowResults{Choice: "TIMEOUT", Description: lateErr.Error(), IterationsToChoice: currentIteration, TotalErrors: totalErrors + 1, TokensInput: totalTokensInput, TokensOutput: totalTokensOutput, Model: lastModel, EffortLevel: lastEffort, AgentLabel: agentLabel}
 			}
 		}
 

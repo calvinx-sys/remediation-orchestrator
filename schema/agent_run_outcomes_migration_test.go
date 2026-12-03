@@ -94,13 +94,24 @@ func TestMigrateTo276_AgentRunOutcomesJudgesOnlyWhatItCanRead(t *testing.T) {
 			('00000000-0000-0000-0000-000000000001', 'b2', 'r2', 'reading', 'p', 'FAILED',    NULL,      '2026-10-30 10:10+00', '{"env":"e4"}', 1),
 			('00000000-0000-0000-0000-000000000001', 'c1', 'r1', 'reading', 'p', 'COMPLETED', 'HEALTHY', '2026-10-30 10:00+00', '{"env":"e5"}', 1),
 			('00000000-0000-0000-0000-000000000001', 'c2', 'r2', 'action',  'p', 'COMPLETED', 'REPAIR',  '2026-10-30 10:05+00', '{"env":"e5"}', 1),
-			('00000000-0000-0000-0000-000000000001', 'c3', 'r3', 'reading', 'p', 'COMPLETED', 'STOPPED', '2026-10-30 10:10+00', '{"env":"e5"}', 1)`); err != nil {
+			('00000000-0000-0000-0000-000000000001', 'c3', 'r3', 'reading', 'p', 'COMPLETED', 'STOPPED', '2026-10-30 10:10+00', '{"env":"e5"}', 1),
+			('00000000-0000-0000-0000-000000000001', 'd1', 'r1', 'reading', 'p', 'COMPLETED', 'HEALTHY', '2026-10-30 10:00+00', '{"env":"e6"}', 1),
+			('00000000-0000-0000-0000-000000000001', 'd2', 'r2', 'action',  'p', 'COMPLETED', 'REPAIR',  '2026-10-30 10:05+00', '{"env":"e6"}', 1),
+			('00000000-0000-0000-0000-000000000001', 'd3', 'r3', 'reading', 'p', 'COMPLETED', 'STOPPED', '2026-10-30 10:10+00', '{"env":"e6"}', 1)`); err != nil {
 		t.Fatalf("insert runs: %v", err)
 	}
 	if _, err := pool.Exec(t.Context(), `
 		INSERT INTO agent_tool_calls (agent_run_id, sequence_id, iteration, tool_name, approval_result, policy_decision, error)
 		SELECT id, 1, 1, 'start_repair', 'approved', 'allow', 'the tool failed' FROM agent_runs WHERE workflow_id = 'c2'`); err != nil {
 		t.Fatalf("insert the approved call that failed: %v", err)
+	}
+	// A call that needed no approval counts only when the policy allowed it: a read carries no policy decision.
+	if _, err := pool.Exec(t.Context(), `
+		INSERT INTO agent_tool_calls (agent_run_id, sequence_id, iteration, tool_name, approval_result, policy_decision)
+		SELECT id, 1, 1, CASE workflow_id WHEN 'd2' THEN 'start_repair' ELSE 'pipeline_state' END, 'not_required',
+		       CASE workflow_id WHEN 'd2' THEN 'allow' END
+		FROM agent_runs WHERE workflow_id IN ('d1', 'd2')`); err != nil {
+		t.Fatalf("insert the calls that needed no approval: %v", err)
 	}
 
 	var targetless int
@@ -116,7 +127,7 @@ func TestMigrateTo276_AgentRunOutcomesJudgesOnlyWhatItCanRead(t *testing.T) {
 	got := map[string]row{}
 	rows, err := pool.Query(t.Context(), `
 		SELECT workflow_id, judgement, acted, COALESCE(actions_between, -1)
-		FROM agent_run_outcomes WHERE target IN ('e3', 'e4', 'e5')`)
+		FROM agent_run_outcomes WHERE target IN ('e3', 'e4', 'e5', 'e6')`)
 	if err != nil {
 		t.Fatalf("read the view: %v", err)
 	}
@@ -143,6 +154,10 @@ func TestMigrateTo276_AgentRunOutcomesJudgesOnlyWhatItCanRead(t *testing.T) {
 		"c1": {judgement: "changed_after_action", actions: 1},
 		"c2": {judgement: "open", acted: true, actions: -1},
 		"c3": {judgement: "open", actions: -1},
+		// A marked call that did not wait and that the policy allowed is an action; the read before it is not.
+		"d1": {judgement: "changed_after_action", actions: 1},
+		"d2": {judgement: "open", acted: true, actions: -1},
+		"d3": {judgement: "open", actions: -1},
 	}
 	if len(got) != len(want) {
 		t.Fatalf("rows = %d, want %d (%v)", len(got), len(want), got)

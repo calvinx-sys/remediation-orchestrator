@@ -4,6 +4,7 @@
 package scripttest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -58,22 +59,28 @@ func (e *execution) answerAgentApproval(env *testenv.Environment) *starlark.Buil
 		}
 		var answered starlark.Value
 		err = e.waiting(thread, name, func() error {
-			deadline := time.Now().Add(timeout)
+			// The timeout bounds the reads and the answer as well as the wait between
+			// two looks: a query or a request that stalls ends with it.
+			ctx, cancel := context.WithTimeout(env.Context(), timeout)
+			defer cancel()
 			for {
-				value, done, answerErr := answerPendingAgentApproval(env, decision, actor, choice, answeredCalls)
+				value, done, answerErr := answerPendingAgentApproval(ctx, env, decision, actor, choice, answeredCalls)
 				if answerErr != nil {
+					if ctx.Err() != nil && env.Context().Err() == nil {
+						return fmt.Errorf("no approval was answered within %s: %w", timeout, answerErr)
+					}
 					return answerErr
 				}
 				if done {
 					answered = value
 					return nil
 				}
-				if time.Now().After(deadline) {
-					return fmt.Errorf("no agent run asked for an approval within %s", timeout)
-				}
 				select {
-				case <-env.Context().Done():
-					return env.Context().Err()
+				case <-ctx.Done():
+					if envErr := env.Context().Err(); envErr != nil {
+						return envErr
+					}
+					return fmt.Errorf("no agent run asked for an approval within %s", timeout)
 				case <-time.After(200 * time.Millisecond):
 				}
 			}
@@ -89,9 +96,9 @@ func (e *execution) answerAgentApproval(env *testenv.Environment) *starlark.Buil
 // waiting. It reports done=false while nothing waits yet. A query that fails
 // for any reason other than a run that is gone, and an answer that does not
 // decode, are errors: looking again would not change them, and the caller
-// would only report that nothing asked for an approval.
-func answerPendingAgentApproval(env *testenv.Environment, decision, actor, choice string, answeredCalls map[string]struct{}) (starlark.Value, bool, error) {
-	ctx := env.Context()
+// would only report that nothing asked for an approval. ctx carries the
+// caller's timeout into the two reads and the request.
+func answerPendingAgentApproval(ctx context.Context, env *testenv.Environment, decision, actor, choice string, answeredCalls map[string]struct{}) (starlark.Value, bool, error) {
 	var workflowID, runID string
 	err := env.Pool.QueryRow(ctx, "SELECT workflow_id, run_id FROM agent_runs WHERE waiting_for_approval ORDER BY started_at DESC LIMIT 1").Scan(&workflowID, &runID)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -6,8 +6,10 @@
 -- acted on the target between the two, and 'open' until both readings exist: the next run, and a
 -- final choice on each side. A run that is still going, or one that ended without a choice, made
 -- no reading, so its pair is neither a change nor an agreement. A run acted when one of its calls
--- reached its tool: the call was approved and the policy did not refuse it, the meaning of
--- 'executed' in agent_decision_records. A tool that failed may still have changed the target, so
+-- reached its tool: the call was approved and the policy did not refuse it, or the call needed no
+-- approval and the policy allowed it, which is how a tool that is marked for approval runs where
+-- approval is off. A call that needed no approval and has no policy decision is a read and is not
+-- an action. A tool that failed may still have changed the target, so
 -- the call's error is not looked at. The next run of any label on the target is carried too, so an
 -- action's own row can be read against the reading that followed it. The target is the
 -- environment or host the run's debug_metadata names, else the parent host. A run with none of
@@ -22,8 +24,10 @@ WITH runs AS (
                     r.parent_host, '')                                   AS target,
            r.status, r.final_choice, r.started_at, r.completed_at,
            EXISTS (SELECT 1 FROM agent_tool_calls c
-                    WHERE c.agent_run_id = r.id AND c.approval_result = 'approved'
-                      AND COALESCE(c.policy_decision, 'skipped') IN ('allow', 'skipped')) AS acted
+                    WHERE c.agent_run_id = r.id
+                      AND ((c.approval_result = 'approved'
+                            AND COALESCE(c.policy_decision, 'skipped') IN ('allow', 'skipped'))
+                           OR (c.approval_result = 'not_required' AND c.policy_decision = 'allow'))) AS acted
     FROM agent_runs r
 ),
 seq AS (

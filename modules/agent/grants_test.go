@@ -88,8 +88,14 @@ func TestGrantStoreKeepsCountsAndRevokesRememberedApprovals(t *testing.T) {
 	if err != nil || len(listed) != 2 {
 		t.Fatalf("ListGrants = %+v, %v", listed, err)
 	}
-	if listed[1].ID != id || listed[1].UseCount != 2 || listed[1].LastUsedWorkflowID == nil || *listed[1].LastUsedWorkflowID != "wf-2" {
-		t.Fatalf("row after two uses = %+v", listed[1])
+	// The row in force comes before the newer row that has ended.
+	if listed[0].ID != id || listed[0].UseCount != 2 || listed[0].LastUsedWorkflowID == nil || *listed[0].LastUsedWorkflowID != "wf-2" {
+		t.Fatalf("row after two uses = %+v", listed[0])
+	}
+	// Under a limit the ended row gives way, not the one in force.
+	first, err := store.ListGrants(ctx, 1)
+	if err != nil || len(first) != 1 || first[0].ID != id {
+		t.Fatalf("ListGrants with a limit of one = %+v, %v; want only row %d", first, err, id)
 	}
 
 	revoked, err := store.RevokeGrant(ctx, id, "second-operator")
@@ -109,8 +115,13 @@ func TestGrantStoreKeepsCountsAndRevokesRememberedApprovals(t *testing.T) {
 		t.Fatalf("live rows after the revoke = %+v, %v", live, err)
 	}
 	ui := grantsForUI(listed, time.Now())
-	if ui[0].State != "ended" || ui[0].Live || ui[1].State != "live" || !ui[1].Live || ui[1].Reach != "the workflow cdc_recovery on test-rig" {
+	if ui[0].State != "live" || !ui[0].Live || ui[0].Reach != "the workflow cdc_recovery on test-rig" || ui[1].State != "ended" || ui[1].Live {
 		t.Fatalf("rows for the page = %+v", ui)
+	}
+	// Ended rows stay listed, newest first.
+	kept, err := store.ListGrants(ctx, 10)
+	if err != nil || len(kept) != 2 || kept[1].ID != id {
+		t.Fatalf("ListGrants after the revoke = %+v, %v", kept, err)
 	}
 }
 

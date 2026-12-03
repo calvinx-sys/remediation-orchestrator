@@ -220,6 +220,73 @@ func TestAgentPolicyFirstConsultFailureRefusesWithoutAsking(t *testing.T) {
 	}
 }
 
+// allowingPolicy makes the fixture's policy consult an activity that allows the
+// call and takes the given time, as a consult does that waits in a queue or is
+// retried.
+func (f *approvalWorkflowFixture) allowingPolicy(consult time.Duration) {
+	f.mod.config.PolicyDataFile = "/etc/config/agent-policy/data.json"
+	evaluate := func(context.Context, policyEvalArgs) (*policyEvalResult, error) {
+		return &policyEvalResult{Allow: true}, nil
+	}
+	f.mod.evaluatePolicy = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_evaluate_policy", evaluate, temporalutil.DefaultFastTimeout)
+	f.env.RegisterActivityWithOptions(evaluate, activity.RegisterOptions{Name: ModuleName + "/approval_test_evaluate_policy"})
+	f.env.OnActivity(ModuleName+"/approval_test_evaluate_policy", mock.Anything, mock.Anything).Return(&policyEvalResult{Allow: true}, nil).After(consult)
+}
+
+// The policy consult runs after the deadline check that follows the approval
+// gate. A call the policy allows only after the run's deadline has passed does
+// not start. The tool is marked and require_approval is off, so the call goes
+// to the policy without waiting for a person.
+func TestAgentCallDeadlineDuringPolicyConsultBlocksExecution(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		consult time.Duration
+		choice  string
+		effects int
+	}{
+		{name: "the consult returns before the deadline", consult: time.Second, choice: "DONE", effects: 1},
+		{name: "the deadline passes during the consult", consult: 6 * time.Second, choice: "TIMEOUT", effects: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApprovalWorkflowFixture(t, "act()", `choose("DONE", "Done")`)
+			f.mod.config.RequireApproval = false
+			f.mod.config.WorkflowTimeout = 5 * time.Second
+			f.allowingPolicy(tc.consult)
+			result := f.execute()
+			if result.Choice != tc.choice || f.effects != tc.effects {
+				t.Fatalf("result=%+v effects=%d; want %s with %d executed calls", result, f.effects, tc.choice, tc.effects)
+			}
+		})
+	}
+}
+
+// The policy compares an approval's expiry with the clock at the time the
+// consult was scheduled. An approval for the one call that ends before the
+// consult returns does not run the call: the run goes on to its next iteration
+// with one refused call.
+func TestAgentApprovalThatEndsDuringThePolicyConsultDoesNotRun(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		consult time.Duration
+		effects int
+		errors  int
+	}{
+		{name: "the consult returns within the approval's life", consult: time.Second, effects: 1},
+		{name: "the approval ends during the consult", consult: 15 * time.Second, effects: 0, errors: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApprovalWorkflowFixture(t, "act()", `choose("DONE", "Done")`)
+			f.mod.config.ApprovalTimeout = 10 * time.Second
+			f.allowingPolicy(tc.consult)
+			f.env.RegisterDelayedCallback(func() { f.vote(f.state().Pending.CallID, "approve") }, time.Second)
+			result := f.execute()
+			if result.Choice != "DONE" || f.effects != tc.effects || result.TotalErrors != tc.errors {
+				t.Fatalf("result=%+v effects=%d; want DONE with %d executed calls and %d errors", result, f.effects, tc.effects, tc.errors)
+			}
+		})
+	}
+}
+
 // The policy decides on the tenant, so a run that cannot resolve its tenant
 // ends with an error when a policy is configured. Without a policy the tenant
 // only labels notifications and the run goes on.

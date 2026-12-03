@@ -190,7 +190,10 @@ WHERE tenant_uuid = @tenant_uuid AND id = @id AND revoked_at IS NULL AND expires
 	return tag.RowsAffected() == 1, nil
 }
 
-// ListGrants returns the tenant's remembered approvals, newest first.
+// ListGrants returns the tenant's remembered approvals up to the limit: the ones
+// still in force first, then the ended and the revoked ones, each newest first.
+// An ended row never takes the place of one in force, so every approval that can
+// still be revoked is listed while no more than the limit are in force.
 func (s *AgentIndexStore) ListGrants(ctx context.Context, limit int) ([]ApprovalGrantRow, error) {
 	if s.pool == nil {
 		return nil, errors.New("agent index store not configured")
@@ -199,7 +202,7 @@ func (s *AgentIndexStore) ListGrants(ctx context.Context, limit int) ([]Approval
 SELECT `+approvalGrantColumns+`
 FROM agent_approval_grants
 WHERE tenant_uuid = @tenant_uuid
-ORDER BY id DESC
+ORDER BY (revoked_at IS NULL AND expires_at > now()) DESC, id DESC
 LIMIT @limit`, pgx.NamedArgs{
 		"tenant_uuid": tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID),
 		"limit":       limit,
