@@ -50,7 +50,10 @@ vite_bin.vite(
     args = ["build --config vite.report.config.mts --mode=bundle-report"],
     chdir = package_name(),
     out_dirs = ["report-output/bundle-report-dist"],
-    tags = ["no-sandbox"],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
 )
 
 js_test(
@@ -59,19 +62,26 @@ js_test(
     args = [
         "$(rootpath :bundle)",
         "$(rootpath //sdk/staticfiles:application_package)",
-        "$(rootpath :bundle_report)",
     ],
     data = glob([
         "assets/*",
         "entries/*",
     ]) + [
         ":bundle",
-        ":bundle_report",
         ":node_modules/@nvidia/remediation-orchestrator-frontend",
         ":node_modules/@nvidia/remediation-orchestrator-frontend-app",
         "//sdk/staticfiles:application_package",
     ] + CONSUMER_DEPS,
     entry_point = "extension_test.mjs",
+)
+
+js_test(
+    name = "bundle_report_test",
+    size = "small",
+    args = ["$(rootpath :bundle_report)"],
+    data = [":bundle_report"],
+    entry_point = "report_test.mjs",
+    tags = ["manual"],
 )
 
 js_library(

@@ -224,10 +224,3 @@ try {
 } finally {
     await server.close()
 }
-
-// This report was built with consumerRoot in a subdirectory of the action cwd.
-const reportDirectory = resolve(process.argv[4])
-assert.match(
-    await readFile(resolve(reportDirectory, 'stats.html'), 'utf8'),
-    /<html/
-)

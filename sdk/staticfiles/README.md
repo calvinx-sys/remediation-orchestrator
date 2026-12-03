@@ -242,6 +242,9 @@ URLs, such as `/extensions/status.tsx`. The original manifest graph is retained
 for stylesheet traversal. Use `staticEntry` for an entry that imports CSS.
 Additional Vite settings can be supplied with `mergeConfig`.
 
+Component, chart, and hook imports from the component package resolve to the
+application's own sources, so extensions share the same component instances.
+
 Include the package links, consumer sources, CSS assets, and every template
 matched by `tailwindSources` in the consumer's Bazel inputs. Package metadata is
 generated during the build; no dependency manifest edits or npm publication are
@@ -251,3 +254,9 @@ needed. Importing the helper does not run standalone pnpm setup.
 manifest, extension and shared styles, validation failures, development entries,
 and theme/consumer asset serving. Its build uses the default output directory;
 `typecheck_test` checks the exported helper declarations and `.mts` entries.
+The consumer build also checks that shared components and hooks are bundled once.
+The expensive bundle-report build and its output-location check run explicitly:
+
+```sh
+bazel test //sdk/frontend_application_consumer:bundle_report_test
+```

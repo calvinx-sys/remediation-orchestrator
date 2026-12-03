@@ -5,6 +5,9 @@ import { ChartLegend } from '@nvidia/remediation-orchestrator-frontend/component
 import { useState } from 'react'
 import './extension.css'
 
+export { useChartTheme } from '@nvidia/remediation-orchestrator-frontend/charts'
+export { useUrlSyncedState } from '@nvidia/remediation-orchestrator-frontend/hooks'
+
 export function Extension() {
     const [hidden, setHidden] = useState(new Set<number>())
     return (

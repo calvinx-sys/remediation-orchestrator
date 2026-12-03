@@ -126,6 +126,19 @@ export function createFrontendConfig(
             extensions: ['.mjs', '.mts', '.ts', '.tsx', '.js', '.jsx', '.json'],
             dedupe: ['react', 'react-dom', 'chart.js', 'htmx.org'],
             alias: [
+                // Extensions share the application's component instances.
+                ...Object.entries({
+                    components: 'components',
+                    charts: 'components/charts/index.ts',
+                    'chart-utils': 'components/charts/chart-utils.ts',
+                    'chart-types': 'components/charts/chart-types.ts',
+                    hooks: 'components/hooks.ts',
+                }).map(function componentAlias([name, path]) {
+                    return {
+                        find: `@nvidia/remediation-orchestrator-frontend/${name}`,
+                        replacement: resolve(sourceDir, path),
+                    }
+                }),
                 // Match the package's exports while keeping font URLs on the
                 // same resolved path as the development serving allow list.
                 {
