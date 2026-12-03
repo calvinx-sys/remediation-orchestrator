@@ -214,7 +214,9 @@ started by hand through the script API.
   PROPAGATE when the days left are comfortable, one on a Started activity (the previous attempt's, possibly
   over) makes it UNKNOWN. An applier that does not run or has nothing to write shows no failure, so OK means
   the PAT probe passed and no such failure showed, not that the deployed SP secret was accepted; the
-  description says so.
+  description says so. The activities of a workflow whose state could not be read are not read either, so
+  the tool returns `pipeline_read` false with the workflow and the error in `status_read_errors`, and the
+  verdict is UNKNOWN when no rotation rule applies: an empty `pipeline_failures` is not evidence then.
 - **`cdc_drop_slot_remnant` drops a lost slot, or one nothing attends.** A slot PostgreSQL reports with
   `wal_status = lost` is dropped whatever holds it (an attached walsender is terminated first) and also when
   the workflows' state could not be read; it only has to be lost still when the drop runs. A slot that is not
