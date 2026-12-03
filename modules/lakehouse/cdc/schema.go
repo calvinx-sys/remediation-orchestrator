@@ -78,12 +78,17 @@ func newSchemaManager(cfg databricksConfig, pat string, logger *slog.Logger) (*s
 	}, nil
 }
 
+// extractWarehouseID returns the warehouse id a databricks_http_path names: its
+// last segment (/sql/1.0/warehouses/<warehouse-id>, or the id alone). A path
+// that ends at the warehouses collection names no warehouse, like an empty
+// path or one of slashes only, and the id is empty.
 func extractWarehouseID(httpPath string) string {
 	parts := strings.Split(strings.TrimRight(httpPath, "/"), "/")
-	if len(parts) > 0 {
-		return parts[len(parts)-1]
+	id := parts[len(parts)-1]
+	if id == "warehouses" {
+		return ""
 	}
-	return ""
+	return id
 }
 
 type sqlStatementRequest struct {

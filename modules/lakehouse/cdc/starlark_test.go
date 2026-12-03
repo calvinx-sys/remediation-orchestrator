@@ -507,7 +507,7 @@ func TestValidateRefusesAnHTTPPathWithoutAWarehouse(t *testing.T) {
 		DatabricksPAT: "x", DatabricksClientID: "x", DatabricksClientSecret: "x", ZerobusEndpoint: "x",
 		DatabricksWorkspace: "https://example.cloud.databricks.com", DatabricksCatalog: "cat", CDCDatabricksSchema: "sch",
 	}
-	for _, path := range []string{"/", "//"} {
+	for _, path := range []string{"/", "//", "/sql/1.0/warehouses/", "/sql/1.0/warehouses", "/sql/1.0/warehouses//"} {
 		mc := base
 		mc.DatabricksHTTPPath = path
 		if err := mc.Validate(); err == nil || !strings.Contains(err.Error(), "databricks_http_path") {
@@ -517,7 +517,7 @@ func TestValidateRefusesAnHTTPPathWithoutAWarehouse(t *testing.T) {
 			t.Errorf("%q: a statement client was built without a warehouse id", path)
 		}
 	}
-	for _, path := range []string{"/sql/1.0/warehouses/abc123", "/sql/1.0/warehouses/abc123/", "abc123", "/sql/1.0/warehouses/"} {
+	for _, path := range []string{"/sql/1.0/warehouses/abc123", "/sql/1.0/warehouses/abc123/", "abc123", "/sql/1.0/warehouses/w"} {
 		mc := base
 		mc.DatabricksHTTPPath = path
 		if err := mc.Validate(); err != nil {
