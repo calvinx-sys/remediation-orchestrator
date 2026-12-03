@@ -241,19 +241,23 @@ func NewK3s(ctx context.Context, t *testing.T) (*K3s, error) {
 		Started:          true,
 	})
 	startupCancel()
+	// GenericContainer also returns the container when a create hook, start or
+	// wait fails, so register termination before checking the error.
+	if ctr != nil {
+		t.Cleanup(func() {
+			if t.Failed() {
+				dumpK3sDiagnostics(t, ctr)
+			}
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), timeoutBeforeTestDeadline(t, k3sCleanupTimeout))
+			defer cleanupCancel()
+			if termErr := ctr.Terminate(cleanupCtx); termErr != nil {
+				t.Errorf("terminate K3s container %s: %v", containerName, termErr)
+			}
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("couldn't start k3s container: %w", err)
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			dumpK3sDiagnostics(t, ctr)
-		}
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), timeoutBeforeTestDeadline(t, k3sCleanupTimeout))
-		defer cleanupCancel()
-		if termErr := ctr.Terminate(cleanupCtx); termErr != nil {
-			t.Errorf("terminate K3s container %s: %v", containerName, termErr)
-		}
-	})
 
 	host, err := ctr.Host(ctx)
 	if err != nil {
