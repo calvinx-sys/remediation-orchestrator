@@ -19,39 +19,6 @@
 /modules/screentest/ @dsx-ai-factory/remediation-orchestrator-screen-test @dsx-ai-factory/remediation-orchestrator-maintainers @dsx-ai-factory/remediation-orchestrator-admins
 /validation/schemas/ @dsx-ai-factory/remediation-orchestrator-screen-test @dsx-ai-factory/remediation-orchestrator-bma @dsx-ai-factory/remediation-orchestrator-maintainers @dsx-ai-factory/remediation-orchestrator-admins
 
-# Dependency inputs require admin review. Keep these rules after broader ownership rules.
-# Basename patterns also cover dependency inputs added in new subdirectories.
-go.mod @dsx-ai-factory/remediation-orchestrator-admins
-go.sum @dsx-ai-factory/remediation-orchestrator-admins
-go.work @dsx-ai-factory/remediation-orchestrator-admins
-go.work.sum @dsx-ai-factory/remediation-orchestrator-admins
-package.json @dsx-ai-factory/remediation-orchestrator-admins
-package-lock.json @dsx-ai-factory/remediation-orchestrator-admins
-npm-shrinkwrap.json @dsx-ai-factory/remediation-orchestrator-admins
-yarn.lock @dsx-ai-factory/remediation-orchestrator-admins
-pnpm-lock.yaml @dsx-ai-factory/remediation-orchestrator-admins
-pnpm-workspace.yaml @dsx-ai-factory/remediation-orchestrator-admins
-.npmrc @dsx-ai-factory/remediation-orchestrator-admins
-.nvmrc @dsx-ai-factory/remediation-orchestrator-admins
-.bazelversion @dsx-ai-factory/remediation-orchestrator-admins
-MODULE.bazel @dsx-ai-factory/remediation-orchestrator-admins
-MODULE.bazel.lock @dsx-ai-factory/remediation-orchestrator-admins
-*.MODULE.bazel @dsx-ai-factory/remediation-orchestrator-admins
-WORKSPACE @dsx-ai-factory/remediation-orchestrator-admins
-WORKSPACE.bazel @dsx-ai-factory/remediation-orchestrator-admins
-maven_install.json @dsx-ai-factory/remediation-orchestrator-admins
-*.lock.json @dsx-ai-factory/remediation-orchestrator-admins
-pyproject.toml @dsx-ai-factory/remediation-orchestrator-admins
-uv.lock @dsx-ai-factory/remediation-orchestrator-admins
-Pipfile @dsx-ai-factory/remediation-orchestrator-admins
-Pipfile.lock @dsx-ai-factory/remediation-orchestrator-admins
-requirements*.txt @dsx-ai-factory/remediation-orchestrator-admins
-requirements*.in @dsx-ai-factory/remediation-orchestrator-admins
-**/apt/*.yaml @dsx-ai-factory/remediation-orchestrator-admins
-**/apt/*.yml @dsx-ai-factory/remediation-orchestrator-admins
-**/apt/*.bzl @dsx-ai-factory/remediation-orchestrator-admins
-/third_party/embedded_postgres/repositories.bzl @dsx-ai-factory/remediation-orchestrator-admins
-/third_party/embedded_postgres/extensions.bzl @dsx-ai-factory/remediation-orchestrator-admins
-/helm/bazel/upstream_charts.bzl @dsx-ai-factory/remediation-orchestrator-admins
-/rules/playwright/extensions.bzl @dsx-ai-factory/remediation-orchestrator-admins
-/.github/CODEOWNERS @dsx-ai-factory/remediation-orchestrator-admins
+# Dependencies have legal implications. Dependencies that do not pass the
+# Dependency license check job must be cleared separately before allowlisting.
+/tools/license_check/allowlist.json @dsx-ai-factory/remediation-orchestrator-admins
