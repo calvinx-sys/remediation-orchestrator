@@ -5,7 +5,7 @@
 //
 // A script workflow running inside the same process can call the CDC control
 // plane directly instead of going through the HTTP routes (which answer per
-// the API's RBAC and need a Teleport certificate on multitenant umbrellas).
+// the API's RBAC and need a caller that can reach and authenticate to the API).
 // Every function here wraps code the handlers and the manager already use;
 // nothing in the manager, stager, applier, seed, views, prepare-source or
 // repair workflows changes:
@@ -23,7 +23,7 @@
 // lost or unattended slot before a drop, a run the manager will continue
 // before a resume) regardless of what a policy allowed,
 // and return handles (workflow and run ids) so a decision record can point at
-// them. On multitenant umbrellas the functions run inside a tenant workflow, so
+// them. On a multi-tenant deployment the functions run inside a tenant workflow, so
 // the tenant identity the executor needs travels with the activity context.
 package cdc
 
@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"regexp"
 	"sort"
 	"strconv"
@@ -72,7 +73,7 @@ type cdcScriptTableArgs struct {
 
 // cdcScriptSchemaArgs names a Delta schema other than the module's own: the
 // compaction read can look at a schema the compaction job covers when the
-// module's own is not among them (a test rig).
+// module's own is not among them (a test deployment, for example).
 type cdcScriptSchemaArgs struct {
 	Schema string `json:"schema"`
 }
@@ -86,7 +87,9 @@ type cdcScriptSchemaArgs struct {
 // with the same time, and a table whose statements failed is not written, so
 // "a hot table older than the schema row" is the one exact sign that the window
 // was not kept; compacted_at ages legitimately (an idle schema, a young one, a
-// stopped pipeline) and is shown as information only.
+// stopped pipeline) and is shown as information only. One kind of old row says
+// nothing: a table the job skips before its statements run is not re-stamped,
+// so an old row with such a reason is unknown, not a missed pass (addHotTable).
 type cdcCompactionStatus struct {
 	StateTable            string             `json:"state_table"`
 	Catalog               string             `json:"catalog"`
@@ -107,8 +110,9 @@ type cdcCompactionStatus struct {
 	LastCompactedAt       string             `json:"last_compacted_at,omitempty"`
 	LastCompactedAgoHours int64              `json:"last_compacted_ago_hours"` // information only: compacted_at moves only when a table had enough removable history
 	HotTables             []cdcCompactionHot `json:"hot_tables"`
-	HotTablesMissedLast   []string           `json:"hot_tables_missed_last_pass"` // a hot table whose row the last pass did not stamp: its statements failed
-	HotTablesAbsent       []string           `json:"hot_tables_absent"`           // a hot table with no row at all: never seen with data on this deployment (a Kubernetes-only deployment has no SLURM rows); never a missed pass
+	HotTablesMissedLast   []string           `json:"hot_tables_missed_last_pass"`  // a hot table whose row the last pass did not stamp: its statements failed
+	HotTablesUnknownLast  []string           `json:"hot_tables_last_pass_unknown"` // a hot table the last pass did not stamp whose row carries a pre-statement skip reason from an earlier pass: still skipped, or failed since; the row cannot say
+	HotTablesAbsent       []string           `json:"hot_tables_absent"`            // a hot table with no row at all: never seen with data on this deployment (a Kubernetes-only deployment has no SLURM rows); never a missed pass
 	Running               bool               `json:"running"`
 	LockHolder            string             `json:"lock_holder,omitempty"`
 	LockExpiresAt         string             `json:"lock_expires_at,omitempty"`
@@ -124,6 +128,9 @@ type cdcCompactionHot struct {
 	UpdatedAt      string `json:"updated_at"`
 	CompactedAt    string `json:"compacted_at,omitempty"`
 	MissedLastPass bool   `json:"missed_last_pass"`
+	// LastPassUnknown is set instead of MissedLastPass for a row the last pass
+	// did not stamp whose last reason is a skip from an earlier pass.
+	LastPassUnknown bool `json:"last_pass_unknown"`
 }
 
 // cdcStatusSnapshot is what the status route prints and what cdc_status
@@ -233,6 +240,10 @@ func streamBlockedBy(pending map[string][]cdcPendingActivity) *cdcStreamBlocked 
 // manifest and a record in memory.
 var openStateStore = newCDCStore
 
+// cdcSourceSchema is the schema of every CDC source table: the table list, the
+// publication and the seed address them as public.<table>.
+const cdcSourceSchema = "public"
+
 // cdcStatusLabels are the workflows the status route reports, in its order.
 var cdcStatusLabels = []string{cdcManagerWorkflowID, cdcStagerWorkflowID, cdcApplierWorkflowID, cdcPrepareSourceWorkflowID, cdcCleanSourceWorkflowID}
 
@@ -242,32 +253,43 @@ type workflowDescriber interface {
 	DescribeWorkflowExecution(ctx context.Context, workflowID, runID string) (*workflowservice.DescribeWorkflowExecutionResponse, error)
 }
 
-// describeWorkflowStatus mirrors the status route's wording: the execution
-// status, NotFound, or Unknown(err) when Temporal could not answer.
-func describeWorkflowStatus(ctx context.Context, tc workflowDescriber, id string) (status string, running bool) {
+// workflowRunning is a guard's reading of one workflow: NotFound is
+// definitively not running, and any other Describe error (or no client to ask)
+// is returned, so a state Temporal could not answer is never read as "not
+// running". cdcWorkflowRunning gives the routes the same reading.
+func workflowRunning(ctx context.Context, tc workflowDescriber, id string) (bool, error) {
+	if tc == nil {
+		return false, fmt.Errorf("describe %s: no temporal client", id)
+	}
 	resp, err := tc.DescribeWorkflowExecution(ctx, id, "")
 	var notFound *serviceerror.NotFound
 	switch {
 	case err == nil:
-		st := resp.GetWorkflowExecutionInfo().GetStatus()
-		return st.String(), st == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING
+		return resp.GetWorkflowExecutionInfo().GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, nil
 	case errors.As(err, &notFound):
-		return "NotFound", false
+		return false, nil
 	default:
-		return "Unknown(" + err.Error() + ")", false
+		return false, fmt.Errorf("describe %s: %w", id, err)
 	}
 }
 
-// describeWorkflow is describeWorkflowStatus plus the pending activities of the
-// same describe call, for the status snapshot: what the workflow waits on, the
-// attempt it is on and its last failure, with ages relative to now.
-func describeWorkflow(ctx context.Context, tc workflowDescriber, id string, now time.Time) (status string, running bool, pending []cdcPendingActivity) {
+// statusNow is the clock the status snapshot measures activity ages against; a
+// variable so tests can fix it.
+var statusNow = time.Now
+
+// describeWorkflow words one workflow for the status snapshot as the status
+// route does: the execution status, NotFound, or Unknown(err) when Temporal
+// could not answer, with the pending activities of the same describe call
+// (what the workflow waits on, the attempt it is on and its last failure).
+// Their ages are measured when the response arrives, so a heartbeat recorded
+// while an earlier workflow was described does not read as a negative age.
+func describeWorkflow(ctx context.Context, tc workflowDescriber, id string) (status string, running bool, pending []cdcPendingActivity) {
 	resp, err := tc.DescribeWorkflowExecution(ctx, id, "")
 	var notFound *serviceerror.NotFound
 	switch {
 	case err == nil:
 		st := resp.GetWorkflowExecutionInfo().GetStatus()
-		return st.String(), st == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, pendingActivitiesOf(resp, now)
+		return st.String(), st == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, pendingActivitiesOf(resp, statusNow())
 	case errors.As(err, &notFound):
 		return "NotFound", false, nil
 	default:
@@ -331,13 +353,12 @@ func (mod *Service) statusSnapshot(ctx context.Context, tc workflowDescriber) (*
 		PendingActivities:       map[string][]cdcPendingActivity{},
 	}
 	if tc != nil {
-		now := time.Now()
 		for _, label := range cdcStatusLabels {
 			id, err := mod.cdcWorkflowPhysicalID(ctx, label)
 			if err != nil {
 				return nil, fmt.Errorf("resolve workflow ids: %w", err)
 			}
-			status, running, pending := describeWorkflow(ctx, tc, id, now)
+			status, running, pending := describeWorkflow(ctx, tc, id)
 			snap.WorkflowIDs[label] = id
 			snap.Workflows[label] = status
 			if len(pending) > 0 {
@@ -370,7 +391,9 @@ func (mod *Service) statusSnapshot(ctx context.Context, tc workflowDescriber) (*
 
 // cdcSlotResult is one row of pg_replication_slots for the configured slot,
 // read through the controller's source pool, with the retention budget the
-// watchdog applies and whether a manager currently runs.
+// watchdog applies and whether a manager currently runs. ManagerRunning is
+// null when the manager's state could not be read; WorkflowStateError then
+// says why.
 type cdcSlotResult struct {
 	SlotName          string  `json:"slot_name"`
 	Present           bool    `json:"present"`
@@ -383,11 +406,25 @@ type cdcSlotResult struct {
 	BudgetBytes       int64   `json:"budget_bytes"`
 	BudgetUsedPct     float64 `json:"budget_used_pct"`
 	MaxIdleSeconds    int     `json:"max_idle_seconds"`
-	ManagerRunning    bool    `json:"manager_running"`
+	ManagerRunning    *bool   `json:"manager_running"`
+	// WorkflowStateError says why ManagerRunning is null.
+	WorkflowStateError string `json:"workflow_state_error,omitempty"`
 }
 
-func (mod *Service) slotRow(ctx context.Context, srcPool *pgxpool.Pool, managerRunning bool) (*cdcSlotResult, error) {
-	res := &cdcSlotResult{SlotName: mod.cfg.CDCSlotName, BudgetBytes: mod.cfg.CDCSlotBudgetBytes, MaxIdleSeconds: mod.cfg.CDCSlotMaxIdleSeconds, ManagerRunning: managerRunning}
+// setManagerState records the manager's state beside the slot row. A state
+// Temporal could not answer leaves manager_running null and carries the
+// reason, as the status snapshot carries an unreadable state store: unknown is
+// never reported as "not running".
+func (r *cdcSlotResult) setManagerState(running bool, stateErr error) {
+	if stateErr != nil {
+		r.WorkflowStateError = stateErr.Error()
+		return
+	}
+	r.ManagerRunning = &running
+}
+
+func (mod *Service) slotRow(ctx context.Context, srcPool *pgxpool.Pool) (*cdcSlotResult, error) {
+	res := &cdcSlotResult{SlotName: mod.cfg.CDCSlotName, BudgetBytes: mod.cfg.CDCSlotBudgetBytes, MaxIdleSeconds: mod.cfg.CDCSlotMaxIdleSeconds}
 	err := srcPool.QueryRow(ctx,
 		`SELECT active, coalesce(wal_status, ''), coalesce(restart_lsn::text, ''), coalesce(confirmed_flush_lsn::text, ''),
 		        pg_current_wal_lsn()::text, coalesce(pg_wal_lsn_diff(pg_current_wal_lsn(), restart_lsn), 0)::bigint
@@ -496,27 +533,14 @@ func missingColumns(planCols map[string]string, known map[string]bool) []string 
 
 // slotAttendants says whether the two workflows that can hold the slot's
 // stream run: the manager, which owns the run, and the stager, the walsender's
-// client, which outlives a terminated manager. describeWorkflowStatus words a
-// failed Describe as Unknown for the status snapshot; this is a guard's reading
-// and fails closed, as cdcWorkflowRunning does for the routes: NotFound is
-// definitively not running, any other Describe error is returned.
+// client, which outlives a terminated manager. The status snapshot words a
+// failed Describe as Unknown; this is a guard's reading (workflowRunning) and
+// fails closed for either workflow.
 func slotAttendants(ctx context.Context, tc workflowDescriber, managerID, stagerID string) (managerRunning, stagerRunning bool, err error) {
-	running := func(id string) (bool, error) {
-		resp, derr := tc.DescribeWorkflowExecution(ctx, id, "")
-		var notFound *serviceerror.NotFound
-		switch {
-		case derr == nil:
-			return resp.GetWorkflowExecutionInfo().GetStatus() == enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING, nil
-		case errors.As(derr, &notFound):
-			return false, nil
-		default:
-			return false, fmt.Errorf("describe %s: %w", id, derr)
-		}
-	}
-	if managerRunning, err = running(managerID); err != nil {
+	if managerRunning, err = workflowRunning(ctx, tc, managerID); err != nil {
 		return false, false, err
 	}
-	if stagerRunning, err = running(stagerID); err != nil {
+	if stagerRunning, err = workflowRunning(ctx, tc, stagerID); err != nil {
 		return managerRunning, false, err
 	}
 	return managerRunning, stagerRunning, nil
@@ -529,19 +553,23 @@ func slotAttendants(ctx context.Context, tc workflowDescriber, managerID, stager
 // holds is refused even with no manager, because a consumer still streams
 // through it, and so is any slot whose workflows' state could not be read
 // (stateErr): an unanswered Describe is never "nothing runs". A healthy,
-// attended slot is never dropped by this path.
-func dropRemnantAllowed(walStatus string, active, managerRunning, stagerRunning bool, stateErr error) (bool, string) {
+// attended slot is never dropped by this path. evict says how an allowed slot
+// is dropped: a lost slot whatever holds it (its walsender is terminated
+// first), an unattended one only while it is still inactive
+// (dropSlotIfInactive), so a consumer that attaches after this reading keeps
+// its slot.
+func dropRemnantAllowed(walStatus string, active, managerRunning, stagerRunning bool, stateErr error) (allowed, evict bool, reason string) {
 	switch {
 	case walStatus == "lost":
-		return true, "wal_status is lost"
+		return true, true, "wal_status is lost"
 	case stateErr != nil:
-		return false, fmt.Sprintf("cannot verify that nothing attends the slot (%v): a slot is not dropped on an unknown workflow state", stateErr)
+		return false, false, fmt.Sprintf("cannot verify that nothing attends the slot (%v): a slot is not dropped on an unknown workflow state", stateErr)
 	case active:
-		return false, fmt.Sprintf("slot is in use (wal_status=%q): a walsender holds it, so a consumer still streams through it; this is not a remnant", walStatus)
+		return false, false, fmt.Sprintf("slot is in use (wal_status=%q): a walsender holds it, so a consumer still streams through it; this is not a remnant", walStatus)
 	case managerRunning || stagerRunning:
-		return false, fmt.Sprintf("slot is attended (wal_status=%q, manager running=%t, stager running=%t); stop the pipeline first", walStatus, managerRunning, stagerRunning)
+		return false, false, fmt.Sprintf("slot is attended (wal_status=%q, manager running=%t, stager running=%t); stop the pipeline first", walStatus, managerRunning, stagerRunning)
 	default:
-		return true, "no manager is running, no stager is running and no walsender holds the slot"
+		return true, false, "no manager is running, no stager is running and no walsender holds the slot"
 	}
 }
 
@@ -608,10 +636,25 @@ func (mod *Service) runningPipelineWorkflows(ctx context.Context, tc client.Clie
 	return running, nil
 }
 
+// startTenantWorkflow starts a CDC workflow under the caller's tenant. A start
+// on a workflow id whose execution already runs is an error
+// (WorkflowExecutionAlreadyStarted) instead of a handle to that execution, so
+// no caller reports an existing run as one it started.
 func (mod *Service) startTenantWorkflow(ctx context.Context, tc client.Client, logicalID, workflowName string, args ...any) (client.WorkflowRun, error) {
 	return mod.tenantExecutor.Execute(ctx, tc,
-		workflowexec.TenantStartRequest{ID: workflowexec.LogicalID(logicalID), Options: client.StartWorkflowOptions{TaskQueue: activity.GetInfo(ctx).TaskQueue}},
+		workflowexec.TenantStartRequest{ID: workflowexec.LogicalID(logicalID), Options: client.StartWorkflowOptions{TaskQueue: activity.GetInfo(ctx).TaskQueue, WorkflowExecutionErrorWhenAlreadyStarted: true}},
 		workflowName, args...)
+}
+
+// alreadyStartedRunID reports whether a start failed because the workflow id
+// already has a running execution, and that execution's run id. The start
+// functions answer it with started false and the running execution's ids.
+func alreadyStartedRunID(err error) (string, bool) {
+	var already *serviceerror.WorkflowExecutionAlreadyStarted
+	if !errors.As(err, &already) {
+		return "", false
+	}
+	return already.RunId, true
 }
 
 // --- activities -------------------------------------------------------------
@@ -625,7 +668,7 @@ func (mod *Service) cdcScriptSlotActivity(ctx context.Context, _ cdcScriptNoArgs
 	if err != nil {
 		return nil, fmt.Errorf("resolve manager workflow id: %w", err)
 	}
-	_, managerRunning := describeWorkflowStatus(ctx, activity.GetClient(ctx), managerID)
+	managerRunning, stateErr := workflowRunning(ctx, activity.GetClient(ctx), managerID)
 	ctrl := newCDCController(mod.cfg, mod.pool, mod.logger)
 	defer ctrl.close()
 	srcPool, err := ctrl.srcQueryPool(ctx)
@@ -633,7 +676,12 @@ func (mod *Service) cdcScriptSlotActivity(ctx context.Context, _ cdcScriptNoArgs
 		return nil, fmt.Errorf("source pool: %w", err)
 	}
 	defer srcPool.Close()
-	return mod.slotRow(ctx, srcPool, managerRunning)
+	res, err := mod.slotRow(ctx, srcPool)
+	if err != nil {
+		return nil, err
+	}
+	res.setManagerState(managerRunning, stateErr)
+	return res, nil
 }
 
 func (mod *Service) cdcScriptPublicationDiffActivity(ctx context.Context, _ cdcScriptNoArgs) (*cdcPublicationDiffResult, error) {
@@ -655,7 +703,11 @@ func (mod *Service) cdcScriptPublicationDiffActivity(ctx context.Context, _ cdcS
 	}
 	published := map[string]bool{}
 	if res.PublicationExists {
-		rows, qerr := srcPool.Query(ctx, "SELECT tablename FROM pg_publication_tables WHERE pubname = $1", mod.cfg.CDCPublicationName)
+		// Membership is by schema and table: a table of the same name the
+		// publication holds in another schema does not publish the source table.
+		rows, qerr := srcPool.Query(ctx,
+			"SELECT tablename FROM pg_publication_tables WHERE pubname = @publication AND schemaname = @schema",
+			pgx.NamedArgs{"publication": mod.cfg.CDCPublicationName, "schema": cdcSourceSchema})
 		if qerr != nil {
 			return nil, fmt.Errorf("list publication tables: %w", qerr)
 		}
@@ -738,6 +790,13 @@ func (mod *Service) cdcScriptPrepareSourceActivity(ctx context.Context, _ cdcScr
 	}
 	we, err := mod.startTenantWorkflow(ctx, tc, cdcPrepareSourceWorkflowID, CDCPrepareSourceWorkflowName)
 	if err != nil {
+		if runID, already := alreadyStartedRunID(err); already {
+			id, rerr := mod.cdcWorkflowPhysicalID(ctx, cdcPrepareSourceWorkflowID)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve prepare-source workflow id: %w", rerr)
+			}
+			return &cdcWorkflowHandle{WorkflowID: id, RunID: runID, Message: "prepare-source already running: nothing was started; watch cdc_status()"}, nil
+		}
 		return nil, fmt.Errorf("start %s: %w", cdcPrepareSourceWorkflowID, err)
 	}
 	return &cdcWorkflowHandle{Started: true, WorkflowID: we.GetID(), RunID: we.GetRunID(), Message: "prepare-source started; watch cdc_status()"}, nil
@@ -797,10 +856,33 @@ func resumeRefusal(m *cdcManifest, slotExists, slotLost bool) string {
 	return ""
 }
 
+// resumeBlockedByManager answers cdc_resume from the manager's own state,
+// before the run's state is judged: a manager that already runs is reported
+// with started false, and a state Temporal could not answer refuses the start,
+// because an unanswered Describe is never "no manager runs". It returns nil
+// when no manager runs.
+func resumeBlockedByManager(managerID string, running bool, stateErr error, m *cdcManifest) *cdcWorkflowHandle {
+	switch {
+	case stateErr != nil:
+		return &cdcWorkflowHandle{WorkflowID: managerID, Refused: fmt.Sprintf("cannot verify whether the cdc manager runs (%v): the manager is not started on an unknown workflow state", stateErr)}
+	case running:
+		h := &cdcWorkflowHandle{WorkflowID: managerID, Message: "cdc manager already running: nothing to resume"}
+		if m != nil {
+			h.CDCRunID, h.Epoch = m.RunID, m.Epoch
+		}
+		return h
+	default:
+		return nil
+	}
+}
+
 // cdcScriptResumeActivity starts the manager only on a run it will continue
 // (resumeRefusal): the manifest and the slot are read here, immediately before
-// the start, with the query the manager's own probe uses. Nothing is truncated
-// and no slot is created or dropped on this path.
+// the start, with the query the manager's own probe uses. The manager is
+// started resume-only (cdcManagerInput.ResumeOnly): when the run is gone by
+// the time it probes, as after a full stop between this read and the start, it
+// fails instead of bootstrapping. Nothing is truncated and no slot is created
+// or dropped on this path.
 func (mod *Service) cdcScriptResumeActivity(ctx context.Context, _ cdcScriptNoArgs) (*cdcWorkflowHandle, error) {
 	if !mod.cfg.CDCEnabled {
 		return &cdcWorkflowHandle{Refused: "cdc is not enabled (set cdc_enabled)"}, nil
@@ -814,28 +896,24 @@ func (mod *Service) cdcScriptResumeActivity(ctx context.Context, _ cdcScriptNoAr
 		return nil, fmt.Errorf("probe the slot: %w", err)
 	}
 	tc := activity.GetClient(ctx)
-	// A manager that already runs is reported, not started. The check is made
-	// here because a start on a running workflow's id hands back that running
-	// execution without an error, which would read as a start that happened.
+	// The manager's own state comes first, so a running manager is reported as
+	// such whatever the run's state is; the start below refuses a running
+	// workflow id as well, for a manager that starts between this read and it.
 	managerID, err := mod.cdcWorkflowPhysicalID(ctx, cdcManagerWorkflowID)
 	if err != nil {
 		return nil, fmt.Errorf("resolve manager workflow id: %w", err)
 	}
-	if _, running := describeWorkflowStatus(ctx, tc, managerID); running {
-		h := &cdcWorkflowHandle{WorkflowID: managerID, Message: "cdc manager already running: nothing to resume"}
-		if m != nil {
-			h.CDCRunID, h.Epoch = m.RunID, m.Epoch
-		}
+	running, stateErr := workflowRunning(ctx, tc, managerID)
+	if h := resumeBlockedByManager(managerID, running, stateErr, m); h != nil {
 		return h, nil
 	}
 	if refused := resumeRefusal(m, probe.SlotExists, probe.SlotLost); refused != "" {
 		return &cdcWorkflowHandle{Refused: refused}, nil
 	}
-	we, err := mod.startTenantWorkflow(ctx, tc, cdcManagerWorkflowID, CDCManagerWorkflowName, cdcManagerInput{})
+	we, err := mod.startTenantWorkflow(ctx, tc, cdcManagerWorkflowID, CDCManagerWorkflowName, cdcManagerInput{ResumeOnly: true})
 	if err != nil {
-		var already *serviceerror.WorkflowExecutionAlreadyStarted
-		if errors.As(err, &already) {
-			return &cdcWorkflowHandle{WorkflowID: managerID, CDCRunID: m.RunID, Epoch: m.Epoch, Message: "cdc manager already running: nothing to resume"}, nil
+		if runID, already := alreadyStartedRunID(err); already {
+			return &cdcWorkflowHandle{WorkflowID: managerID, RunID: runID, CDCRunID: m.RunID, Epoch: m.Epoch, Message: "cdc manager already running: nothing to resume"}, nil
 		}
 		return nil, fmt.Errorf("start cdc-manager: %w", err)
 	}
@@ -856,13 +934,12 @@ func (mod *Service) cdcScriptStartActivity(ctx context.Context, _ cdcScriptNoArg
 	tc := activity.GetClient(ctx)
 	we, err := mod.startTenantWorkflow(ctx, tc, cdcManagerWorkflowID, CDCManagerWorkflowName, cdcManagerInput{})
 	if err != nil {
-		var already *serviceerror.WorkflowExecutionAlreadyStarted
-		if errors.As(err, &already) {
-			id := cdcManagerWorkflowID
-			if physical, rerr := mod.cdcWorkflowPhysicalID(ctx, cdcManagerWorkflowID); rerr == nil {
-				id = physical
+		if runID, already := alreadyStartedRunID(err); already {
+			id, rerr := mod.cdcWorkflowPhysicalID(ctx, cdcManagerWorkflowID)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve manager workflow id: %w", rerr)
 			}
-			return &cdcWorkflowHandle{WorkflowID: id, Message: "cdc manager already running"}, nil
+			return &cdcWorkflowHandle{WorkflowID: id, RunID: runID, Message: "cdc manager already running: nothing was started"}, nil
 		}
 		return nil, fmt.Errorf("start cdc-manager: %w", err)
 	}
@@ -967,9 +1044,12 @@ func (mod *Service) cdcScriptRepairActivity(ctx context.Context, _ cdcScriptNoAr
 	}
 	we, err := mod.startTenantWorkflow(ctx, activity.GetClient(ctx), cdcRepairWorkflowID, CDCRepairWorkflowName, cdcRepairInput{})
 	if err != nil {
-		var already *serviceerror.WorkflowExecutionAlreadyStarted
-		if errors.As(err, &already) {
-			return &cdcWorkflowHandle{Refused: "the cdc manager (or a repair) is running; a repair needs the pipeline the manager stopped on slot loss"}, nil
+		if runID, already := alreadyStartedRunID(err); already {
+			id, rerr := mod.cdcWorkflowPhysicalID(ctx, cdcRepairWorkflowID)
+			if rerr != nil {
+				return nil, fmt.Errorf("resolve repair workflow id: %w", rerr)
+			}
+			return &cdcWorkflowHandle{WorkflowID: id, RunID: runID, Refused: "the cdc manager (or a repair) is running; a repair needs the pipeline the manager stopped on slot loss"}, nil
 		}
 		return nil, fmt.Errorf("start cdc repair: %w", err)
 	}
@@ -1004,7 +1084,7 @@ func (mod *Service) cdcScriptDropSlotRemnantActivity(ctx context.Context, _ cdcS
 		return nil, fmt.Errorf("source pool: %w", err)
 	}
 	defer srcPool.Close()
-	row, err := mod.slotRow(ctx, srcPool, managerRunning)
+	row, err := mod.slotRow(ctx, srcPool)
 	if err != nil {
 		return nil, err
 	}
@@ -1016,14 +1096,31 @@ func (mod *Service) cdcScriptDropSlotRemnantActivity(ctx context.Context, _ cdcS
 		res.Reason = "no slot of that name exists"
 		return res, nil
 	}
-	res.Allowed, res.Reason = dropRemnantAllowed(row.WalStatus, row.Active, managerRunning, stagerRunning, stateErr)
+	var evict bool
+	res.Allowed, evict, res.Reason = dropRemnantAllowed(row.WalStatus, row.Active, managerRunning, stagerRunning, stateErr)
 	if !res.Allowed {
 		return res, nil
 	}
-	dropped, derr := evictAndDropSlot(ctx, srcPool, mod.cfg.CDCSlotName)
-	res.Dropped = dropped
-	if derr != nil && !dropped {
-		return nil, fmt.Errorf("drop slot %s: %w", mod.cfg.CDCSlotName, derr)
+	if evict {
+		dropped, derr := evictAndDropSlot(ctx, srcPool, mod.cfg.CDCSlotName)
+		res.Dropped = dropped
+		if derr != nil && !dropped {
+			return nil, fmt.Errorf("drop slot %s: %w", mod.cfg.CDCSlotName, derr)
+		}
+	} else {
+		// An unattended slot: no walsender is terminated, and the drop holds
+		// only while the slot is still inactive. A consumer that attached after
+		// the reading above keeps its slot, and the call reports a refusal.
+		dropped, held, derr := dropSlotIfInactive(ctx, srcPool, mod.cfg.CDCSlotName)
+		if derr != nil {
+			return nil, fmt.Errorf("drop slot %s: %w", mod.cfg.CDCSlotName, derr)
+		}
+		if held {
+			res.Allowed, res.Active = false, true
+			res.Reason = "the slot became active before it could be dropped: a walsender attached after the check, so a consumer streams through it; nothing was dropped"
+			return res, nil
+		}
+		res.Dropped = dropped
 	}
 	mod.logger.Warn("cdc slot remnant dropped (from a script)", "slot", mod.cfg.CDCSlotName, "reason", res.Reason)
 	return res, nil
@@ -1213,6 +1310,29 @@ func runStatementRows(ctx context.Context, sm *schemaManager, statement string) 
 	return resp.Result.DataArray, nil
 }
 
+// statementCount runs a statement that returns one count.
+func statementCount(ctx context.Context, sm *schemaManager, statement string) (int64, error) {
+	rows, err := runStatementRows(ctx, sm, statement)
+	if err != nil {
+		return 0, err
+	}
+	return scalarCount(rows)
+}
+
+// scalarCount reads the one count a statement returned. A result without a
+// usable count cell is an error: it is never read as zero, which would pass
+// for an empty table or an empty schema.
+func scalarCount(rows [][]interface{}) (int64, error) {
+	if len(rows) == 0 || len(rows[0]) == 0 {
+		return 0, errors.New("the statement returned no count")
+	}
+	n, ok := cellInt64(rows[0][0])
+	if !ok {
+		return 0, fmt.Errorf("the statement returned no usable count (%v)", rows[0][0])
+	}
+	return n, nil
+}
+
 // cellInt64 reads a numeric cell the Statement API returns as a string.
 func cellInt64(v interface{}) (int64, bool) {
 	switch t := v.(type) {
@@ -1251,7 +1371,7 @@ var plainIdent = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScriptSchemaArgs) (*cdcCompactionStatus, error) {
 	ctrl := newCDCController(mod.cfg, mod.pool, mod.logger)
 	defer ctrl.close()
-	res := &cdcCompactionStatus{StateTable: mod.cfg.CDCCompactionStateTable, Catalog: mod.cfg.DatabricksCatalog, Schema: ctrl.deltaSchema(), HotTables: []cdcCompactionHot{}, HotTablesMissedLast: []string{}, HotTablesAbsent: []string{}}
+	res := &cdcCompactionStatus{StateTable: mod.cfg.CDCCompactionStateTable, Catalog: mod.cfg.DatabricksCatalog, Schema: ctrl.deltaSchema(), HotTables: []cdcCompactionHot{}, HotTablesMissedLast: []string{}, HotTablesUnknownLast: []string{}, HotTablesAbsent: []string{}}
 	if args.Schema != "" {
 		res.Schema = args.Schema
 	}
@@ -1264,7 +1384,10 @@ func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScr
 	}
 	sm, err := newSchemaManager(ctrl.databricksConfig(), ctrl.mc.DatabricksPAT, ctrl.logger)
 	if err != nil {
-		return nil, fmt.Errorf("schema manager: %w", err)
+		// A warehouse client that cannot be built leaves the state unread, as
+		// a failed statement does: a script reads this from workflow code,
+		// which cannot catch an error.
+		return compactionUnreadable(res, "the warehouse client could not be built, so the state table", err), nil
 	}
 	where := fmt.Sprintf("catalog = '%s' AND schema = '%s'", res.Catalog, res.Schema)
 	res.UpdatedAgoHours, res.LastCompactedAgoHours = -1, -1
@@ -1274,9 +1397,7 @@ func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScr
 		"SELECT cutoff_lsn, CAST(updated_at AS STRING), timestampdiff(HOUR, updated_at, current_timestamp()), last_reason, try_element_at(observations, -1).max_lsn, size(observations), rows_observed FROM %s WHERE `table` = '__schema__' AND %s",
 		res.StateTable, where))
 	if err != nil {
-		res.State, res.Error = "UNKNOWN", err.Error()
-		res.Reason = "the state table could not be read"
-		return res, nil
+		return compactionUnreadable(res, "the state table", err), nil
 	}
 	if len(rows) > 0 && len(rows[0]) >= 7 {
 		r := rows[0]
@@ -1293,7 +1414,10 @@ func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScr
 	}
 	if rows, err = runStatementRows(ctx, sm, fmt.Sprintf(
 		"SELECT count(*), sum(CASE WHEN last_action = 'compacted' THEN 1 ELSE 0 END), sum(coalesce(rewrites, 0)), CAST(max(compacted_at) AS STRING), timestampdiff(HOUR, max(compacted_at), current_timestamp()) FROM %s WHERE `table` <> '__schema__' AND %s",
-		res.StateTable, where)); err == nil && len(rows) > 0 && len(rows[0]) >= 5 {
+		res.StateTable, where)); err != nil {
+		return compactionUnreadable(res, "the state table's per-table rows", err), nil
+	}
+	if len(rows) > 0 && len(rows[0]) >= 5 {
 		res.TablesVisited, _ = cellInt64(rows[0][0])
 		res.TablesCompactedLast, _ = cellInt64(rows[0][1])
 		res.RewritesTotal, _ = cellInt64(rows[0][2])
@@ -1306,58 +1430,82 @@ func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScr
 	for i, t := range cdcCompactionHotTables {
 		quoted[i] = "'" + t + "'"
 	}
-	// A hot table's row older than the schema row was not written by the last pass: its statements failed.
+	// A hot table's row older than the schema row was not written by the last pass.
 	if rows, err = runStatementRows(ctx, sm, fmt.Sprintf(
 		"SELECT `table`, last_action, last_reason, CAST(updated_at AS STRING), CAST(compacted_at AS STRING), (updated_at < (SELECT max(updated_at) FROM %s WHERE `table` = '__schema__' AND %s)) FROM %s WHERE %s AND `table` IN (%s)",
-		res.StateTable, where, res.StateTable, where, strings.Join(quoted, ", "))); err == nil {
-		for _, r := range rows {
-			if len(r) < 6 {
-				continue
-			}
-			h := cdcCompactionHot{Table: cellString(r[0]), LastAction: cellString(r[1]), LastReason: cellString(r[2]), UpdatedAt: cellString(r[3]), CompactedAt: cellString(r[4]), MissedLastPass: cellBool(r[5])}
-			if hotTableSkippedByDesign(h) {
-				// The job does not re-stamp a table it skips before its statements
-				// run (an empty table), so an old row there is not a missed pass.
-				h.MissedLastPass = false
-			}
-			res.HotTables = append(res.HotTables, h)
-			if h.MissedLastPass {
-				res.HotTablesMissedLast = append(res.HotTablesMissedLast, h.Table)
-			}
+		res.StateTable, where, res.StateTable, where, strings.Join(quoted, ", "))); err != nil {
+		return compactionUnreadable(res, "the hot tables' rows", err), nil
+	}
+	for _, r := range rows {
+		if len(r) < 6 {
+			continue
 		}
-		seen := map[string]bool{}
-		for _, h := range res.HotTables {
-			seen[h.Table] = true
-		}
-		for _, t := range cdcCompactionHotTables {
-			if !seen[t] {
-				res.HotTablesAbsent = append(res.HotTablesAbsent, t)
-			}
+		res.addHotTable(cdcCompactionHot{Table: cellString(r[0]), LastAction: cellString(r[1]), LastReason: cellString(r[2]), UpdatedAt: cellString(r[3]), CompactedAt: cellString(r[4]), MissedLastPass: cellBool(r[5])})
+	}
+	seen := map[string]bool{}
+	for _, h := range res.HotTables {
+		seen[h.Table] = true
+	}
+	for _, t := range cdcCompactionHotTables {
+		if !seen[t] {
+			res.HotTablesAbsent = append(res.HotTablesAbsent, t)
 		}
 	}
 	if strings.HasSuffix(res.StateTable, "compaction_state") {
 		lockTable := strings.TrimSuffix(res.StateTable, "compaction_state") + "compaction_lock"
-		if rows, err = runStatementRows(ctx, sm, fmt.Sprintf("SELECT holder, CAST(expires_at AS STRING), (expires_at > current_timestamp()) FROM %s WHERE name = 'compaction'", lockTable)); err == nil && len(rows) > 0 && len(rows[0]) >= 3 {
-			res.LockHolder = cellString(rows[0][0])
-			res.LockExpiresAt = cellString(rows[0][1])
-			res.Running = res.LockHolder != "" && cellBool(rows[0][2])
+		rows, err = runStatementRows(ctx, sm, fmt.Sprintf("SELECT holder, CAST(expires_at AS STRING), (expires_at > current_timestamp()) FROM %s WHERE name = 'compaction'", lockTable))
+		switch {
+		case err == nil:
+			if len(rows) > 0 && len(rows[0]) >= 3 {
+				res.LockHolder = cellString(rows[0][0])
+				res.LockExpiresAt = cellString(rows[0][1])
+				res.Running = res.LockHolder != "" && cellBool(rows[0][2])
+			}
+		case isMissingObjectError(err):
+			// No lock table: nothing holds the lock.
+		default:
+			return compactionUnreadable(res, "the compaction lock", err), nil
 		}
 	}
 	res.State, res.Reason = classifyCompaction(res)
 	return res, nil
 }
 
-// hotTableSkippedByDesign reports whether the compaction job skips this table
-// before its statements run and therefore never re-stamps its row: the job's
-// three pre-statement outcomes, "empty table", "no v_bg view (not a keyed
-// pipeline table)" and "singleton table (no key)" (the job's owner confirmed
-// the list and that every other outcome re-stamps the row each pass). Such a
-// row stays old across passes and is not evidence of a failed pass; test rig
-// 2026-10-30, an empty hot table on a test schema, stamped once by a
-// pre-release run of the job, read as WINDOW_NOT_KEPT for nine days. A hot
-// table that was populated and later emptied keeps its old reason and is not
-// caught here; the job's owner has proposed stamping empty tables each pass,
-// which makes this check a no-op.
+// compactionUnreadable marks the status unknown after one of the read's
+// statements failed. A counter left at zero, a hot-table list left empty or a
+// lock left unread would otherwise read as a pass that visited nothing, missed
+// nothing and is not running.
+func compactionUnreadable(res *cdcCompactionStatus, what string, err error) *cdcCompactionStatus {
+	res.State, res.Error = "UNKNOWN", err.Error()
+	res.Reason = what + " could not be read"
+	return res
+}
+
+// addHotTable records one hot table's row. A row the last pass did not stamp
+// is a missed pass (its statements failed), unless its last reason is a
+// pre-statement skip (hotTableSkippedByDesign). The job does not re-stamp a
+// table it skips, so that reason is from an earlier pass: it cannot tell a
+// table the job still skips from one that has rows now and failed. Such a row
+// is unknown, neither a missed pass nor a kept window.
+func (r *cdcCompactionStatus) addHotTable(h cdcCompactionHot) {
+	if h.MissedLastPass && hotTableSkippedByDesign(h) {
+		h.MissedLastPass, h.LastPassUnknown = false, true
+	}
+	r.HotTables = append(r.HotTables, h)
+	switch {
+	case h.MissedLastPass:
+		r.HotTablesMissedLast = append(r.HotTablesMissedLast, h.Table)
+	case h.LastPassUnknown:
+		r.HotTablesUnknownLast = append(r.HotTablesUnknownLast, h.Table)
+	}
+}
+
+// hotTableSkippedByDesign reports whether the row's last reason is one of the
+// compaction job's three pre-statement outcomes: "empty table", "no v_bg view
+// (not a keyed pipeline table)" and "singleton table (no key)". The job
+// decides them before its statements run and does not re-stamp the row; every
+// other outcome re-stamps it each pass. A row with such a reason stays old
+// across passes, so its age alone is not evidence of a failed pass.
 func hotTableSkippedByDesign(h cdcCompactionHot) bool {
 	r := strings.ToLower(h.LastReason)
 	for _, p := range []string{"empty table", "no v_bg view", "singleton table"} {
@@ -1383,6 +1531,8 @@ func classifyCompaction(r *cdcCompactionStatus) (string, string) {
 		return "WAITING", "the pass observed the schema but derived no cutoff yet (expected for an idle or a young schema; two days running on a streaming schema is worth a look): " + r.LastReason
 	case len(r.HotTablesMissedLast) > 0:
 		return "WINDOW_NOT_KEPT", "not processed by the last pass (its statements failed; see the job run's errors): " + strings.Join(r.HotTablesMissedLast, ", ")
+	case len(r.HotTablesUnknownLast) > 0:
+		return "UNKNOWN", "not stamped by the last pass, with a skip reason (an empty or unkeyed table) from an earlier pass, which cannot tell a table the job still skips from one whose statements failed: " + strings.Join(r.HotTablesUnknownLast, ", ")
 	default:
 		return "OK", fmt.Sprintf("observed %d h ago, cutoff %d against %d now, %d of %d visited tables compacted in the last pass, %d rewrites in all, last rewrite %d h ago",
 			r.UpdatedAgoHours, r.CutoffLSN, r.MaxLSNNow, r.TablesCompactedLast, r.TablesVisited, r.RewritesTotal, r.LastCompactedAgoHours)
@@ -1472,12 +1622,12 @@ func (mod *Service) cdcScriptFreshnessActivity(ctx context.Context, _ cdcScriptN
 	byTable := map[string]cdcTableFreshness{}
 	if len(parts) > 0 {
 		// The union is one statement whose compile step resolves every table's
-		// metadata; while two heavy statements hold the shared warehouse that
-		// step alone has taken six and seven minutes (test rig, 2026-10-30, under a
-		// dashboard refresh), with single-table statements still answering in
-		// half a second. So the union gets a budget; past it the statement is
-		// cancelled (awaitSQLResult cancels on ctx.Done) and the per-table
-		// path answers, one short statement each, and the result says so.
+		// metadata; while heavy statements hold a shared warehouse that step
+		// alone can take minutes, with single-table statements still answering
+		// in under a second. So the union gets a budget; past it the statement
+		// is cancelled (awaitSQLResult cancels it when the context ends, while
+		// it waits and while it polls) and the per-table path answers, one
+		// short statement each, and the result says so.
 		uctx, ucancel := context.WithTimeout(ctx, cdcFreshnessUnionBudget)
 		rows, qerr := runStatementRows(uctx, sm, strings.Join(parts, " UNION ALL "))
 		ucancel()
@@ -1544,8 +1694,9 @@ type cdcParityResult struct {
 	Checked int              `json:"checked"`
 	Matched int              `json:"matched"`
 	// Unchecked counts the requested tables that could not be compared (a
-	// count failed on either side, or the table is not one of this
-	// deployment's); each is listed in Tables with its error.
+	// count failed on either side, the deduplicated view does not exist yet,
+	// or the table is not one of this deployment's); each is listed in Tables
+	// with its error.
 	Unchecked int    `json:"unchecked"`
 	AllMatch  bool   `json:"all_match"`
 	Error     string `json:"error,omitempty"`
@@ -1558,17 +1709,35 @@ func parityAllMatch(checked, matched, unchecked int) bool {
 	return checked > 0 && unchecked == 0 && matched == checked
 }
 
+// cdcTableParity is one table's comparison. A row with an error was not
+// compared: its counts are not readings.
 type cdcTableParity struct {
 	Table     string `json:"table"`
 	PGRows    int64  `json:"pg_rows"`
 	DeltaRows int64  `json:"delta_rows"`
 	Match     bool   `json:"match"`
-	// ViewMissing is set when the deduplicated view did not exist yet and the
-	// raw table was counted instead: the views pass creates v_bg_<table> on
-	// its next tick after a table is seeded for the first time, so a fresh
-	// table is counted rather than reported as empty.
+	// ViewMissing is set when the deduplicated view does not exist yet: the
+	// views pass creates v_bg_<table> on its next tick after a table is seeded
+	// for the first time. Such a table is not compared; RawRows carries the raw
+	// table's row count for information.
 	ViewMissing bool   `json:"view_missing,omitempty"`
+	RawRows     *int64 `json:"raw_rows,omitempty"`
 	Error       string `json:"error,omitempty"`
+}
+
+// markViewMissing records a table whose deduplicated view does not exist yet.
+// It is not compared and carries an error, so it counts as unchecked: the raw
+// table holds every version of a key, and its row count can equal the source's
+// while the deduplicated data differs. The raw count is kept for information
+// when it could be read.
+func (row *cdcTableParity) markViewMissing(rawRows int64, rawErr error) {
+	row.ViewMissing = true
+	row.Error = "the deduplicated view does not exist yet: not compared"
+	if rawErr != nil {
+		row.Error += "; raw count: " + rawErr.Error()
+		return
+	}
+	row.RawRows = &rawRows
 }
 
 // isMissingObjectError reports a Databricks "table or view not found" failure.
@@ -1638,7 +1807,7 @@ func (mod *Service) cdcScriptParityActivity(ctx context.Context, args cdcScriptT
 			res.Tables = append(res.Tables, row)
 			continue
 		}
-		if qerr := srcPool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{t}.Sanitize()).Scan(&row.PGRows); qerr != nil {
+		if qerr := srcPool.QueryRow(ctx, "SELECT count(*) FROM "+pgx.Identifier{cdcSourceSchema, t}.Sanitize()).Scan(&row.PGRows); qerr != nil {
 			row.Error = "source count: " + qerr.Error()
 			res.Tables = append(res.Tables, row)
 			continue
@@ -1653,23 +1822,22 @@ func (mod *Service) cdcScriptParityActivity(ctx context.Context, args cdcScriptT
 			res.Tables = append(res.Tables, row)
 			continue
 		}
-		rows, qerr := runStatementRows(ctx, sm, "SELECT count(*) FROM "+sm.fullTableName("v_bg_"+t))
+		n, qerr := statementCount(ctx, sm, "SELECT count(*) FROM "+sm.fullTableName("v_bg_"+t))
 		if qerr != nil && isMissingObjectError(qerr) {
 			// The dedup view is created by the views pass after the first seed
-			// of a table; until then the raw table is the only count there is.
-			row.ViewMissing = true
-			rows, qerr = runStatementRows(ctx, sm, "SELECT count(*) FROM "+sm.fullTableName(t))
+			// of a table. Until then the table is not compared; the raw table
+			// is counted for information only.
+			raw, rerr := statementCount(ctx, sm, "SELECT count(*) FROM "+sm.fullTableName(t))
+			row.markViewMissing(raw, rerr)
+			res.Tables = append(res.Tables, row)
+			continue
 		}
 		if qerr != nil {
 			row.Error = "delta count: " + qerr.Error()
 			res.Tables = append(res.Tables, row)
 			continue
 		}
-		if len(rows) > 0 && len(rows[0]) > 0 {
-			if n, ok := cellInt64(rows[0][0]); ok {
-				row.DeltaRows = n
-			}
-		}
+		row.DeltaRows = n
 		row.Match = row.PGRows == row.DeltaRows
 		res.Checked++
 		if row.Match {
@@ -1708,27 +1876,30 @@ type cdcCredentialStatus struct {
 	NearestCredential     string `json:"nearest_credential"`
 }
 
-// parseExpiry accepts RFC 3339 or a plain date and returns the time, or zero.
-func parseExpiry(v string) time.Time {
+// parseExpiry accepts RFC 3339 or a plain date. An empty value is "not set":
+// the zero time and no error. A value in any other form is an error, which
+// the configuration's Validate reports at start with the key's name.
+func parseExpiry(v string) (time.Time, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
-		return time.Time{}
+		return time.Time{}, nil
 	}
 	for _, layout := range []string{time.RFC3339, "2006-01-02"} {
 		if t, err := time.Parse(layout, v); err == nil {
-			return t
+			return t, nil
 		}
 	}
-	return time.Time{}
+	return time.Time{}, fmt.Errorf("%q is neither an RFC 3339 time nor a YYYY-MM-DD date", v)
 }
 
-// daysLeft is the whole days from now to t, negative once t is past, and nil
-// when t is not known.
+// daysLeft is the whole days from now to t, rounded down, and nil when t is
+// not known: 0 for a credential that expires within a day, -1 for one that
+// expired less than a day ago, so an expired credential never reads as valid.
 func daysLeft(now, t time.Time) *int64 {
 	if t.IsZero() {
 		return nil
 	}
-	d := int64(t.Sub(now).Hours() / 24)
+	d := int64(math.Floor(t.Sub(now).Hours() / 24))
 	return &d
 }
 
@@ -1748,6 +1919,14 @@ func nearestExpiry(pat, sp *int64) (*int64, string) {
 func (mod *Service) cdcScriptCredentialStatusActivity(ctx context.Context, _ cdcScriptNoArgs) (*cdcCredentialStatus, error) {
 	now := time.Now().UTC()
 	res := &cdcCredentialStatus{CheckedAt: now.Format(time.RFC3339), PATSource: "token API", SPSecretSource: "configuration", SPClientID: mod.cfg.DatabricksClientID}
+	patConfigured, err := parseExpiry(mod.cfg.DatabricksPATExpiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("databricks_pat_expires_at: %w", err)
+	}
+	spExpiry, err := parseExpiry(mod.cfg.DatabricksClientSecretExpiresAt)
+	if err != nil {
+		return nil, fmt.Errorf("databricks_client_secret_expires_at: %w", err)
+	}
 	ctrl := newCDCController(mod.cfg, mod.pool, mod.logger)
 	defer ctrl.close()
 	sm, err := newSchemaManager(ctrl.databricksConfig(), ctrl.mc.DatabricksPAT, ctrl.logger)
@@ -1758,9 +1937,9 @@ func (mod *Service) cdcScriptCredentialStatusActivity(ctx context.Context, _ cdc
 	if terr != nil {
 		res.PATError = terr.Error()
 		res.AuthError = isAuthError(terr)
-		if t := parseExpiry(mod.cfg.DatabricksPATExpiresAt); !t.IsZero() {
-			res.PATNearestExpiry = t.Format(time.RFC3339)
-			res.PATDaysLeft = daysLeft(now, t)
+		if !patConfigured.IsZero() {
+			res.PATNearestExpiry = patConfigured.Format(time.RFC3339)
+			res.PATDaysLeft = daysLeft(now, patConfigured)
 			res.PATSource = "configuration (token API not readable)"
 		}
 	} else {
@@ -1780,9 +1959,9 @@ func (mod *Service) cdcScriptCredentialStatusActivity(ctx context.Context, _ cdc
 			res.PATDaysLeft = daysLeft(now, nearest)
 		}
 	}
-	if t := parseExpiry(mod.cfg.DatabricksClientSecretExpiresAt); !t.IsZero() {
-		res.SPSecretExpiresAt = t.Format(time.RFC3339)
-		res.SPSecretDaysLeft = daysLeft(now, t)
+	if !spExpiry.IsZero() {
+		res.SPSecretExpiresAt = spExpiry.Format(time.RFC3339)
+		res.SPSecretDaysLeft = daysLeft(now, spExpiry)
 	} else {
 		res.SPSecretSource = "not configured"
 	}
@@ -1793,15 +1972,7 @@ func (mod *Service) cdcScriptCredentialStatusActivity(ctx context.Context, _ cdc
 // deltaTableCount counts the objects of the module's Delta schema through the
 // catalog's information schema (one statement, whatever the table count).
 func deltaTableCount(ctx context.Context, sm *schemaManager) (int64, error) {
-	rows, err := runStatementRows(ctx, sm, fmt.Sprintf("SELECT count(*) FROM `%s`.information_schema.tables WHERE table_schema = '%s'", sm.cfg.DatabricksCatalog, sm.cfg.DatabricksSchema))
-	if err != nil {
-		return 0, err
-	}
-	if len(rows) == 0 || len(rows[0]) == 0 {
-		return 0, nil
-	}
-	n, _ := cellInt64(rows[0][0])
-	return n, nil
+	return statementCount(ctx, sm, fmt.Sprintf("SELECT count(*) FROM `%s`.information_schema.tables WHERE table_schema = '%s'", sm.cfg.DatabricksCatalog, sm.cfg.DatabricksSchema))
 }
 
 // --- registration and the Starlark dictionary --------------------------------
@@ -1928,7 +2099,7 @@ func (mod *Service) StarDict() scriptrt.StarDict {
 				return dictResult(ctx, fns.status(ctx, cdcScriptNoArgs{}))
 			}),
 		"cdc_slot": scriptrt.MakeStarFn("The configured replication slot's row on the source (presence, active, wal_status, LSNs, retained bytes against the watchdog budget) and whether a manager runs (read-only).", none,
-			ret("dict: {slot_name, present, active, wal_status, restart_lsn, confirmed_flush_lsn, current_wal_lsn, retained_bytes, budget_bytes, budget_used_pct, max_idle_seconds, manager_running}"),
+			ret("dict: {slot_name, present, active, wal_status, restart_lsn, confirmed_flush_lsn, current_wal_lsn, retained_bytes, budget_bytes, budget_used_pct, max_idle_seconds, manager_running (None when the manager's state could not be read), workflow_state_error (why, in that case)}"),
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.slot(ctx, cdcScriptNoArgs{}))
 			}),
@@ -1949,33 +2120,33 @@ func (mod *Service) StarDict() scriptrt.StarDict {
 			}),
 		"cdc_parity": scriptrt.MakeStarFn("Row-count parity between source tables and their deduplicated Delta views (v_bg_<table>), with the module's own credentials; an empty list means every configured table (read-only; meaningful when the pipeline is quiescent).",
 			[]scriptrt.Param{{Name: "tables", Doc: "Source table names to compare; empty for all configured tables.", Optional: true, Default: []string{}}},
-			ret("dict: {tables: [{table, pg_rows, delta_rows, match, view_missing, error}], checked, matched, unchecked, all_match}; all_match is true only when every requested table was compared and matched (unchecked counts the tables whose row carries an error); view_missing marks a table counted from its raw table because the dedup view did not exist yet"),
+			ret("dict: {tables: [{table, pg_rows, delta_rows, match, view_missing, raw_rows, error}], checked, matched, unchecked, all_match}; all_match is true only when every requested table was compared and matched (unchecked counts the tables whose row carries an error); view_missing marks a table whose dedup view does not exist yet: it is not compared and counts as unchecked, and raw_rows is its raw table's row count, for information only"),
 			func(ctx workflow.Context, tables []string) (map[string]any, error) {
 				return dictResult(ctx, fns.parity(ctx, cdcScriptTablesArgs{Tables: tables}))
 			}),
-		"cdc_compaction_status": scriptrt.MakeStarFn("The history compaction's state for a Delta schema, from the compaction job's own state table (never the raw tables): OK, STALE (the daily job has not observed the schema for 36 h), WAITING (no cutoff yet), WINDOW_NOT_KEPT (a hot table the last pass did not stamp: its statements failed), RUNNING, NOT_COVERED or NOT_CONFIGURED, with the numbers behind it (read-only).",
+		"cdc_compaction_status": scriptrt.MakeStarFn("The history compaction's state for a Delta schema, from the compaction job's own state table (never the raw tables): OK, STALE (the daily job has not observed the schema for 36 h), WAITING (no cutoff yet), WINDOW_NOT_KEPT (a hot table the last pass did not stamp: its statements failed), RUNNING, NOT_COVERED, NOT_CONFIGURED or UNKNOWN (a statement of the read failed, or a hot table's old row carries a skip reason that cannot tell a skip from a failure), with the numbers behind it (read-only).",
 			[]scriptrt.Param{{Name: "schema", Doc: "The Delta schema to look at; empty for the module's own.", Optional: true, Default: ""}},
-			ret("dict: {state_table, catalog, schema, state, reason, schema_row, updated_at, updated_ago_hours, cutoff_lsn, max_lsn_now, observations, rows_observed, last_reason, tables_visited, tables_compacted_last_pass, rewrites_total, last_compacted_at, last_compacted_ago_hours, hot_tables: [{table, last_action, last_reason, updated_at, compacted_at, missed_last_pass}], hot_tables_missed_last_pass (a hot table the last pass did not stamp; a table the job skips before its statements run, empty or unkeyed, is not counted), hot_tables_absent (no row at all: never seen with data on this deployment, never a missed pass), running, lock_holder, lock_expires_at, error}"),
+			ret("dict: {state_table, catalog, schema, state, reason, schema_row, updated_at, updated_ago_hours, cutoff_lsn, max_lsn_now, observations, rows_observed, last_reason, tables_visited, tables_compacted_last_pass, rewrites_total, last_compacted_at, last_compacted_ago_hours, hot_tables: [{table, last_action, last_reason, updated_at, compacted_at, missed_last_pass, last_pass_unknown}], hot_tables_missed_last_pass (a hot table the last pass did not stamp), hot_tables_last_pass_unknown (not stamped either, but the row's last reason is a skip the job decides before its statements run, an empty or unkeyed table, recorded by an earlier pass: still skipped or failed since, the row cannot say), hot_tables_absent (no row at all: never seen with data on this deployment, never a missed pass), running, lock_holder, lock_expires_at, error}"),
 			func(ctx workflow.Context, schema string) (map[string]any, error) {
 				return dictResult(ctx, fns.compaction(ctx, cdcScriptSchemaArgs{Schema: schema}))
 			}),
 		"cdc_credential_status": scriptrt.MakeStarFn("Days left on the module's own Databricks credentials, for the credential-lifecycle reminder: the PAT's nearest expiry from the token API (the caller's tokens; the API does not say which is in use) and the SP secret's expiry from the deployment's configuration; nothing is rotated and no credential value is returned (read-only).",
 			nil,
-			ret("dict: {checked_at, pat_tokens, pat_nearest_expiry, pat_days_left, pat_source, pat_error, auth_error, sp_client_id, sp_secret_expires_at, sp_secret_days_left, sp_secret_source, nearest_expiry_days_left, nearest_credential}; a days_left value is None when the expiry is not known and negative when the credential already expired"),
+			ret("dict: {checked_at, pat_tokens, pat_nearest_expiry, pat_days_left, pat_source, pat_error, auth_error, sp_client_id, sp_secret_expires_at, sp_secret_days_left, sp_secret_source, nearest_expiry_days_left, nearest_credential}; a days_left value is None when the expiry is not known and negative when the credential already expired (-1 within the first day after the expiry)"),
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.credentials(ctx, cdcScriptNoArgs{}))
 			}),
-		"cdc_prepare_source": scriptrt.MakeStarFn("Start the prepare-source workflow (publication, replica identity) for the caller's tenant. Mutating: refused while any pipeline workflow runs.", none,
+		"cdc_prepare_source": scriptrt.MakeStarFn("Start the prepare-source workflow (publication, replica identity) for the caller's tenant. Mutating: refused while any pipeline workflow runs; a prepare-source that already runs is reported with started false and its ids.", none,
 			ret("dict: {started, workflow_id, run_id, refused, message}"),
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.prepareSource(ctx, cdcScriptNoArgs{}))
 			}),
-		"cdc_start": scriptrt.MakeStarFn("Start the cdc-manager without looking at the state first: with no manifest (or a manifest with neither a complete seed nor a consistent point) it bootstraps, which truncates the raw tables and re-seeds; on an intact manifest and slot it continues that run (cdc_resume starts only in that case); a running manager is reported, not restarted. Mutating, high tier.", none,
+		"cdc_start": scriptrt.MakeStarFn("Start the cdc-manager without looking at the state first: with no manifest (or a manifest with neither a complete seed nor a consistent point) it bootstraps, which truncates the raw tables and re-seeds; on an intact manifest and slot it continues that run (cdc_resume starts only in that case); a running manager is reported with started false and its ids, not restarted. Mutating, high tier.", none,
 			ret("dict: {started, workflow_id, run_id, refused, message}"),
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.start(ctx, cdcScriptNoArgs{}))
 			}),
-		"cdc_resume": scriptrt.MakeStarFn("Start the cdc-manager only on a run it will continue: a manifest that is not a pending repair, with its slot present and its WAL not lost, and either a complete seed (the manager restarts the consumers and watches) or a consistent point (it finishes the seed). Any other state is refused with what a start would do there instead, and a manager that already runs is reported with started false; nothing is truncated and no slot is created or dropped. Mutating.", none,
+		"cdc_resume": scriptrt.MakeStarFn("Start the cdc-manager only on a run it will continue: a manifest that is not a pending repair, with its slot present and its WAL not lost, and either a complete seed (the manager restarts the consumers and watches) or a consistent point (it finishes the seed). Any other state is refused with what a start would do there instead, and a manager that already runs is reported with started false, and one whose state could not be read is refused; the manager is started resume-only, so it fails instead of bootstrapping when the run is gone by the time it looks (a full stop in between); nothing is truncated and no slot is created or dropped. Mutating.", none,
 			ret("dict: {started, workflow_id, run_id, cdc_run_id, epoch, refused, message}"),
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.resume(ctx, cdcScriptNoArgs{}))
@@ -1985,12 +2156,12 @@ func (mod *Service) StarDict() scriptrt.StarDict {
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.stop(ctx, cdcScriptNoArgs{}))
 			}),
-		"cdc_repair": scriptrt.MakeStarFn("Start the slot-loss repair for the run the manager stopped (needs the stopped-run record and cdc_repair_enabled). Mutating.", none,
+		"cdc_repair": scriptrt.MakeStarFn("Start the slot-loss repair for the run the manager stopped (needs the stopped-run record and cdc_repair_enabled); refused, with the running execution's ids, while the manager or a repair runs. Mutating.", none,
 			ret("dict: {started, workflow_id, run_id, cdc_run_id, epoch, refused, message}"),
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.repair(ctx, cdcScriptNoArgs{}))
 			}),
-		"cdc_drop_slot_remnant": scriptrt.MakeStarFn("Drop the configured slot only when PostgreSQL reports its WAL lost, or when nothing attends it (no walsender holds it and neither the manager nor the stager runs); an attended slot, or one whose workflows' state could not be read, is refused. Mutating, high tier.", none,
+		"cdc_drop_slot_remnant": scriptrt.MakeStarFn("Drop the configured slot only when PostgreSQL reports its WAL lost, or when nothing attends it (no walsender holds it and neither the manager nor the stager runs); an attended slot, or one whose workflows' state could not be read, is refused. A lost slot is dropped whatever holds it; an unattended one only while it is still inactive, so one a walsender attaches to after the check is refused, not dropped. Mutating, high tier.", none,
 			ret("dict: {slot_name, present, active, wal_status, manager_running, stager_running, workflow_state_error, allowed, reason, dropped}"),
 			func(ctx workflow.Context) (map[string]any, error) {
 				return dictResult(ctx, fns.dropSlotRemnant(ctx, cdcScriptNoArgs{}))

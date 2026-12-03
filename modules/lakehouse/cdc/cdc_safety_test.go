@@ -5,8 +5,12 @@ package cdc
 
 import (
 	"crypto/rand"
+	"errors"
+	"fmt"
 	"net/url"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestValidateReplicationDSN(t *testing.T) {
@@ -141,5 +145,39 @@ func TestQueryDSN(t *testing.T) {
 				t.Error("queryDSN changed a URL without replication")
 			}
 		})
+	}
+}
+
+// The outcome of the drop-only-while-inactive statement, read against the
+// slot's row afterwards: gone is dropped; still present because the statement
+// matched no row, or because the drop found the slot in use, is held (a
+// refusal, not an error); still present after any other failure is an error.
+func TestInactiveDropOutcome(t *testing.T) {
+	inUse := &pgconn.PgError{Code: "55006", Message: `replication slot "s" is active for PID 42`}
+	denied := &pgconn.PgError{Code: "42501", Message: "permission denied"}
+	present := slotObs{exists: true, active: true, walStatus: "reserved"}
+	for _, tc := range []struct {
+		name    string
+		dropErr error
+		after   slotObs
+		dropped bool
+		held    bool
+		wantErr bool
+	}{
+		{"dropped, or already gone", nil, slotObs{}, true, false, false},
+		{"gone although the statement failed", errors.New("connection reset"), slotObs{}, true, false, false},
+		{"active when the row was read: no row matched", nil, present, false, true, false},
+		{"acquired between the row's read and the drop", inUse, present, false, true, false},
+		{"in use, wrapped", fmt.Errorf("exec: %w", inUse), present, false, true, false},
+		{"another failure, slot still present", denied, slotObs{exists: true, walStatus: "reserved"}, false, false, true},
+		{"a transport failure, slot still present", errors.New("connection reset"), slotObs{exists: true, walStatus: "reserved"}, false, false, true},
+	} {
+		dropped, held, err := inactiveDropOutcome("s", tc.dropErr, tc.after)
+		if dropped != tc.dropped || held != tc.held || (err != nil) != tc.wantErr {
+			t.Errorf("%s: dropped=%v held=%v err=%v, want dropped=%v held=%v error=%v", tc.name, dropped, held, err, tc.dropped, tc.held, tc.wantErr)
+		}
+		if tc.wantErr && !errors.Is(err, tc.dropErr) {
+			t.Errorf("%s: the error does not wrap the statement's: %v", tc.name, err)
+		}
 	}
 }

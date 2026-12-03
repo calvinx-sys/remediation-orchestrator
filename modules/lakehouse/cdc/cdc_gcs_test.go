@@ -128,6 +128,8 @@ func TestValidateRequiredCDCFields(t *testing.T) {
 		{"both selectors", func(mc *ModuleConfig) { mc.CDCSourceTables = []string{"t"} }, "mutually exclusive"},
 		{"negative cap", func(mc *ModuleConfig) { mc.CDCChangeLogMaxBytes = -1 }, "cdc_changelog_max_bytes"},
 		{"negative slot budget", func(mc *ModuleConfig) { mc.CDCSlotBudgetBytes = -1 }, "cdc_slot_budget_bytes"},
+		{"malformed SP secret expiry", func(mc *ModuleConfig) { mc.DatabricksClientSecretExpiresAt = "26 Oct 2027" }, "databricks_client_secret_expires_at"},
+		{"malformed PAT expiry", func(mc *ModuleConfig) { mc.DatabricksPATExpiresAt = "next year" }, "databricks_pat_expires_at"},
 	}
 	for _, c := range cases {
 		mc := base()
@@ -142,5 +144,12 @@ func TestValidateRequiredCDCFields(t *testing.T) {
 	mc.DatabricksSchema = "shared"
 	if err := mc.Validate(); err != nil {
 		t.Errorf("shared-schema fallback must validate, got %v", err)
+	}
+	// Both layouts of a credential expiry validate; not set does too (base).
+	mc = base()
+	mc.DatabricksClientSecretExpiresAt = "2027-10-26"
+	mc.DatabricksPATExpiresAt = "2027-10-26T00:00:00Z"
+	if err := mc.Validate(); err != nil {
+		t.Errorf("well-formed credential expiries must validate, got %v", err)
 	}
 }

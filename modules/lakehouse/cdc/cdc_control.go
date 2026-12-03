@@ -39,6 +39,10 @@ type cdcController struct {
 	// running" (it runs under the manager's own workflow id), so this is how it
 	// tells a slot a live stager holds from an unattended remnant.
 	stagerRunning bool
+	// stagerStateErr is set instead when that state could not be read. The
+	// begin step then refuses the repair where its decision rests on the state:
+	// an unanswered read is never "the stager does not run".
+	stagerStateErr error
 }
 
 func newCDCController(mc *ModuleConfig, pool *pgxpool.Pool, logger *slog.Logger) *cdcController {

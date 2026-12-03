@@ -285,11 +285,12 @@ func pendingManifestSlotUsable(obs slotObs) bool {
 // remnantDecision is the begin step's rule for the slot it finds before it
 // writes anything. A lost slot is dropped whatever is attached (it can never
 // stream again); a present, inactive slot with no cdc-stager running is the
-// stopped run's unattended remnant and is dropped; a slot a walsender holds, or
-// one whose stager workflow still runs, refuses the repair (a live stager
-// streams through it; the begin step never terminates one). "No manager
-// running" is not usable here: the repair itself runs under the manager's
-// workflow id, so the begin activity passes the stager's state in instead.
+// stopped run's unattended remnant and is dropped, but only while it stays
+// inactive (dropSlotIfInactive); a slot a walsender holds, or one whose stager
+// workflow still runs, refuses the repair (a live stager streams through it;
+// the begin step never terminates one). "No manager running" is not usable
+// here: the repair itself runs under the manager's workflow id, so the begin
+// activity passes the stager's state in instead.
 func remnantDecision(obs slotObs, stagerRunning bool) (drop bool, refuse bool, kind string) {
 	switch {
 	case !obs.exists:
@@ -301,6 +302,15 @@ func remnantDecision(obs slotObs, stagerRunning bool) (drop bool, refuse bool, k
 	default:
 		return true, false, "unattended"
 	}
+}
+
+// remnantRestsOnStager says whether remnantDecision's answer for this slot
+// depends on the cdc-stager's state: only a present slot that is neither lost
+// nor held by a walsender is told from an unattended remnant by it. When that
+// state could not be read for such a slot, the begin step refuses the repair
+// instead of taking the stager for stopped.
+func remnantRestsOnStager(obs slotObs) bool {
+	return obs.exists && obs.walStatus != "lost" && !obs.active
 }
 
 // prepareRepairEnvironment — COPIED from prepareEnvironment (cdc_control.go),
@@ -540,7 +550,11 @@ func (c *cdcController) repairCleanup(ctx context.Context) error {
 // changes nothing on the source, the begin step's original invariant. Then: a slot the stopped run left behind — invalidated to
 // wal_status=lost by a failover or a node cycle, or unattended now that the
 // manager stopped — is dropped; a slot a walsender holds, or whose stager still
-// runs, refuses the repair (remnantDecision). Then the publication is rebuilt
+// runs, refuses the repair (remnantDecision). A lost slot is dropped whatever
+// is attached; an unattended one only while it is still inactive, so a
+// walsender that attaches after the observation refuses the repair too, and a
+// stager state that could not be read refuses the repair instead of passing
+// for "no stager runs". Then the publication is rebuilt
 // by the controller code prepare-source runs (not its workflow, whose guard
 // refuses while any pipeline workflow runs, and the repair is one), so tables
 // added at the source since the run began are published; having no raw Delta
@@ -576,14 +590,33 @@ func (c *cdcController) reconcileSourceForRepair(ctx context.Context, cs cdcStor
 	if err != nil {
 		return err
 	}
+	if c.stagerStateErr != nil && remnantRestsOnStager(obs) {
+		// A refusal, not a retryable error: retries that run out end in the
+		// repair's cleanup, which drops the slot, and this slot may be a live
+		// stager's. Nothing was changed, so the repair can be started again.
+		return repairRefused(fmt.Sprintf("slot %q is present and inactive, and whether the cdc-stager workflow runs could not be read (%v): the slot is not taken for an unattended remnant and nothing was changed; start the repair again once the workflow state can be read", c.mc.CDCSlotName, c.stagerStateErr))
+	}
 	drop, refuse, kind := remnantDecision(obs, c.stagerRunning)
 	if refuse {
 		return repairRefused(fmt.Sprintf("slot %q is held (active walsender, or the cdc-stager workflow still runs): a live stager streams through it, so this is not a stopped run — wait for the manager's stop to finish, or POST /lakehouse/cdc/stop", c.mc.CDCSlotName))
 	}
 	if drop {
-		gone, derr := evictAndDropSlot(ctx, srcPool, c.mc.CDCSlotName)
-		if !gone {
-			return fmt.Errorf("drop the stopped run's %s slot %q before the repair: %w", kind, c.mc.CDCSlotName, derr)
+		if kind == "lost" {
+			gone, derr := evictAndDropSlot(ctx, srcPool, c.mc.CDCSlotName)
+			if !gone {
+				return fmt.Errorf("drop the stopped run's %s slot %q before the repair: %w", kind, c.mc.CDCSlotName, derr)
+			}
+		} else {
+			// Unattended when it was observed: no walsender is terminated for
+			// it. One that attached since is a consumer streaming through the
+			// slot, which refuses the repair like a slot held from the start.
+			_, held, derr := dropSlotIfInactive(ctx, srcPool, c.mc.CDCSlotName)
+			if derr != nil {
+				return fmt.Errorf("drop the stopped run's %s slot %q before the repair: %w", kind, c.mc.CDCSlotName, derr)
+			}
+			if held {
+				return repairRefused(fmt.Sprintf("slot %q became active before it could be dropped: a walsender attached after the check, so a consumer streams through it and nothing was changed — wait for the manager's stop to finish, or POST /lakehouse/cdc/stop", c.mc.CDCSlotName))
+			}
 		}
 		c.logger.Warn("CDC repair: dropped the slot the stopped run left behind",
 			slog.String("slot", c.mc.CDCSlotName), slog.String("kind", kind), slog.String("wal_status", obs.walStatus))

@@ -21,6 +21,7 @@ package cdc
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -119,6 +120,46 @@ func evictAndDropSlot(ctx context.Context, pool *pgxpool.Pool, slot string) (boo
 		lastErr = fmt.Errorf("slot %s still present after drop attempts", slot)
 	}
 	return false, lastErr
+}
+
+// pgObjectInUse is the SQLSTATE pg_drop_replication_slot raises on a slot a
+// backend holds.
+const pgObjectInUse = "55006"
+
+// dropSlotIfInactive drops the slot only while no walsender holds it, in one
+// statement, and never terminates a backend. It is for a slot judged
+// unattended by a check made earlier: a walsender that attached since means a
+// consumer streams through the slot, so the drop is refused (held) instead of
+// forced. The WHERE clause skips a slot that is active when the row is read,
+// and pg_drop_replication_slot fails with object_in_use on one acquired after
+// that, so a held slot is never removed. A missing slot counts as dropped, as
+// in evictAndDropSlot.
+func dropSlotIfInactive(ctx context.Context, pool *pgxpool.Pool, slot string) (dropped, held bool, err error) {
+	_, dropErr := pool.Exec(ctx,
+		"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=$1 AND NOT active", slot)
+	after, obsErr := slotObservation(ctx, pool, slot)
+	if obsErr != nil {
+		return false, false, fmt.Errorf("drop inactive slot %s: outcome not verified: %w", slot, errors.Join(dropErr, obsErr))
+	}
+	return inactiveDropOutcome(slot, dropErr, after)
+}
+
+// inactiveDropOutcome reads the result of dropSlotIfInactive's statement
+// against the slot's row afterwards. A slot that is gone is dropped. One still
+// present after a statement that matched no row (it was active), or that
+// failed with object_in_use (a walsender acquired it between the row's read
+// and the drop), is held. One still present after any other failure is an
+// error.
+func inactiveDropOutcome(slot string, dropErr error, after slotObs) (dropped, held bool, err error) {
+	var pgErr *pgconn.PgError
+	switch {
+	case !after.exists:
+		return true, false, nil
+	case dropErr == nil, errors.As(dropErr, &pgErr) && pgErr.Code == pgObjectInUse:
+		return false, true, nil
+	default:
+		return false, false, fmt.Errorf("drop inactive slot %s: %w", slot, dropErr)
+	}
 }
 
 // cleanupCDC drops the run's replication slot. The first return value reports

@@ -181,7 +181,10 @@ func (sm *schemaManager) listTokens(ctx context.Context) ([]tokenInfo, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, fmt.Errorf("token list: read body: %w", err)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("token list: HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
@@ -307,6 +310,12 @@ func (sm *schemaManager) awaitSQLResult(ctx context.Context, result *sqlStatemen
 		req.Header.Set("Authorization", "Bearer "+sm.pat)
 		resp, err := sm.client.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				// The caller's context ended during the poll request: the
+				// statement is abandoned here as in the wait above, so it is
+				// cancelled here too.
+				sm.cancelStatement(result.StatementID)
+			}
 			return nil, fmt.Errorf("SQL poll request failed: %w", err)
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -380,7 +389,7 @@ func (sm *schemaManager) loadExistingColumns(ctx context.Context, table string) 
 	for _, row := range resp.Result.DataArray {
 		if len(row) > 0 {
 			colName, ok := row[0].(string)
-			if ok && !strings.HasPrefix(colName, "#") {
+			if ok && colName != "" && !strings.HasPrefix(colName, "#") {
 				cols[colName] = true
 			}
 			if !ok || colName == "" || strings.HasPrefix(colName, "#") {

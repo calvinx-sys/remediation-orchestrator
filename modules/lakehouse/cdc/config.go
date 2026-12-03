@@ -248,6 +248,17 @@ func (mc ModuleConfig) Validate() error {
 		if mc.CDCMaxRecordBytes < 0 {
 			return fmt.Errorf("cdc_max_record_bytes must be >= 0 (0 = default %d), got %d", cdcDefaultMaxRecordBytes, mc.CDCMaxRecordBytes)
 		}
+		// A credential expiry that is set must parse (RFC 3339 or YYYY-MM-DD):
+		// a malformed date would read as "expiry not known" in the credential
+		// status. Not set is valid.
+		for _, expiry := range []struct{ key, value string }{
+			{"databricks_client_secret_expires_at", mc.DatabricksClientSecretExpiresAt},
+			{"databricks_pat_expires_at", mc.DatabricksPATExpiresAt},
+		} {
+			if _, err := parseExpiry(expiry.value); err != nil {
+				return fmt.Errorf("%s: %w", expiry.key, err)
+			}
+		}
 	}
 	return nil
 }
