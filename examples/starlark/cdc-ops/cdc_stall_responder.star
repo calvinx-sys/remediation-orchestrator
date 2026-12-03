@@ -4,7 +4,7 @@
 """CDC stall responder (program 4 of the cdc-ops script bundle): the decision path for a stalled applier.
 
 One run reads the pipeline, the slot and Delta liveness, compares them with the environment's thresholds,
-and decides what a stall needs (class cdc-stall-response, a proposal beside the catalogue's five classes):
+and decides what a stall needs (class cdc-stall-response, a proposal beside the five decision classes):
 RESTART_PODS when the applier does not advance although the stream is alive and a credential refresh newer
 than the pods is confirmed; ESCALATE when the refresh is not confirmed, when the stall has another face, or
 when the environment cannot restart anything; WAIT right after a restart; NO_ACTION when nothing stalls. The
@@ -30,6 +30,7 @@ CHOICES = {
     "NO_ACTION": "Nothing stalls: no activity fails again and again, the applier advances and retention is within the thresholds.",
 }
 
+# The defaults of the entrypoint's three threshold arguments, in one place.
 THRESHOLDS = {
     "lagging_bytes_behind": 64 * 1024 * 1024,
     "lagging_budget_fraction": 0.2,
@@ -139,7 +140,7 @@ def slot_row():
     """The replication slot's row (present, active, wal_status, retained bytes against the budget), through lakehouse.cdc_slot() (read-only).
 
     Returns:
-        dict: {slot_name, present, active, wal_status, retained_bytes, budget_bytes, budget_used_pct, manager_running}
+        dict: {slot_name, present, active, wal_status, retained_bytes, budget_bytes, budget_used_pct, manager_running (None when the manager's state could not be read), workflow_state_error (why, in that case)}
     """
     r = lakehouse.cdc_slot()
     kv.set("cdc_stall", param("ctx", "env") + "/slot_row", r)
@@ -220,7 +221,7 @@ def verify_slot():
     b = lakehouse.cdc_slot()
     return {"present": b.get("present"), "active": b.get("active"), "retained_before": a.get("retained_bytes", 0), "retained_after": b.get("retained_bytes", 0), "draining": b.get("retained_bytes", 0) < a.get("retained_bytes", 0)}
 
-def cdc_stall_responder(env = "test-rig", kind = "test-rig", production = False, secret_refresh_confirmed = False, repair_begin_running = False, recent_restart = False, lagging_bytes_behind = 67108864, lagging_budget_fraction = 0.2, stalled_budget_fraction = 0.5, read_only = False):
+def cdc_stall_responder(env = "test-rig", kind = "test-rig", production = False, secret_refresh_confirmed = False, repair_begin_running = False, recent_restart = False, lagging_bytes_behind = THRESHOLDS["lagging_bytes_behind"], lagging_budget_fraction = THRESHOLDS["lagging_budget_fraction"], stalled_budget_fraction = THRESHOLDS["stalled_budget_fraction"], read_only = False):
     """Run the CDC stall responder for one environment.
 
     Args:

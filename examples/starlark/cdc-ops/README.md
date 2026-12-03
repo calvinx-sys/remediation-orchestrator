@@ -19,13 +19,13 @@ policy data and in the programs' `env` and `kind` arguments is `test-rig`.
 | `cdc_triage.star` | 1, health and cause triage | `cdc-health-triage`, then `cdc-cause-classification` (not for DRIFTED and COMPACTION_FAILED, nor for a stream the module reports blocked by a source TRUNCATE: the workflow sets those causes from the reading) | `pipeline_state` (with `retry_watch`: each pending activity's attempt count against the previous reading, and `stream_blocked`), `slot_row`, `freshness` (with `change_log_bytes`, the applier's backlog), `publication_diff` (with `type_mismatches`), `compaction` (the compaction job's state table: OK, STALE, WAITING, WINDOW_NOT_KEPT, RUNNING, NOT_COVERED; STALE or WINDOW_NOT_KEPT under a running stream is the verdict COMPACTION_FAILED, as drift under a running stream is DRIFTED; a stream verdict outranks both, the notice lists them beside it), `env_catalog`, `runbook`, `lessons`; stage 2 adds `evidence`, `budget_eta` | none |
 | `cdc_drift_heal.star` | 2, drift and views-flood heal | `cdc-drift-heal` | reads as above | `ensure_raw_table`, `prepare_source` |
 | `cdc_recovery.star` | 3, recovery of a stopped pipeline: RESUME (manifest and slot intact, only the manager gone: one start, nothing truncated), REPAIR (slot lost, the stopped-run record present), RESEED (neither, or a source TRUNCATE blocks the stream, the one state in which a pipeline whose manager runs is torn down) | `cdc-recovery-path` (stage A), then `cdc-change-verify` (stage C) | `pipeline_state`, `slot_row`, `preflight` (says which path the facts allow), `runbook`, `lessons`; stage B is workflow code (supervision of the start or the seed, no agent); stage C adds `verify_parity`, `freshness` | `resume_pipeline`, `start_repair`, `start_bootstrap`, `stop_pipeline`, `drop_slot_remnant`, `prepare_source`; the last three belong to RESEED only, and `stop_pipeline` and `drop_slot_remnant` refuse while the run can continue; `stop_pipeline` also refuses while the manager runs, unless the module reports the stream blocked by a source TRUNCATE |
-| `cdc_stall_responder.star` | 4, stalled applier | `cdc-stall-response` (a proposal beside the catalogue's five classes: RESTART_PODS, ESCALATE, WAIT, NO_ACTION) | `pipeline_state`, `slot_row`, `freshness`, `stall_facts` (thresholds, refresh confirmed, repair begin running, recent restart), `runbook`, `lessons`; `verify_slot` after a restart | `restart_pods` — **honest refusal only in this build**: on the compose test rig ("no pod in this environment") and on every kind where the Kubernetes action is not wired; the restart itself belongs to a Kubernetes environment under the environment owner's go |
-| `cdc_credentials.star` | 5, the reminder half | `credential-lifecycle` (ROTATE_NOW, ROTATE_SOON, PROPAGATE, OK) | `credential_status` (`lakehouse.cdc_credential_status`: PAT nearest expiry from the token API, SP secret expiry from configuration, days left; no credential value), `auth_probe`, `windows`, `runbook`, `lessons` | none (rotation stays a person's task; the other half of program 5 is by reference only) |
+| `cdc_stall_responder.star` | 4, stalled applier | `cdc-stall-response` (a proposal beside the five decision classes: RESTART_PODS, ESCALATE, WAIT, NO_ACTION) | `pipeline_state`, `slot_row`, `freshness`, `stall_facts` (thresholds, refresh confirmed, repair begin running, recent restart), `runbook`, `lessons`; `verify_slot` after a restart | `restart_pods` — **honest refusal only in this build**: on the compose test rig ("no pod in this environment") and on every kind where the Kubernetes action is not wired; the restart itself belongs to a Kubernetes environment under the environment owner's go |
+| `cdc_credentials.star` | 5, the reminder half | `credential-lifecycle` (ROTATE_NOW, ROTATE_SOON, PROPAGATE, UNKNOWN, OK) | `credential_status` (`lakehouse.cdc_credential_status`: PAT nearest expiry from the token API, SP secret expiry from configuration, days left; no credential value), `auth_probe`, `windows`, `runbook`, `lessons` | none (rotation stays a person's task; the other half of program 5 is by reference only) |
 | `cdc_schedule.star` | program 1 on a schedule (the status feed) | none of its own: the schedule's entry runs `cdc_triage` as a child workflow every hour with the environment's constants | none | none |
-| `cdc_probe.star` | drill harness, not a program | `smoke` (cdc_probe_gate only) | the surface's reads and one named mutating function, no agent; `cdc_probe_gate` is the approval-gate smoke (one agent run, one approval_required tool that writes a kv marker) | `mark` (kv marker only) |
+| `cdc_probe.star` | drill harness, not a program | `smoke` (cdc_probe_gate only) | the surface's reads and one named mutating function, no agent; `cdc_probe_gate` is the approval-gate smoke (one agent run, one approval_required tool that writes a kv marker under the run's own key, so the result shows this run's marker or none) | `mark` (kv marker only) |
 
-Verdict vocabularies and the policy rules are the catalogue's (five decision classes; rules 1 to 9
-fail closed). Every workflow takes `env` (the policy's environment key), the environment facts the
+Each program has its own verdict vocabulary (five decision classes), and the policy rules are
+`agentpolicy/cdc/cdc.rego` (rules 1 to 9 fail closed). Every workflow takes `env` (the policy's environment key), the environment facts the
 policy needs (`kind`, `production`, `repair_armed`); the module
 configuration decides the slot, the publication, the schema and the budget, so nothing in a program
 names an environment, a catalog or a secret.
@@ -39,7 +39,8 @@ docstring's `Args:` block and accepts only registered type names (`string`, `int
 start body, whatever defaults the `def` declares (a missing one fails the start with "missing required positional
 argument"), and a child start through `childworkflow.run_workflow` follows the same rule (the parent's entry ends with
 status "exception" and that text in its result, and no child runs: the schedule program hit it when the triage gained an
-argument); and every module a program names must exist in
+argument), while an argument documented under `Kwargs:` is optional and passed by keyword (the triage's `notify_tenant`
+and `result_key`, so the start bodies written for it keep working); and every module a program names must exist in
 the loading Maestro, whatever branch names it (`cdc_triage.star` mentions `slack`, so a deployment
 without the slack module cannot load it). Two more, from the agent module: **agent tools take no
 arguments** (`tool "x" must be arg-free`); a tool reads its inputs from `param("ctx", …)` or from the
@@ -59,12 +60,15 @@ ESCALATE with it, and the decision record shows the approval, the policy decisio
 the Kubernetes action (rollout restart of the applier's deployment) is a separate step for a Kubernetes
 environment, taken only with that environment owner's go.
 
-Hand-off between tools and workflow code goes through `kv` under per-environment keys (a tool cannot
-return to the workflow directly), and kv persists across runs: every run resets the keys it reads
-before its agent starts, otherwise a previous run's `start` record sends the next run into seed
-supervision for a step it never took (seen on the test rig, 2026-10-27). The triage's slot samples and its
-attempt samples are the deliberate carry-overs (budget_eta needs two runs; the retry watch compares each
-pending activity's attempt count with the previous pass or run).
+Hand-off between tools and workflow code goes through `kv` (a tool cannot return to the workflow
+directly), and kv persists across runs. The acting programs use per-environment keys, and each run resets
+the keys it reads before its agent starts, otherwise a previous run's `start` record sends the next run into seed
+supervision for a step it never took; they hold a claim per environment, so
+one run at a time owns those keys. The triage holds none and may run twice at once on one environment (a drill
+beside the hourly schedule), so its readings sit under keys that carry the run's id (`<env>/run/<run id>/<name>`)
+and the run removes them once it has read them. The triage's slot samples and its attempt samples are the
+deliberate carry-overs, per environment (budget_eta needs two runs; the retry watch compares each pending
+activity's attempt count with the previous pass or run).
 
 Notification: the approval and decision notifications are the agent module's own path (configured on the module, token by
 environment name, never in a program). One program posts itself: `cdc_triage` sends a single Slack message through the slack
@@ -74,12 +78,14 @@ deployment's CDC watch channel, so no schedule or program carries a channel id),
 nothing is posted); the message names the
 environment, the verdict, the cause, the program that recovers and the script API call that starts it read-only (with the
 environment's raw schema for `cdc_drift_heal`), and every other finding beside the headline (a drift line, the compaction line);
-kv remembers the last notice per environment so the same state repeats only after `notify_repeat_minutes` (and the whole result under `cdc_triage/<env>/last_result`, which the schedule's entry reads: a script workflow's return value travels through the query endpoint, not the Temporal result a child handle sees); when a
+the start call and the run-page link carry `?tenant=<notify_tenant>`, the id of the tenant the script bundle is deployed to
+(`NOTIFY_TENANT` beside `NOTIFY_URL_BASE` in the schedule file; `default`, the id on a single-tenant Maestro, when left out);
+kv remembers the last notice per environment so the same state repeats only after `notify_repeat_minutes` (and the whole result under `cdc_triage/<env>/last_result`, the environment's latest, whichever triage finished last; the schedule's entry passes its child a key of its own as `result_key` and reads the result there, so it never reports another run's: a script workflow's return value travels through the query endpoint, not the Temporal result a child handle sees); when a
 state that needed an action returns to one that does not, one recovered message clears the pending notice (`:large_green_circle:`);
 `notify_mention` puts a Slack user id at the top of an action-needed notice, never on the recovered message (the watch
 channel's convention: alerts carry the mention, informational posts do not). A test rig keeps its slack default on a DM or a
-test-rig channel so drill notices stay out of the real environments' channel; when the schedule goes live on a real environment,
-tell the CDC watch's owner the environment and the schedule so the watch retires that environment instead of double posting. The token is the
+test-rig channel so drill notices stay out of the real environments' channel; when the schedule goes live on a real environment
+that another watcher already posts for, retire one of the two for that environment so the channel does not get both. The token is the
 slack module's configuration, so a Maestro that runs the triage needs `[modules.slack]` with `bot_token` (the program names the
 module, so it does not load without it); the other programs stay Slack-free and load everywhere. The hourly schedule lives in its own file,
 `cdc_schedule.star`, because it carries one environment's constants and creates the schedule the moment it loads (a deployment
@@ -118,6 +124,11 @@ started by hand through the script API.
 - **Workflow code cannot catch an error**, so a read it makes outside a tool must not raise in the states the
   program exists to report. The triage's drift summary uses `lakehouse.cdc_publication_diff(soft = True)`, which
   returns `{error}` when Databricks or the source cannot be read; the notice then says the drift was not read.
+  The compaction state is read there as well when the verdict stage stopped before it:
+  `lakehouse.cdc_compaction_status()` answers a read that failed with UNKNOWN and the error, and the notice
+  says the compaction was not read. UNKNOWN without an error is a hot table whose old row carries a skip reason
+  from an earlier pass (`hot_tables_last_pass_unknown`): the row cannot tell a table the job still skips from
+  one whose statements failed.
 - **The pipeline's lag is `pipeline_bytes_behind`**, the freshest raw table's distance from the WAL head. The
   triage, the stall responder and the recovery's verify stage compute it in their `freshness()` tool;
   `max_bytes_behind` is the stalest table's distance and only says how long that table has been idle.
@@ -160,6 +171,7 @@ started by hand through the script API.
   list counts every configured table on the source.
 - **`cdc_credential_status` reports days left as None when an expiry is not known and as a negative number
   when the credential already expired**; the nearest expiry is chosen among the known ones, expired included.
+  The reminder concludes UNKNOWN when an expiry is not known and no rotation rule applies, never OK.
 - **`cdc_drop_slot_remnant` drops a lost slot, or one nothing attends**: no walsender holds it and neither the
   manager nor the stager runs. It refuses a slot in use, and refuses when the workflows' state cannot be read.
 - **A manager that is gone is started again, not torn down.** A manager started on an intact manifest and slot
@@ -170,5 +182,5 @@ started by hand through the script API.
   `drop_slot_remnant()` tools re-read the live state and refuse while the run can continue; the policy refuses the
   same two calls from the run's facts (rule 4c). A stop where none is needed costs a full re-seed and resets the
   raw history.
-- **The notice's start call is complete.** The script API requires every argument an entrypoint documents, so
-  `start_body()` in `cdc_triage.star` carries one body per program; keep it in step with each entrypoint.
+- **The notice's start call is complete.** The script API requires every argument an entrypoint documents under
+  `Args:`, so `start_body()` in `cdc_triage.star` carries one body per program; keep it in step with each entrypoint.

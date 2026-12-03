@@ -126,7 +126,7 @@ def ensure_raw_table():
     """Create the missing raw Delta tables and add the missing columns for every source table the current drift report lists (missing raw tables, tables with missing columns), through lakehouse.cdc_ensure_raw_table (the applier's ensure path; CREATE TABLE IF NOT EXISTS and ADD COLUMNS only). Takes no arguments: the batch is the drift report, re-read at call time. Mutating: waits for approval and a policy decision.
 
     Returns:
-        dict: {ok, requested, results: [{table, delta_table, created, columns_added, refused}], created, columns_added, refused, errors}
+        dict: {ok, requested, results: [{table, delta_table, created, columns_added, refused}], created, columns_added, refused: [{table, reason}], errors: [{table, error}]}; ok is true only when no table was refused and none reported an error
     """
     diff = lakehouse.cdc_publication_diff()
     tables = []
@@ -135,20 +135,25 @@ def ensure_raw_table():
     for t in diff.get("missing_columns", {}).keys():
         if t not in tables:
             tables.append(t)
-    out = {"ok": True, "requested": tables, "results": [], "created": [], "columns_added": {}, "refused": [], "errors": []}
+    out = {"ok": False, "requested": tables, "results": [], "created": [], "columns_added": {}, "refused": [], "errors": []}
     if len(tables) == 0:
         out["refused"].append({"table": "", "reason": "the drift report lists no missing raw table or column"})
         return out
     for t in tables:
         r = lakehouse.cdc_ensure_raw_table(t)
         out["results"].append(r)
-        if r.get("refused"):
+        if r.get("error"):
+            out["errors"].append({"table": t, "error": r.get("error")})
+        elif r.get("refused"):
             out["refused"].append({"table": t, "reason": r.get("refused")})
         elif r.get("created"):
             out["created"].append(t)
         elif len(r.get("columns_added", [])) > 0:
             out["columns_added"][t] = r.get("columns_added")
-    out["ok"] = len(out["errors"]) == 0
+
+    # ok follows the per-table outcomes: a refused table, an error a result carries, or an empty batch (refused
+    # as a whole, above) leaves it false. A table that was already in order is neither.
+    out["ok"] = len(out["errors"]) == 0 and len(out["refused"]) == 0
     return out
 
 def prepare_source():
@@ -161,7 +166,10 @@ def prepare_source():
     out = dict(r)
     out["finished"] = False
     out["final_state"] = ""
-    if r.get("started"):
+
+    # A prepare-source that already runs is reported with started false and its ids: this call waits for that
+    # one as it does for one it started.
+    if r.get("started") or (r.get("run_id") and not r.get("refused")):
         for i in range(12):
             sleep("10s")
             st = lakehouse.cdc_status()

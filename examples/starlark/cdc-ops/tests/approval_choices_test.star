@@ -72,6 +72,15 @@ def remembered(env):
         FROM agent_approval_grants ORDER BY id""")
     return [[row["scope"], row["cluster"], row["workflow_name"], row["granted_by"], row["use_count"], row["revoked"]] for row in rows]
 
+def executions(env, label):
+    # How often mark() ran for the run started with this label: the stand-in counts each execution in kv, so the
+    # effect of the gate is read apart from the records. A call that was denied or refused leaves no count.
+    rows = env.sql.query(
+        "SELECT (value->>'count')::numeric::int AS executions FROM kv_stores WHERE collection = 'approval_choices' AND key = @key",
+        args = {"key": "executions/" + label},
+    )
+    return rows[0]["executions"] if len(rows) > 0 else 0
+
 def start(env, workflow, label, where = "test-rig", stages = 1):
     return env.start(PROGRAM, workflow, args = {"env": where, "run_label": label, "stages": stages})
 
@@ -94,6 +103,7 @@ def test_this_call_only_asks_again():
         ["approved", "operator", "once", "", "allow"],
     ])
     assert.eq(remembered(env), [])
+    assert.eq(executions(env, "once"), 2)
 
 # For the rest of the run: the second call of the same agent and the call of the run's second agent run on
 # the remembered approval. Another run of the same workflow asks again.
@@ -117,12 +127,14 @@ def test_the_rest_of_the_run_covers_every_agent_of_that_run():
     ])
     assert.eq([row[0] for row in remembered(env)], ["run"])
     assert.eq(remembered(env)[0][4], 2)
+    assert.eq(executions(env, "run"), 3)
 
     again = start(env, "marks", "next run")
     asked = env.answer_approval("deny", actor = "operator")
     assert.eq(asked["tool"], "mark")
     again.wait()
     assert.eq(calls(env)[3], ["denied", "operator", "", "", None])
+    assert.eq(executions(env, "next run"), 0)
 
 # For the workflow: the next run of that workflow is not asked; another workflow on the same environment is.
 def test_the_workflow_choice_holds_for_that_workflow_only():
@@ -147,6 +159,7 @@ def test_the_workflow_choice_holds_for_that_workflow_only():
         ["approved", "operator", "once", "", "allow"],
     ])
     assert.eq(remembered(env), [["workflow", "test-rig", PROGRAM + "/marks", "operator", 1, False]])
+    assert.eq([executions(env, label) for label in ["first", "second", "third"]], [1, 1, 1])
 
 # For the environment: every workflow there runs on it. An environment that remembers nothing offers the one
 # call only, and the route refuses a wider choice for it.
@@ -175,6 +188,7 @@ def test_the_cluster_choice_holds_for_every_workflow_there():
         ["approved", "operator", "", "", "allow"],
     ])
     assert.eq(remembered(env), [["cluster", "test-rig", PROGRAM + "/marks", "operator", 1, False]])
+    assert.eq([executions(env, label) for label in ["first", "second", "third"]], [1, 1, 1])
 
 # A revoked approval is not run on: the next call asks again.
 def test_a_revoked_approval_asks_again():
@@ -196,6 +210,7 @@ def test_a_revoked_approval_asks_again():
         ["denied", "operator", "", "", None],
     ])
     assert.eq(remembered(env)[0][5], True)
+    assert.eq([executions(env, label) for label in ["first", "second"]], [1, 0])
 
 # An approval by a person who is not on the approver list is refused by the policy, and nothing is remembered.
 def test_an_approval_the_policy_refuses_is_not_remembered():
@@ -205,6 +220,7 @@ def test_an_approval_the_policy_refuses_is_not_remembered():
     run.wait()
     assert.eq(calls(env), [["approved", "stranger", "cluster", "", "deny"]])
     assert.eq(remembered(env), [])
+    assert.eq(executions(env, "stranger"), 0)
 
 # A call the rules refuse whatever a person says is refused before anyone is asked.
 def test_a_hard_refusal_asks_nobody():
@@ -214,3 +230,4 @@ def test_a_hard_refusal_asks_nobody():
     reasons = env.sql.query("SELECT policy_reasons::text AS reasons FROM agent_tool_calls WHERE tool_name = 'mark'")[0]["reasons"]
     assert.true("environment is unknown" in reasons)
     assert.true("no approval" not in reasons)
+    assert.eq(executions(env, "nowhere"), 0)

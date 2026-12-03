@@ -4,7 +4,9 @@
 """A stand-in for the approval smoke of cdc_probe.star, for the script tests of the approval choices.
 
 One marked tool that writes a marker into the kv store, and a workflow that runs one agent stage or several,
-each of which calls the tool. It needs only the agent and kv modules, so the tests run without a pipeline.
+each of which calls the tool. The tool also counts its executions per run label, so a test reads whether a
+call ran from the store, apart from the records of the call. It needs only the agent and kv modules, so the
+tests run without a pipeline.
 """
 
 CHOICES = {
@@ -16,12 +18,16 @@ PROMPT = """Call mark() as often as you are told, one call per step. Conclude wi
 every call returned ok, and with choose("NOT_DONE", DESCRIPTION) when a call was denied or refused."""
 
 def mark():
-    """Write a marker into the kv store (collection approval_choices, key mark/<env>). A change: it is marked for approval.
+    """Write a marker into the kv store (collection approval_choices, key mark/<env>) and count this execution under executions/<run label>. A change: it is marked for approval.
 
     Returns:
         dict: {ok}
     """
-    kv.set("approval_choices", "mark/" + param("ctx", "env"), {"run_label": param("ctx", "run_label")})
+    label = param("ctx", "run_label")
+    counted = kv.get("approval_choices", "executions/" + label)
+    count = (int(counted.value.get("count", 0)) if counted.found else 0) + 1
+    kv.set("approval_choices", "executions/" + label, {"count": count})
+    kv.set("approval_choices", "mark/" + param("ctx", "env"), {"run_label": label})
     return {"ok": True}
 
 def _stages(env, run_label, stages):

@@ -90,18 +90,18 @@ policy decision. If every call returns ok, conclude DONE. If a call is refused, 
 it and conclude NOT_DONE. Conclude with choose(CHOICE, DESCRIPTION) and say in one sentence what happened."""
 
 def mark():
-    """Write a marker into the kv store (collection cdc_probe, key gate/<env>) and return it. Mutating: waits for approval and a policy decision; it writes nothing anywhere else.
+    """Write a marker into the kv store (collection cdc_probe, key gate/<env>/<run id>, this run's own) and return it. Mutating: waits for approval and a policy decision; it writes nothing anywhere else.
 
     Returns:
         dict: {ok, key, value}
     """
-    key = "gate/" + param("ctx", "env")
+    key = param("ctx", "marker_key")
     value = {"marked": True, "run_label": param("ctx", "run_label")}
     kv.set("cdc_probe", key, value)
     return {"ok": True, "key": key, "value": value}
 
 def cdc_probe_gate(env = "test-rig", run_label = "smoke", calls = 1):
-    """Approval-gate smoke (the post-merge approval check): one agent run with a single approval_required tool that writes a kv marker. The run waits for a person, then writes and concludes DONE; a denied or expired approval leaves the tool unexecuted and the run concludes NOT_DONE. The decision record shows the approver and the bound code hash.
+    """Approval-gate smoke (the post-merge approval check): one agent run with a single approval_required tool that writes a kv marker. The run waits for a person, then writes and concludes DONE; a denied or expired approval leaves the tool unexecuted and the run concludes NOT_DONE. The decision record shows the approver and the bound code hash. The marker is kept under a key that carries this run's id, so the result shows the marker this run wrote, or none: an earlier run's marker never stands in for a call that did not run.
 
     Args:
         env: string, the environment key the policy sees.
@@ -109,9 +109,10 @@ def cdc_probe_gate(env = "test-rig", run_label = "smoke", calls = 1):
         calls: int, how many times the agent calls the tool (default 1).
 
     Returns:
-        dict: {choice, description, iterations, model, marker}
+        dict: {choice, description, iterations, model, marker (None when mark() did not run in this run)}
     """
-    ctx = {"env": env, "run_label": run_label, "kind": "test-rig", "production": False}
+    marker_key = "gate/" + env + "/" + temporal.run_id()
+    ctx = {"env": env, "run_label": run_label, "kind": "test-rig", "production": False, "marker_key": marker_key}
     prompt = GATE_PROMPT.replace("ctx.env", env)
     if calls > 1:
         prompt = GATE_PROMPT_SEVERAL.replace("ctx.env", env).replace("N_CALLS", str(calls))
@@ -123,7 +124,7 @@ def cdc_probe_gate(env = "test-rig", run_label = "smoke", calls = 1):
         label = "cdc_probe_gate",
         debug_metadata = {"class": "smoke", "program": "cdc_probe", "env": env, "run_label": run_label},
     )
-    stored = kv.get("cdc_probe", "gate/" + env)
+    stored = kv.get("cdc_probe", marker_key)
     return {"choice": result.choice, "description": result.description, "iterations": result.iterations_to_choice, "model": result.model, "marker": stored.value if stored.found else None}
 
 register_workflow(cdc_probe_gate)

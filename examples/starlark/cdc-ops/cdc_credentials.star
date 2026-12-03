@@ -5,7 +5,8 @@
 
 One run reads how long the module's own Databricks credentials have left (the PAT's nearest expiry from the
 token API, the SP secret's expiry from the deployment's configuration), checks whether the pipeline still
-authenticates, and concludes with the credential-lifecycle class: ROTATE_NOW, ROTATE_SOON, PROPAGATE or OK.
+authenticates, and concludes with the credential-lifecycle class: ROTATE_NOW, ROTATE_SOON, PROPAGATE, UNKNOWN
+or OK.
 Nothing is rotated here and no credential value is read by the program: the lakehouse module answers with
 days left, and rotation stays a person's task (the other half of program 5, by reference only).
 """
@@ -16,6 +17,7 @@ CHOICES = {
     "ROTATE_NOW": "A credential is expired or expires within the rotate-now window: rotate it today and propagate it to the deployment.",
     "ROTATE_SOON": "A credential expires within the rotate-soon window: schedule the rotation before the window closes.",
     "PROPAGATE": "A credential was rotated (days left are comfortable) but the pipeline still fails to authenticate: the new value has not reached the deployment yet.",
+    "UNKNOWN": "A credential's expiry is not known (its source is not configured or could not be read), or the probe could not tell whether the pipeline authenticates, and no rotation rule applies: a person confirms it; never read as OK.",
     "OK": "Every credential has more than the rotate-soon window left and the pipeline authenticates.",
 }
 
@@ -31,9 +33,12 @@ expired. A value below zero means it expired that many days ago.
 Decide: ROTATE_NOW when the nearest expiry is within the rotate-now window or already past (days left below
 zero), or when the PAT cannot be listed because of an authentication error; ROTATE_SOON when it is within the
 rotate-soon window; PROPAGATE when days left are comfortable but the pipeline's probe fails with an
-authentication error; OK otherwise. A source that is "not configured" is a gap to name, not a credential
-that is fine. Conclude with choose(CHOICE, DESCRIPTION): the env, each credential's days left and source,
-the probe result, the windows, and the runbook version and sha. Cite evidence; invent nothing."""
+authentication error; UNKNOWN when none of these applies and a reading is inconclusive: a days-left value
+is None (a source that is "not configured" is a gap to name, not a credential that is fine), or the probe
+failed without an authentication error; OK only when every days-left value is known and above the
+rotate-soon window and the probe passed. Conclude with choose(CHOICE, DESCRIPTION): the env, each
+credential's days left and source, the probe result, the windows, and the runbook version and sha. Cite
+evidence; invent nothing."""
 
 RUNBOOK = {
     "version": "1.0",

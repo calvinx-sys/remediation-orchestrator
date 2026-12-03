@@ -18,11 +18,12 @@ Every read goes through lakehouse.cdc_* functions, which run with the module's o
 the program holds none. Tools are loaded one function at a time into the agent runtime (no shared
 helpers, no module constants), so each tool re-reads what it needs through param("ctx", key).
 
-Two guards live in the workflow code. The kv keys the read tools write for stage 2 are deleted at the
-start of every run, so a previous run's readings never stand in for this one. And a verdict a transient
-can produce (STALLED, LAGGING, UNCONFIRMED: a Maestro restart, a worker reschedule or the stager
-reattaching to its slot looks like one for a minute or two) is believed only after a second verdict
-pass on fresh reads, settle_seconds later; the second pass's verdict is the run's.
+Two guards live in the workflow code. The kv keys the read tools write for stage 2 carry the run's id,
+so another run's readings (an earlier run's, or a concurrent one's on the same environment) never stand
+in for this one's. And a verdict a transient can produce (STALLED, LAGGING, UNCONFIRMED: a Maestro
+restart, a worker reschedule or the stager reattaching to its slot looks like one for a minute or two)
+is believed only after a second verdict pass on fresh reads, settle_seconds later; the second pass's
+verdict is the run's.
 
 The applier's own progress is read in two places, because the slot does not show it: the stager confirms
 to the source as soon as a change is staged, so the slot drains while the applier is behind or failing.
@@ -126,8 +127,9 @@ THRESHOLDS = {
 # workflow and survives a Maestro restart), AUTH_DEAD, HEALTHY and QUIET are not transients of that kind.
 SETTLE_VERDICTS = ["STALLED", "LAGGING", "UNCONFIRMED"]
 
-# The kv keys the read tools write for stage 2, deleted at the start of every run and again before the
-# second pass. The slot samples and the attempt samples are not among them: they are the budget estimate's
+# The readings the read tools write for stage 2, each under this run's own kv prefix (ctx.readings, which is
+# <env>/run/<run id>), deleted before the second pass and once the run has read them for the last time. The
+# slot samples and the attempt samples are not among them: they stay per environment, as the budget estimate's
 # history and the retry watch's previous reading, the deliberate carry-overs between passes and runs.
 READING_KEYS = ["pipeline_state", "slot_row", "freshness", "publication_diff", "compaction"]
 COMPACTION_ACTION_STATES = ["STALE", "WINDOW_NOT_KEPT"]  # the compaction job needs a person; the pipeline verdict stays what it is
@@ -337,18 +339,18 @@ def pipeline_state():
         kv.set("cdc_triage", env + "/attempt_sample", {"at_unix": now, "pass_key": pass_key, "attempts": sample})
     out["retry_watch"] = watch
     out["any_failing_again"] = failing
-    kv.set("cdc_triage", env + "/pipeline_state", out)
+    kv.set("cdc_triage", param("ctx", "readings") + "/pipeline_state", out)
     return out
 
 def slot_row():
     """The replication slot's row on the source: present, active, wal_status, LSNs, retained bytes against the watchdog budget, and whether a manager runs, through lakehouse.cdc_slot() (read-only). Keeps a timestamped sample for the budget estimate.
 
     Returns:
-        dict: {slot_name, present, active, wal_status, restart_lsn, confirmed_flush_lsn, current_wal_lsn, retained_bytes, budget_bytes, budget_used_pct, max_idle_seconds, manager_running}
+        dict: {slot_name, present, active, wal_status, restart_lsn, confirmed_flush_lsn, current_wal_lsn, retained_bytes, budget_bytes, budget_used_pct, max_idle_seconds, manager_running (None when the manager's state could not be read), workflow_state_error (why, in that case)}
     """
     r = lakehouse.cdc_slot()
     env = param("ctx", "env")
-    kv.set("cdc_triage", env + "/slot_row", r)
+    kv.set("cdc_triage", param("ctx", "readings") + "/slot_row", r)
     stored = kv.get("cdc_triage", env + "/slot_sample")
     prev = stored.value if stored.found else None
     seq = 1
@@ -379,7 +381,7 @@ def freshness():
     out["pipeline_bytes_behind"] = freshest[1] if freshest else None
     out["freshest_table"] = freshest[0] if freshest else ""
     out["stalest_table"] = stalest[0] if stalest else ""
-    kv.set("cdc_triage", param("ctx", "env") + "/freshness", out)
+    kv.set("cdc_triage", param("ctx", "readings") + "/freshness", out)
     return out
 
 def publication_diff():
@@ -389,17 +391,17 @@ def publication_diff():
         dict: {publication, publication_exists, delta_schema, tables, published, unpublished, missing_raw_tables, missing_columns, type_mismatches: {table: [{column, source_type, want_type, raw_type}]}, extra_columns: {table: [columns]}, drifted}
     """
     r = lakehouse.cdc_publication_diff()
-    kv.set("cdc_triage", param("ctx", "env") + "/publication_diff", r)
+    kv.set("cdc_triage", param("ctx", "readings") + "/publication_diff", r)
     return r
 
 def compaction():
-    """The history compaction's state for this environment's Delta schema (or ctx.compaction_schema when set), read from the compaction job's own state table through lakehouse.cdc_compaction_status(): OK, STALE (the daily job has not observed the schema for 36 h), WAITING (no cutoff yet), WINDOW_NOT_KEPT (a hot table the last pass did not stamp: its statements failed; a table the job skips before its statements, empty or unkeyed, is not counted), RUNNING, NOT_COVERED or NOT_CONFIGURED, with the numbers behind it. Never a pipeline verdict by itself.
+    """The history compaction's state for this environment's Delta schema (or ctx.compaction_schema when set), read from the compaction job's own state table through lakehouse.cdc_compaction_status(): OK, STALE (the daily job has not observed the schema for 36 h), WAITING (no cutoff yet), WINDOW_NOT_KEPT (a hot table the last pass did not stamp: its statements failed), RUNNING, NOT_COVERED, NOT_CONFIGURED or UNKNOWN (a statement of the read failed, or a hot table's old row carries a skip reason, an empty or unkeyed table, from an earlier pass, which cannot tell a table the job still skips from one whose statements failed), with the numbers behind it. Never a pipeline verdict by itself.
 
     Returns:
-        dict: {state, reason, schema, updated_ago_hours, cutoff_lsn, max_lsn_now, tables_visited, tables_compacted_last_pass, last_compacted_ago_hours, hot_tables: [{table, last_action, last_reason, compacted_at, missed_last_pass}], hot_tables_missed_last_pass, hot_tables_absent (no row at all: never seen with data on this deployment, never a missed pass), running, error}
+        dict: {state, reason, schema, updated_ago_hours, cutoff_lsn, max_lsn_now, tables_visited, tables_compacted_last_pass, last_compacted_ago_hours, hot_tables: [{table, last_action, last_reason, compacted_at, missed_last_pass, last_pass_unknown}], hot_tables_missed_last_pass, hot_tables_last_pass_unknown, hot_tables_absent (no row at all: never seen with data on this deployment, never a missed pass), running, error}
     """
     r = lakehouse.cdc_compaction_status(schema = param("ctx", "compaction_schema"))
-    kv.set("cdc_triage", param("ctx", "env") + "/compaction", r)
+    kv.set("cdc_triage", param("ctx", "readings") + "/compaction", r)
     return r
 
 def env_catalog():
@@ -434,17 +436,17 @@ def evidence():
     Returns:
         dict: {pipeline_state, slot_row, freshness, publication_diff}
     """
-    env = param("ctx", "env")
+    readings = param("ctx", "readings")
     out = {}
     for k in ["pipeline_state", "slot_row", "freshness", "publication_diff"]:
-        stored = kv.get("cdc_triage", env + "/" + k)
+        stored = kv.get("cdc_triage", readings + "/" + k)
         out[k] = stored.value if stored.found else None
 
     # The verdict stage may stop reading early (STOPPED after pipeline_state alone, when no manager
     # runs); the cause stage still needs the slot, liveness and drift, so the gaps are read here with
     # the module's own credentials. An unread slot must never reach the cause stage as an absent one:
-    # that turns a manager that is merely gone into a lost slot. The workflow deletes these keys at the
-    # start of every run, so a missing key is this run's gap, never an earlier run's leftover.
+    # that turns a manager that is merely gone into a lost slot. The keys carry this run's id, so a
+    # missing key is this run's gap and a stored one is this run's reading, never another run's.
     if not out["pipeline_state"]:
         out["pipeline_state"] = lakehouse.cdc_status()
     if not out["slot_row"]:
@@ -466,7 +468,7 @@ def budget_eta():
     cur = stored.value if stored.found else None
     stored = kv.get("cdc_triage", env + "/slot_sample_prev")
     prev = stored.value if stored.found else None
-    stored = kv.get("cdc_triage", env + "/slot_row")
+    stored = kv.get("cdc_triage", param("ctx", "readings") + "/slot_row")
     row = (stored.value if stored.found else None) or {}
     budget = int(row.get("budget_bytes", 0) or 0)
     retained = int(row.get("retained_bytes", 0) or 0)
@@ -484,7 +486,9 @@ def budget_eta():
     out["delta_retained_bytes"] = delta
     minutes = cadence
     basis = "the configured cadence; a sample has no timestamp"
-    if cur.get("at_unix") and prev.get("at_unix") and int(cur["at_unix"]) > int(prev["at_unix"]):
+    if cur.get("at_unix") and prev.get("at_unix"):
+        # Both samples are timed, so the interval is the measured one, also when it is not positive (two
+        # readings in the same second): that gives no estimate below, never one over the cadence.
         minutes = (int(cur["at_unix"]) - int(prev["at_unix"])) / 60.0
         basis = "the samples' own timestamps"
     out["minutes_between_samples"] = minutes
@@ -500,15 +504,14 @@ def budget_eta():
         out["note"] = "linear estimate from two samples %s minutes apart (%s)" % (str(int(minutes * 10 + 0.5) / 10.0), basis)
     return out
 
-def drift_summary(env):
-    """The drift counts and table names from this run's publication diff, for the result, the notice and the
-    DRIFTED cause. The reading keys are per environment, so a second triage on the same environment (the hourly
-    schedule beside a drill) may have deleted this run's reading between the verdict and this call: then the diff
-    is read again (a read-only call with the module's credentials), in its soft form. That read can fail in exactly
-    the states the triage exists to report (a dead Databricks credential, an unreachable warehouse or source), and
-    this is workflow code, which cannot catch an error: a failed read is returned as read_error, so the run still
-    reaches its notice and its result."""
-    stored = kv.get("cdc_triage", env + "/publication_diff")
+def drift_summary(readings):
+    """The drift counts and table names from this run's publication diff (readings is the run's kv prefix), for
+    the result, the notice and the DRIFTED cause. A verdict stage that stopped reading early did not take the
+    diff: then it is read here (a read-only call with the module's credentials), in its soft form. That read can
+    fail in exactly the states the triage exists to report (a dead Databricks credential, an unreachable warehouse
+    or source), and this is workflow code, which cannot catch an error: a failed read is returned as read_error,
+    so the run still reaches its notice and its result."""
+    stored = kv.get("cdc_triage", readings + "/publication_diff")
     d = stored.value if (stored.found and stored.value != None) else lakehouse.cdc_publication_diff(soft = True)
     if d == None:
         return None
@@ -529,15 +532,16 @@ def drift_summary(env):
         "type_mismatches": type_tables,
     }
 
-def direct_cause(env, verdict, compaction_schema):
+def direct_cause(readings, verdict, compaction_schema):
     """The cause and its description for a verdict whose cause is in the reading (DRIFTED, COMPACTION_FAILED): no
-    cause stage runs; this run's stored reading is cited, read again if a concurrent triage removed it.
+    cause stage runs; this run's stored reading (under its kv prefix, readings) is cited, read again if the
+    verdict stage did not store it.
 
     Returns:
         tuple: (cause, description)
     """
     if verdict == "DRIFTED":
-        d = drift_summary(env)
+        d = drift_summary(readings)
         if d == None:
             return ("PUBLICATION_DRIFT", "publication drift: the publication diff could not be read; cdc_drift_heal reads it again")
         parts = []
@@ -551,7 +555,7 @@ def direct_cause(env, verdict, compaction_schema):
             parts.append("%d tables with a raw column of another type than its source column (%s): no DDL the heal may run changes a type, it reports a code fix" % (len(d["type_mismatches"]), ", ".join(d["type_mismatches"][:8])))
         detail = "; ".join(parts) if len(parts) > 0 else "the drifted flag is set and no table is listed"
         return ("PUBLICATION_DRIFT", "publication drift on `%s`: %s. Program: cdc_drift_heal (schema %s); a person starts it, the heal re-reads the drift and asks approval for the DDL it needs." % (d["schema"], detail, d["schema"]))
-    stored = kv.get("cdc_triage", env + "/compaction")
+    stored = kv.get("cdc_triage", readings + "/compaction")
     c = stored.value if (stored.found and stored.value != None) else lakehouse.cdc_compaction_status(schema = compaction_schema)
     c = c if c != None else {}
     state = str(c.get("state", "") or "")
@@ -559,10 +563,10 @@ def direct_cause(env, verdict, compaction_schema):
     text = DERIVED_CAUSES.get(cause, "Program: none; the compaction job's owner acts.")
     return (cause, "history compaction %s on `%s`: %s (last compacted %s h ago). %s" % (state if state else "state missing", c.get("schema", ""), c.get("reason", "no reason stored"), c.get("last_compacted_ago_hours", "?"), text))
 
-def blocked_cause(env, verdict):
+def blocked_cause(readings, verdict):
     """The cause for a stream the module itself reports blocked (cdc_status().stream_blocked, kept in this run's
-    pipeline_state reading): no cause stage and no model call, the reading is the evidence. Returns None when the
-    verdict is not one a blocked stream shows as, when the reading is gone (a concurrent triage deleted it) or
+    pipeline_state reading, under its kv prefix, readings): no cause stage and no model call, the reading is the
+    evidence. Returns None when the verdict is not one a blocked stream shows as, when the reading is missing or
     names no block, or when the reason is one this program has no cause for; the cause stage decides then.
 
     Returns:
@@ -570,7 +574,7 @@ def blocked_cause(env, verdict):
     """
     if verdict not in BLOCKED_VERDICTS:
         return None
-    stored = kv.get("cdc_triage", env + "/pipeline_state")
+    stored = kv.get("cdc_triage", readings + "/pipeline_state")
     st = stored.value if (stored.found and stored.value != None) else {}
     b = st.get("stream_blocked")
     if not b:
@@ -582,6 +586,25 @@ def blocked_cause(env, verdict):
     if len(detail) > 240:
         detail = detail[:240] + "…"
     return (cause, "%s fails on every attempt (attempt %d of %s): %s. %s" % (b.get("workflow", "a consumer"), int(b.get("attempt", 0) or 0), b.get("activity", "its activity"), detail, CAUSES.get(cause, "")))
+
+def compaction_summary(readings, compaction_schema):
+    """The history compaction's state for the result and the notice: this run's stored reading, or, when the
+    verdict stage stopped reading before it (STOPPED after the first reads), a reading taken here, so a STALE or
+    WINDOW_NOT_KEPT finding beside a stopped stream is not left out of the notice. The module answers a read
+    that failed (a statement on the state table or its lock, or the warehouse client) with state UNKNOWN and the
+    error's text, which is kept here as read_error: a failed read is named, it does not pass for a compaction
+    that needs nothing.
+
+    Returns:
+        dict: {state, reason, schema, read_error (only when the state table could not be read)}
+    """
+    stored = kv.get("cdc_triage", readings + "/compaction")
+    c = stored.value if (stored.found and stored.value != None) else lakehouse.cdc_compaction_status(schema = compaction_schema)
+    c = c if c != None else {}
+    out = {"state": c.get("state"), "reason": c.get("reason"), "schema": c.get("schema")}
+    if c.get("error"):
+        out["read_error"] = str(c.get("error"))[:300]
+    return out
 
 def start_body(program, env, kind, production, repair_armed, schema):
     """The JSON body that starts a program through the script API, for the notice. The script API requires every
@@ -600,12 +623,13 @@ def start_body(program, env, kind, production, repair_armed, schema):
         return '{"env": "%s", "kind": "%s", "production": %s, "rotate_now_days": 3, "rotate_soon_days": 14}' % (env, kind, prod)
     return ""
 
-def action_notice(env, kind, production, repair_armed, out, channel, repeat_minutes, url_base, mention):
+def action_notice(env, kind, production, repair_armed, out, channel, repeat_minutes, url_base, tenant, mention):
     """Post one Slack message when the triage's result says an action is needed, through the slack module (its token is
     the module's configuration; the program holds only the channel it was given, or "default" for the module's default). The same verdict and cause are repeated
     only after repeat_minutes (kv remembers the last notice per environment); a changed state posts at once. The message
     names the environment, the verdict, the cause, the program that recovers and the script API call that starts it
-    read-only, so the response can stay a person's for now and move into a workflow later.
+    read-only on the tenant the script bundle is deployed to (tenant; empty leaves the tenant out of the links), so
+    the response can stay a person's for now and move into a workflow later.
 
     Returns:
         dict: {sent, reason, thread_ts}
@@ -631,9 +655,15 @@ def action_notice(env, kind, production, repair_armed, out, channel, repeat_minu
         head = "<@%s> %s" % (mention, head)
     lines = [head, text]
 
+    # The links carry the tenant the script bundle is deployed to: the router resolves ?tenant= before the active
+    # tenant, so the start call and the run pages reach that tenant whoever follows them.
+    query = ("?tenant=" + tenant) if tenant else ""
+
     # Every finding is listed beside the headline; a finding the headline already names (the cause text above) is not repeated.
     if comp.get("state") in COMPACTION_ACTION_STATES and out["verdict"] != "COMPACTION_FAILED":
         lines.append("Compaction %s on `%s`: %s. The compaction job's owner acts; no pipeline program." % (comp.get("state"), comp.get("schema", ""), comp.get("reason", "")))
+    if comp.get("read_error"):
+        lines.append("Compaction: not read in this run (%s)." % comp.get("read_error"))
     if drift.get("drifted") and out["verdict"] != "DRIFTED":
         lines.append("Drift on `%s`: %d unpublished, %d raw tables missing, %d tables with missing columns, %d with a column type that differs. Program: `cdc_drift_heal`, once the stream is back; it re-reads the drift." % (drift.get("schema", ""), len(drift.get("unpublished", [])), len(drift.get("missing_raw_tables", [])), len(drift.get("missing_columns", [])), len(drift.get("type_mismatches", []))))
     if drift.get("read_error"):
@@ -641,11 +671,11 @@ def action_notice(env, kind, production, repair_armed, out, channel, repeat_minu
     if program:
         args = start_body(program, env, kind, production, repair_armed, drift.get("schema", ""))
         how = "Start it (it only reads)" if program == "cdc_credentials" else "Start it read-only first"
-        lines.append("Program: `%s`. %s: `POST %s/api/v1/script/%s/%s?tenant=default` with `%s`" % (program, how, url_base, SCRIPT_FOR_PROGRAM[program], program, args))
+        lines.append("Program: `%s`. %s: `POST %s/api/v1/script/%s/%s%s` with `%s`" % (program, how, url_base, SCRIPT_FOR_PROGRAM[program], program, query, args))
     else:
         lines.append("No program covers this cause yet: a person acts (see the cause text).")
     if url_base:
-        lines.append("Run pages: %s/system/agents?tenant=default" % url_base)
+        lines.append("Run pages: %s/system/agents%s" % (url_base, query))
 
     # "default" sends to the slack module's configured default channel (the deployment's CDC watch channel), so the
     # destination lives in the deployment's configuration and no schedule or program carries a channel id.
@@ -653,10 +683,11 @@ def action_notice(env, kind, production, repair_armed, out, channel, repeat_minu
     kv.set("cdc_triage", env + "/" + NOTICE_KEY, {"state": state, "at_unix": now, "thread_ts": ts, "pending": True})
     return {"sent": True, "reason": "action needed: " + state, "thread_ts": ts}
 
-def recovered_notice(env, out, channel, url_base):
+def recovered_notice(env, out, channel, url_base, tenant):
     """Post one Slack message when a state that needed an action has returned to one that does not: the last notice
     per environment is pending until this message clears it, so a stopped pipeline that was repaired, or a stall that
-    cleared, is announced once; nothing is posted when no notice was pending. Returns dict {sent, reason, thread_ts}."""
+    cleared, is announced once; nothing is posted when no notice was pending. The run-page link carries the tenant, as
+    the action notice's links do. Returns dict {sent, reason, thread_ts}."""
     last = kv.get("cdc_triage", env + "/" + NOTICE_KEY)
     if not (last.found and last.value.get("pending")):
         return {"sent": False, "reason": "no action needed", "thread_ts": ""}
@@ -668,12 +699,12 @@ def recovered_notice(env, out, channel, url_base):
         text = text[:400] + "…"
     lines = [":large_green_circle: CDC triage `%s`: *%s*, no action needed (was %s, noticed %d minutes ago)" % (env, out["verdict"], was, age), text]
     if url_base:
-        lines.append("Run pages: %s/system/agents?tenant=default" % url_base)
+        lines.append("Run pages: %s/system/agents%s" % (url_base, ("?tenant=" + tenant) if tenant else ""))
     ts = slack.send_message(message = "\n".join(lines), channel = "" if channel == "default" else channel, use_thread_for_workflow = False)
     kv.set("cdc_triage", env + "/" + NOTICE_KEY, {"state": out["verdict"] + "/" + out["cause"], "at_unix": now, "thread_ts": ts, "pending": False})
     return {"sent": True, "reason": "recovered from " + was, "thread_ts": ts}
 
-def cdc_triage(env = "test-rig", kind = "test-rig", production = False, repair_armed = True, cadence_minutes = 10, settle_seconds = 120, notify_channel = "", notify_repeat_minutes = 360, notify_url_base = "", notify_mention = "", compaction_schema = ""):
+def cdc_triage(env = "test-rig", kind = "test-rig", production = False, repair_armed = True, cadence_minutes = 10, settle_seconds = 120, notify_channel = "", notify_repeat_minutes = 360, notify_url_base = "", notify_mention = "", compaction_schema = "", notify_tenant = "default", result_key = ""):
     """Run the CDC health triage for one environment: the verdict (decided again on fresh reads when a transient could explain it), and the cause when it is not healthy.
 
     Args:
@@ -689,20 +720,25 @@ def cdc_triage(env = "test-rig", kind = "test-rig", production = False, repair_a
         notify_mention: string, a Slack user id mentioned at the top of an action-needed notice (empty = no mention); the recovered message carries none.
         compaction_schema: string, the Delta schema the compaction read looks at; empty = this environment's own (a test rig names a schema the compaction job covers).
 
+    Kwargs:
+        notify_tenant: string, the id of the tenant this script bundle is deployed to, written into the notice's links beside notify_url_base (the start call and the run pages carry ?tenant=<id>); "default", the id on a single-tenant Maestro, when left out; empty = links without a tenant.
+        result_key: string, a kv key in the cdc_triage collection under which this run also stores its result, for a parent that started the run as a child workflow and needs the result of exactly this run (cdc_schedule.star passes one per scheduled run and deletes it after reading); empty = none.
+
     Returns:
-        dict: {env, verdict, description, cause, cause_description, iterations, model, first_verdict, first_description, second_pass, settle_seconds, compaction, drift, notice}
+        dict: {env, verdict, description, cause, cause_description, iterations, model, first_verdict, first_description, second_pass, settle_seconds, compaction: {state, reason, schema, read_error when the state table could not be read}, drift, notice}
     """
 
-    # The read tools hand their results to stage 2 through kv under per-environment keys; a previous run's
-    # readings must not stand in for this one (evidence() self-reads only a missing key), so the reading
-    # keys are deleted here. The slot samples stay: they are the budget estimate's history.
-    for k in READING_KEYS:
-        kv.delete("cdc_triage", env + "/" + k)
-    run_key = str(time.now().unix)
+    # The read tools hand their results to stage 2 through kv. Those readings sit under a prefix that carries
+    # this run's id (ctx.readings), so two triages on one environment (a drill beside the hourly schedule)
+    # neither read nor delete each other's, and evidence() self-reads only what this run did not take. The
+    # slot samples, the attempt samples and the last notice stay per environment: the next run compares with them.
+    run_key = temporal.run_id()
+    readings = env + "/run/" + run_key
     ctx = {
         "env": env,
         "kind": kind,
         "pass_key": run_key + "/verdict",
+        "readings": readings,
         "compaction_schema": compaction_schema,
         "production": production,
         "repair_armed": repair_armed,
@@ -727,7 +763,7 @@ def cdc_triage(env = "test-rig", kind = "test-rig", production = False, repair_a
         # stage 2 sees only this pass's, and decide again on fresh reads; the second pass's verdict is the run's.
         sleep("%ds" % int(settle_seconds))
         for k in READING_KEYS:
-            kv.delete("cdc_triage", env + "/" + k)
+            kv.delete("cdc_triage", readings + "/" + k)
         confirm_ctx = dict(ctx)
         confirm_ctx["pass_key"] = run_key + "/confirm"
         confirm_ctx["first_verdict"] = out["first_verdict"]
@@ -745,10 +781,10 @@ def cdc_triage(env = "test-rig", kind = "test-rig", production = False, repair_a
         out["description"] = result.description
         out["iterations"] = out["iterations"] + result.iterations_to_choice
         out["second_pass"] = True
-    blocked = blocked_cause(env, result.choice)
+    blocked = blocked_cause(readings, result.choice)
     if result.choice in DIRECT_CAUSE_VERDICTS:
         # The cause is in the reading: no cause stage and no model call; the description cites this run's stored reading.
-        out["cause"], out["cause_description"] = direct_cause(env, result.choice, compaction_schema)
+        out["cause"], out["cause_description"] = direct_cause(readings, result.choice, compaction_schema)
     elif blocked != None:
         # The module names the fault itself: the cause is that reading, not a judgement.
         out["cause"], out["cause_description"] = blocked
@@ -768,26 +804,35 @@ def cdc_triage(env = "test-rig", kind = "test-rig", production = False, repair_a
         out["cause"] = cause.choice
         out["cause_description"] = cause.description
 
+    # The findings beside the verdict, for the result and the notice. The compaction state and the drift are read
+    # here when the verdict stage stopped before them, so a notice about a stopped stream still lists a missed
+    # compaction or a drift, and a read that failed is kept as read_error instead of passing for nothing to do.
+    out["compaction"] = compaction_summary(readings, compaction_schema)
+    compaction_needs_action = out["compaction"]["state"] in COMPACTION_ACTION_STATES
+    out["drift"] = drift_summary(readings)
+
+    # The readings have had their last reader: the run removes its own, so per-run keys do not pile up in kv.
+    for k in READING_KEYS:
+        kv.delete("cdc_triage", readings + "/" + k)
+
     # The action notice: only when the result says an action is needed, only to the channel the call named, last, after
     # the records are written (a Slack failure can fail this workflow's return value, never a decision record); and the
     # recovered message once, when a pending notice's state has returned to one that needs no action.
-    comp = kv.get("cdc_triage", env + "/compaction")
-    out["compaction"] = {"state": comp.value.get("state"), "reason": comp.value.get("reason"), "schema": comp.value.get("schema")} if comp.found and comp.value != None else None
-    compaction_needs_action = out["compaction"] != None and out["compaction"]["state"] in COMPACTION_ACTION_STATES
-    out["drift"] = drift_summary(env)
     out["notice"] = {"sent": False, "reason": "no channel", "thread_ts": ""}
     if notify_channel and notify_channel != "none":
         if (out["verdict"] in NO_ACTION_VERDICTS or out["cause"] == "QUIET_TENANT") and not compaction_needs_action:
-            out["notice"] = recovered_notice(env, out, notify_channel, notify_url_base)
+            out["notice"] = recovered_notice(env, out, notify_channel, notify_url_base, notify_tenant)
         else:
-            out["notice"] = action_notice(env, kind, production, repair_armed, out, notify_channel, notify_repeat_minutes, notify_url_base, notify_mention)
+            out["notice"] = action_notice(env, kind, production, repair_armed, out, notify_channel, notify_repeat_minutes, notify_url_base, notify_tenant, notify_mention)
 
-    # The result, for a parent that ran this as a child workflow (cdc_schedule.star): a script workflow's return value
-    # is read through the query endpoint, not through the Temporal result a child handle sees, so the schedule's entry
-    # reads this key after the child completes. Two triages on one environment (a drill beside the hourly schedule)
-    # share these keys: the last to finish owns last_result, and a run whose reading was deleted reads again.
+    # The result, for a caller that cannot see a script workflow's return value (it travels through the query endpoint,
+    # not through the Temporal result a child handle sees). last_result is the environment's latest result, a status
+    # view: the last triage to finish owns it. A parent that needs the result of the run it started (cdc_schedule.star)
+    # passes result_key and reads that key, which no other run writes.
     out["at_unix"] = time.now().unix
     kv.set("cdc_triage", env + "/last_result", out)
+    if result_key:
+        kv.set("cdc_triage", result_key, out)
     return out
 
 # Scheduling: cdc_schedule.star, one copy per environment with the environment's constants at its top,

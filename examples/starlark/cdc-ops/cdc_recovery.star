@@ -69,9 +69,9 @@ Work in this order, one tool call per step:
      whether or not the manager runs): a TRUNCATE on a published table reached the slot, the stager
      fails closed on it on every attempt and no wait, resume or repair gets past it. This line comes
      before every other one, WAIT and NO_ACTION included.
-   - NO_ACTION if the manager runs and the slot is active.
    - WAIT if the manager runs and the slot is absent or a manifest shows repair_pending or seed not
      complete (a bootstrap or repair is in flight).
+   - NO_ACTION if the manager runs and the slot is active.
    - RESUME if no manager runs and allows.resume is true: the manifest and its slot are intact (slot
      present, WAL not lost, no repair pending) and only the manager is gone. Starting the manager
      continues that run. This comes before REPAIR and RESEED: a run that can continue is never torn
@@ -138,10 +138,10 @@ the WAL head yet (pipeline_bytes_behind above 1048576: changes are still on thei
 the missing rows; max_bytes_behind is an idle table's age, not a lag);
 DATA_LOSS_SUSPECTED when short is not empty although the stream is at the head (pipeline_bytes_behind
 under 1048576: nothing in flight explains the missing rows) or nothing runs,
-or a table with source rows is empty in Delta (a row with view_missing was
-counted from its raw table and is not a loss); UNVERIFIED when a read failed, when verify_parity()
-reports unchecked above 0 (a table whose row carries an error was not compared), or when the pipeline
-is not running. Name the
+or a table with source rows is empty in Delta; UNVERIFIED when a read failed, when verify_parity()
+reports unchecked above 0 (a table whose row carries an error was not compared; a row with view_missing
+is one of them: its deduplicated view does not exist yet, so it is neither a match nor a loss), or when
+the pipeline is not running. Name the
 tables, both counts, the slot state and the session of evidence each statement rests on."""
 
 RUNBOOK = {
@@ -188,7 +188,7 @@ def slot_row():
     """The replication slot's row on the source (present, active, wal_status, retained bytes, budget) and whether a manager runs, through lakehouse.cdc_slot() (read-only).
 
     Returns:
-        dict: {slot_name, present, active, wal_status, restart_lsn, confirmed_flush_lsn, current_wal_lsn, retained_bytes, budget_bytes, budget_used_pct, manager_running}
+        dict: {slot_name, present, active, wal_status, restart_lsn, confirmed_flush_lsn, current_wal_lsn, retained_bytes, budget_bytes, budget_used_pct, manager_running (None when the manager's state could not be read), workflow_state_error (why, in that case)}
     """
     r = lakehouse.cdc_slot()
     kv.set("cdc_recovery", param("ctx", "env") + "/slot_row", r)
@@ -313,7 +313,10 @@ def prepare_source():
     out = dict(r)
     out["finished"] = False
     out["final_state"] = ""
-    if r.get("started"):
+
+    # A prepare-source that already runs is reported with started false and its ids: this call waits for that
+    # one as it does for one it started.
+    if r.get("started") or (r.get("run_id") and not r.get("refused")):
         for i in range(12):
             sleep("10s")
             st = lakehouse.cdc_status()
@@ -332,9 +335,13 @@ def start_repair():
         dict: {started, workflow_id, run_id, cdc_run_id, epoch, refused, message}
     """
     r = lakehouse.cdc_repair()
-    stored = dict(r)
-    stored["path"] = "REPAIR"
-    kv.set("cdc_recovery", param("ctx", "env") + "/start", stored)
+
+    # Only a start is recorded: the workflow supervises and verifies on this key, and a refused call must
+    # not replace the record of a start an earlier call of this run made.
+    if r.get("started"):
+        stored = dict(r)
+        stored["path"] = "REPAIR"
+        kv.set("cdc_recovery", param("ctx", "env") + "/start", stored)
     return r
 
 def resume_pipeline():
@@ -344,9 +351,13 @@ def resume_pipeline():
         dict: {started, workflow_id, run_id, cdc_run_id, epoch, refused, message}
     """
     r = lakehouse.cdc_resume()
-    stored = dict(r)
-    stored["path"] = "RESUME"
-    kv.set("cdc_recovery", param("ctx", "env") + "/start", stored)
+
+    # Only a start is recorded: the workflow supervises and verifies on this key, and a refused call must
+    # not replace the record of a start an earlier call of this run made.
+    if r.get("started"):
+        stored = dict(r)
+        stored["path"] = "RESUME"
+        kv.set("cdc_recovery", param("ctx", "env") + "/start", stored)
     return r
 
 def start_bootstrap():
@@ -367,9 +378,13 @@ def start_bootstrap():
     out = dict(r)
     if unread:
         out["publication_check"] = unread
-    stored = dict(out)
-    stored["path"] = "RESEED"
-    kv.set("cdc_recovery", param("ctx", "env") + "/start", stored)
+
+    # Only a start is recorded: the workflow supervises and verifies on this key, and a refused call must
+    # not replace the record of a start an earlier call of this run made.
+    if out.get("started"):
+        stored = dict(out)
+        stored["path"] = "RESEED"
+        kv.set("cdc_recovery", param("ctx", "env") + "/start", stored)
     return out
 
 def stop_pipeline():
@@ -400,7 +415,7 @@ def verify_parity():
     """Row-count parity between the source tables and their Delta views (v_bg_<table>) on the run's table list, through lakehouse.cdc_parity() (read-only). A table that differs is counted again after a twenty-second settle, up to three times while Delta has not reached the source's first count: rows written or deleted during the check are still on their way, and one count cannot tell them from a loss. What remains is sorted by direction. short: source rows are missing in Delta (after the recounts Delta is still below the source's first count). surplus: Delta holds more rows than the source (rows deleted at the source while a slot was missing stay in Delta until a re-seed). in_flight: Delta reached the source's first count while the source moved on (a live table). Counts cannot see a loss that a surplus on the same table hides.
 
     Returns:
-        dict: {tables: [{table, pg_rows, delta_rows, match, view_missing, error, first_pg_rows, first_delta_rows, recounts}], checked, matched, unchecked, all_match, short: [{table, pg_rows, delta_rows}], surplus: [{table, pg_rows, delta_rows}], in_flight: [{table, pg_rows, delta_rows}], no_source_row_missing}; all_match is true only when every requested table was compared and matched on its last count; no_source_row_missing is true when every requested table was compared and short is empty
+        dict: {tables: [{table, pg_rows, delta_rows, match, view_missing, raw_rows (the raw table's count of a view_missing row, for information), error, first_pg_rows, first_delta_rows, recounts}], checked, matched, unchecked, all_match, short: [{table, pg_rows, delta_rows}], surplus: [{table, pg_rows, delta_rows}], in_flight: [{table, pg_rows, delta_rows}], no_source_row_missing}; all_match is true only when every requested table was compared and matched on its last count; no_source_row_missing is true when every requested table was compared and short is empty
     """
     tables = param("ctx", "parity_tables")
     r = lakehouse.cdc_parity(tables = tables)
@@ -563,10 +578,13 @@ def cdc_recovery(env = "test-rig", kind = "test-rig", production = False, repair
     # The run started something, so the later stages follow whatever the agent called its conclusion. Once its
     # own step has brought the manager back, the state fits NO_ACTION, and an agent that reads the state again
     # before concluding says so: the run then records the path the started tool belongs to, keeps the agent's
-    # word beside it, and still supervises and verifies.
-    if decision.choice not in ["RESUME", "REPAIR", "RESEED"]:
+    # word beside it, and still supervises and verifies. The same holds when the agent names another path than
+    # the one its started tool belongs to (RESUME after start_bootstrap()): the record and the verifier get the
+    # path that ran.
+    path = started.get("path")
+    if path and decision.choice != path:
         out["agent_choice"] = decision.choice
-        out["decision"] = started.get("path") or decision.choice
+        out["decision"] = path
     out["supervision"] = supervise_seed(env, seed_timeout_minutes, poll_seconds)
 
     # Parity means something only once the seed is complete and the three workflows run. When the supervision
