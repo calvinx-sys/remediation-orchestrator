@@ -25,9 +25,9 @@ AGENT_LABEL = "cdc_stall_responder"
 
 CHOICES = {
     "RESTART_PODS": "The applier does not advance although the stream and the credentials are alive, and a credential refresh newer than the pods is confirmed: the pods are (or must be) restarted so the applier picks up the refreshed secret.",
-    "ESCALATE": "The stall needs a person: the refresh is not confirmed, the environment cannot restart its pods from here, a restart was refused or denied, the applier fails again and again on a record the service or the raw table refuses (no restart cures that), or the facts conflict.",
+    "ESCALATE": "The stall needs a person: the refresh is not confirmed, the environment cannot restart its pods from here, a restart was refused or denied, the applier fails again and again on a record the service or the raw table refuses (no restart cures that), the applier's backlog does not fall or could not be read while nothing else explains it, or the facts conflict.",
     "WAIT": "A restart or a repair step is in flight; look again later.",
-    "NO_ACTION": "Nothing stalls: no activity fails again and again, the applier advances and retention is within the thresholds.",
+    "NO_ACTION": "Nothing stalls: no activity fails again and again, the applier advances (its backlog in the change log is small, or falls between two readings) and retention is within the thresholds.",
 }
 
 # The defaults of the entrypoint's three threshold arguments, in one place.
@@ -37,6 +37,10 @@ THRESHOLDS = {
     "stalled_budget_fraction": 0.5,
 }
 
+# The applier's backlog (freshness().change_log_bytes) above which changes wait on the applier: the number
+# the triage applies. A constant of the program, not an entrypoint argument.
+BACKLOG_BYTES = 1024 * 1024
+
 PROMPT = """You are the CDC stall responder for env ctx.env (kind ctx.kind). Decide what a stalled applier needs
 and, when the tools allow, act under approval. Work in this order, one tool call per step:
 1. pipeline_state(), slot_row(), freshness(): the workflow states, the slot's retention against the budget,
@@ -44,7 +48,8 @@ and, when the tools allow, act under approval. Work in this order, one tool call
    freshest raw table's distance from the WAL head. max_bytes_behind is the stalest table's distance and
    says only how long that table has had no change: never compare it with a threshold. pipeline_state()
    also carries retry_watch (per pending activity: did its attempt count rise since the triage's last
-   reading, and is its latest failure recent) with any_failing_again, and stream_blocked when the module
+   reading, or does it still wait out the retry the triage read, and is its latest failure recent) with
+   any_failing_again, and stream_blocked when the module
    names a fault no retry passes; freshness() carries change_log_bytes, the applier's backlog (the stager
    confirms to the source once a change is staged, so a failing applier leaves the slot drained).
 2. stall_facts(): the thresholds this environment applies and the facts a restart needs (credential refresh
@@ -58,8 +63,14 @@ and, when the tools allow, act under approval. Work in this order, one tool call
      record fails every attempt, so neither a restart nor a credential refresh helps and you must not
      suggest one. Quote the failure, name the attempt count, and say who acts: cdc_drift_heal for a
      column the raw table lacks, a person otherwise. Do not call restart_pods().
-   - NO_ACTION if the three workflows run, the slot is active, any_failing_again is false, and retention
-     and pipeline_bytes_behind are under the lagging thresholds.
+   - NO_ACTION if the three workflows run, the slot is active, any_failing_again is false, retention
+     and pipeline_bytes_behind are under the lagging thresholds, and the applier's backlog is no concern:
+     freshness().change_log_bytes was read (it is not -1) and is at or under
+     stall_facts().thresholds.backlog_bytes, or, when it is above, a second freshness() call shows it
+     lower than the first (the applier drains it; call freshness() once more for that). The slot does not
+     show this backlog, and -1 is a reading that failed (change_log_error says why), never zero. With a
+     backlog that does not fall, or one that was not read, NO_ACTION is not available: the lines below
+     decide.
    - WAIT if a restart was done in the last few minutes (stall_facts.recent_restart) or a repair begin step runs.
    - RESTART_PODS if retention or pipeline_bytes_behind exceed the stalled or lagging thresholds while the manager and
      stager run (the stream is alive) and the credential refresh is confirmed newer than the pods. Whether
@@ -68,9 +79,13 @@ and, when the tools allow, act under approval. Work in this order, one tool call
      ESCALATE and quote the refusal. In a read-only run (the tool is not available) still
      conclude RESTART_PODS when that is what the stall needs; a person performs it.
    - ESCALATE if the stall shows without a confirmed refresh (a restart without a new secret changes nothing),
-     if the manager or stager is not running (that is a recovery, not a restart), or if facts conflict.
+     if the manager or stager is not running (that is a recovery, not a restart; a state Unknown(...) in
+     pipeline_state.workflows is one the module could not read, not a stopped workflow: say so and name no
+     recovery for it), if the applier's backlog does not fall or was not read and no line above fits (name
+     both readings, or the read error; a person checks the applier and the warehouse), or if facts conflict.
 Conclude with choose(CHOICE, DESCRIPTION): the env, the numbers you compared (retained bytes against the
-budget, pipeline_bytes_behind against the threshold), the refresh fact, what restart_pods() returned, and the runbook
+budget, pipeline_bytes_behind against the threshold, change_log_bytes against the backlog threshold), the
+refresh fact, what restart_pods() returned, and the runbook
 version and sha. Cite evidence; invent nothing."""
 
 READ_ONLY_NOTE = """
@@ -98,7 +113,7 @@ LESSONS = {
 }
 
 def pipeline_state():
-    """The pipeline's workflow states, pending activities, manifest and stopped-run record, through lakehouse.cdc_status() (read-only). Adds retry_watch: per pending activity, its attempt count against the triage's last reading for this environment (the triage keeps that sample; this tool only reads it), so an activity that fails again and again is told from one that failed once and works now. failing_again is true when the attempt count rose since that reading and the latest failure is recent (a backoff, or an attempt started less than ten minutes ago); with no reading to compare, a recent failure alone sets it. One retry after a heartbeat timeout (lost_worker: a restart or a reschedule) counts only from the second since that reading.
+    """The pipeline's workflow states, pending activities, manifest and stopped-run record, through lakehouse.cdc_status() (read-only). Adds retry_watch: per pending activity, its attempt count against the triage's last reading for this environment (the triage keeps that sample; this tool only reads it), so an activity that fails again and again is told from one that failed once and works now. failing_again is true when the attempt count rose since that reading and the latest failure is recent (a backoff, or an attempt started less than ten minutes ago); with no reading to compare, a recent failure alone sets it; and an activity still Scheduled (waiting out its retry backoff) at the attempt the triage recorded keeps it, because the triage read that same failure and the activity has not started again, while a Started activity with no rise since the reading has recovered. One retry after a heartbeat timeout (lost_worker: a restart or a reschedule) counts only from the second since that reading.
 
     Returns:
         dict: {cdc_enabled, workflows: {label: status}, pending_activities, manager_running, stream_blocked, manifest, stopped_run, state_store_error, retry_watch: {"<workflow>/<activity>": {state, attempt, previous_attempt, seconds_since_previous, attempts_since_previous, failed_recently, lost_worker, failing_again, last_failure}}, any_failing_again}
@@ -128,7 +143,12 @@ def pipeline_state():
             # to another worker with exactly one such failure, and the timeout can fire between two readings.
             # It counts as failing again only from the second in a row.
             lost_worker = a.get("last_failure_timeout") == "Heartbeat"
-            again = recently and (rose == None or rose >= (2 if lost_worker else 1))
+
+            # The triage's reading may already hold this attempt (it read the same retry): an activity that
+            # still waits out its backoff at that attempt has not recovered, so no further rise is asked of
+            # it. A Started activity with no rise since the reading works again.
+            still_waiting = a.get("state") == "Scheduled" and rose == 0 and not lost_worker
+            again = recently and (rose == None or still_waiting or rose >= (2 if lost_worker else 1))
             failing = failing or again
             watch[key] = {"state": a.get("state"), "attempt": attempt, "previous_attempt": before, "seconds_since_previous": age if before != None else None, "attempts_since_previous": rose, "failed_recently": recently, "lost_worker": lost_worker, "failing_again": again, "last_failure": a.get("last_failure", "")}
     out["retry_watch"] = watch
@@ -150,7 +170,7 @@ def freshness():
     """Delta liveness: a credential probe, then per raw table the highest committed source LSN against the current WAL position, through lakehouse.cdc_freshness() (read-only). Adds the pipeline's lag: pipeline_bytes_behind is the freshest raw table's distance from the WAL head (what the lag threshold is compared with); max_bytes_behind is the stalest table's and only says how long that table has been idle.
 
     Returns:
-        dict: {probe_ok, auth_error, error, change_log_bytes, change_log_error, tables: [{table, max_commit_lsn, bytes_behind, empty, error}], tables_checked, tables_empty, max_bytes_behind, stalest_table, pipeline_bytes_behind, freshest_table}
+        dict: {probe_ok, auth_error, error, change_log_bytes, change_log_error, tables: [{table, max_commit_lsn, bytes_behind, empty, ahead_of_wal_sample, error}], tables_checked, tables_empty, max_bytes_behind, stalest_table, pipeline_bytes_behind, freshest_table}
     """
     r = lakehouse.cdc_freshness()
     out = dict(r)
@@ -174,7 +194,7 @@ def stall_facts():
     """The thresholds this environment applies and the facts a restart needs, as the run received them: credential refresh confirmed newer than the pods, a repair begin step running, a recent restart (read-only).
 
     Returns:
-        dict: {thresholds: {lagging_bytes_behind, lagging_budget_fraction, stalled_budget_fraction}, secret_refresh_confirmed, repair_begin_running, recent_restart}
+        dict: {thresholds: {lagging_bytes_behind, lagging_budget_fraction, stalled_budget_fraction, backlog_bytes (compared with freshness().change_log_bytes)}, secret_refresh_confirmed, repair_begin_running, recent_restart}
     """
     return {"thresholds": param("ctx", "thresholds"), "secret_refresh_confirmed": param("ctx", "secret_refresh_confirmed"), "repair_begin_running": param("ctx", "repair_begin_running"), "recent_restart": param("ctx", "recent_restart")}
 
@@ -211,15 +231,19 @@ def restart_pods():
     return out
 
 def verify_slot():
-    """Independent check after a restart: the slot read twice twenty seconds apart; draining when retained bytes fall (read-only; calls lakehouse.cdc_slot twice).
+    """Independent check after a restart: the slot read twice twenty seconds apart; draining when retained bytes fall between two readings of a slot that is present with its WAL not lost (read-only; calls lakehouse.cdc_slot twice). A slot that was there on the first read and is absent on the second is reported as slot_gone, never as draining: an absent slot reads zero retained bytes.
 
     Returns:
-        dict: {present, active, retained_before, retained_after, draining}
+        dict: {present, active, wal_status, retained_before, retained_after, draining, slot_gone}
     """
     a = lakehouse.cdc_slot()
     sleep("20s")
     b = lakehouse.cdc_slot()
-    return {"present": b.get("present"), "active": b.get("active"), "retained_before": a.get("retained_bytes", 0), "retained_after": b.get("retained_bytes", 0), "draining": b.get("retained_bytes", 0) < a.get("retained_bytes", 0)}
+
+    # Retained bytes compare only between two readings of a slot that can stream: an absent slot reads zero
+    # and a lost one keeps nothing to drain, so a fall to either is not drainage.
+    usable = bool(a.get("present")) and bool(b.get("present")) and a.get("wal_status") != "lost" and b.get("wal_status") != "lost"
+    return {"present": b.get("present"), "active": b.get("active"), "wal_status": b.get("wal_status"), "retained_before": a.get("retained_bytes", 0), "retained_after": b.get("retained_bytes", 0), "draining": usable and b.get("retained_bytes", 0) < a.get("retained_bytes", 0), "slot_gone": bool(a.get("present")) and not b.get("present")}
 
 def cdc_stall_responder(env = "test-rig", kind = "test-rig", production = False, secret_refresh_confirmed = False, repair_begin_running = False, recent_restart = False, lagging_bytes_behind = THRESHOLDS["lagging_bytes_behind"], lagging_budget_fraction = THRESHOLDS["lagging_budget_fraction"], stalled_budget_fraction = THRESHOLDS["stalled_budget_fraction"], read_only = False):
     """Run the CDC stall responder for one environment.
@@ -244,7 +268,7 @@ def cdc_stall_responder(env = "test-rig", kind = "test-rig", production = False,
         return {"env": env, "choice": "BUSY", "description": "another stall-responder run holds %s" % pool}
     for k in ["pipeline_state", "slot_row", "freshness", "restart_pods"]:
         kv.set("cdc_stall", env + "/" + k, {})
-    thresholds = {"lagging_bytes_behind": lagging_bytes_behind, "lagging_budget_fraction": lagging_budget_fraction, "stalled_budget_fraction": stalled_budget_fraction}
+    thresholds = {"lagging_bytes_behind": lagging_bytes_behind, "lagging_budget_fraction": lagging_budget_fraction, "stalled_budget_fraction": stalled_budget_fraction, "backlog_bytes": BACKLOG_BYTES}
     ctx = {"env": env, "kind": kind, "production": production, "secret_refresh_confirmed": secret_refresh_confirmed, "repair_begin_running": repair_begin_running, "recent_restart": recent_restart, "thresholds": thresholds, "runbook": RUNBOOK, "lessons": LESSONS}
     tools = [pipeline_state, slot_row, freshness, stall_facts, runbook, lessons]
     if not read_only:

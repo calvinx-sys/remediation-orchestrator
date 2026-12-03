@@ -130,8 +130,11 @@ SETTLE_VERDICTS = ["STALLED", "LAGGING", "UNCONFIRMED"]
 # The readings the read tools write for stage 2, each under this run's own kv prefix (ctx.readings, which is
 # <env>/run/<run id>), deleted before the second pass and once the run has read them for the last time. The
 # slot samples and the attempt samples are not among them: they stay per environment, as the budget estimate's
-# history and the retry watch's previous reading, the deliberate carry-overs between passes and runs.
-READING_KEYS = ["pipeline_state", "slot_row", "freshness", "publication_diff", "compaction"]
+# history and the retry watch's previous reading, the deliberate carry-overs between runs. The retry watch's
+# baseline for the pass (attempt_base) sits under the run's prefix too; it carries one pass's sample to the
+# next pass of the run, so it outlives the delete before the second pass and goes with the run's last readings.
+# slot_pair is the budget estimate's pair of samples, written with slot_row and deleted with it.
+READING_KEYS = ["pipeline_state", "slot_row", "slot_pair", "freshness", "publication_diff", "compaction"]
 COMPACTION_ACTION_STATES = ["STALE", "WINDOW_NOT_KEPT"]  # the compaction job needs a person; the pipeline verdict stays what it is
 
 PROMPT = """You are the CDC health-triage agent for one pipeline (env ctx.env, kind ctx.kind). Decide whether
@@ -215,7 +218,10 @@ source_truncate (the module itself names a TRUNCATE on a published table; no ret
 SOURCE_TRUNCATE, before every other signal; no manager running while the slot is present with its WAL
 not lost, a manifest exists and there is no stopped-run record → MANAGER_GONE (the run is intact and
 only its manager is gone; a slot is absent only when slot_row says present false, never because the
-evidence carries no slot reading); slot absent, or present with wal_status = lost, after a
+evidence carries no slot reading; and no manager runs only on a state the module read: NotFound,
+Completed, Failed, Canceled or Terminated. manager_running false beside a manager state Unknown(...) in
+pipeline_state.workflows, or a slot_row with workflow_state_error, is a state that was not read:
+TEMPORAL_DEGRADED, never MANAGER_GONE); slot absent, or present with wal_status = lost, after a
 run existed and no watchdog drop in the manifest history → FAILOVER_SLOT_LOST; the record or manifest shows a watchdog drop (slot over
 budget and not draining) → WATCHDOG_DROP; auth_error → AUTH_DEAD; consumers running, slot active,
 retained growing, pipeline_bytes_behind growing → NETWORK_STALL or GCS_CHURN (churn when the applier state
@@ -286,7 +292,7 @@ LESSONS = {
 def pipeline_state():
     """The pipeline's workflow states (manager, stager, applier, prepare-source, clean-source), the run manifest and the stopped-run record, through lakehouse.cdc_status() (read-only).
 
-    Adds retry_watch: per pending activity, its attempt count against the previous reading's (the previous pass of this run, or the previous run), so a failure loop is told from a failure that is over. failing_again is true when the attempt count rose since that reading and the latest failure is recent (the activity waits out a backoff, or its current attempt started less than ctx.thresholds.retry_recent_seconds ago); with no earlier reading to compare, a recent failure alone sets it, and the next pass decides. One retry after a heartbeat timeout (lost_worker: a restart or a reschedule moved the activity to another worker) is not a failure of the activity and counts only from the second since the previous reading. any_failing_again is true when any entry is.
+    Adds retry_watch: per pending activity, its attempt count against the previous reading's (the previous pass of this run, or the previous run; the same baseline for every call in one pass), so a failure loop is told from a failure that is over. failing_again is true when the attempt count rose since that reading and the latest failure is recent (the activity waits out a backoff, or its current attempt started less than ctx.thresholds.retry_recent_seconds ago); with no earlier reading to compare, a recent failure alone sets it, and the next pass decides. One retry after a heartbeat timeout (lost_worker: a restart or a reschedule moved the activity to another worker) is not a failure of the activity and counts only from the second since the previous reading. any_failing_again is true when any entry is.
 
     Returns:
         dict: {cdc_enabled, all_tables, workflows: {label: status}, workflow_ids, pending_activities, manager_running, stream_blocked: {reason, workflow, activity, attempt, detail} when the module names a fault no retry passes, manifest, stopped_run, state_store_error, retry_watch: {"<workflow>/<activity>": {state, attempt, previous_attempt, seconds_since_previous, attempts_since_previous, failed_recently, lost_worker, failing_again, last_failure}}, any_failing_again}
@@ -297,18 +303,23 @@ def pipeline_state():
     now = time.now().unix
     recent = int((param("ctx", "thresholds") or {}).get("retry_recent_seconds", 600))
 
-    # The reading to compare with: the stored sample, unless this is a second call inside the same pass
-    # (the stored sample carries this pass's key), which compares with the sample before it, as the first
-    # call did, and leaves the samples alone. A pass can last minutes (a busy warehouse), so the pass is
-    # named by the workflow (ctx.pass_key), not told from the clock.
+    # The reading to compare with is fixed for the pass and kept with this run's own readings (attempt_base).
+    # The first call of a pass takes this run's previous pass's sample or, in the run's first pass, the
+    # environment's shared sample (the previous run's). A later call in the same pass compares with that
+    # same baseline, whatever another run wrote to the shared sample meanwhile, and writes no sample. A
+    # pass can last minutes (a busy warehouse), so the pass is named by the workflow (ctx.pass_key), not
+    # told from the clock.
     pass_key = str(param("ctx", "pass_key"))
-    stored = kv.get("cdc_triage", env + "/attempt_sample")
-    cur = stored.value if stored.found else None
-    same_pass = cur != None and cur.get("pass_key") == pass_key
-    base = cur
+    held = kv.get("cdc_triage", param("ctx", "readings") + "/attempt_base")
+    mine = held.value if (held.found and held.value) else None
+    same_pass = mine != None and mine.get("pass_key") == pass_key
     if same_pass:
-        stored = kv.get("cdc_triage", env + "/attempt_sample_prev")
-        base = stored.value if stored.found else None
+        base = mine.get("base") or None
+    elif mine != None:
+        base = mine.get("sample") or None
+    else:
+        stored = kv.get("cdc_triage", env + "/attempt_sample")
+        base = stored.value if (stored.found and stored.value) else None
     base_attempts = (base.get("attempts") or {}) if base else {}
     age = (now - int(base.get("at_unix", 0))) if base else None
     watch = {}
@@ -334,9 +345,11 @@ def pipeline_state():
             failing = failing or again
             watch[key] = {"state": a.get("state"), "attempt": attempt, "previous_attempt": before, "seconds_since_previous": age if before != None else None, "attempts_since_previous": rose, "failed_recently": recently, "lost_worker": lost_worker, "failing_again": again, "last_failure": a.get("last_failure", "")}
     if not same_pass:
-        if cur != None:
-            kv.set("cdc_triage", env + "/attempt_sample_prev", cur)
-        kv.set("cdc_triage", env + "/attempt_sample", {"at_unix": now, "pass_key": pass_key, "attempts": sample})
+        # Once per pass: the baseline and this pass's sample under the run's own key, and the shared sample
+        # the next run and the stall responder compare with.
+        cur = {"at_unix": now, "pass_key": pass_key, "attempts": sample}
+        kv.set("cdc_triage", param("ctx", "readings") + "/attempt_base", {"pass_key": pass_key, "base": base or {}, "sample": cur})
+        kv.set("cdc_triage", env + "/attempt_sample", cur)
     out["retry_watch"] = watch
     out["any_failing_again"] = failing
     kv.set("cdc_triage", param("ctx", "readings") + "/pipeline_state", out)
@@ -356,15 +369,19 @@ def slot_row():
     seq = 1
     if prev:
         seq = int(prev.get("seq", 0)) + 1
-        kv.set("cdc_triage", env + "/slot_sample_prev", prev)
-    kv.set("cdc_triage", env + "/slot_sample", {"seq": seq, "at_unix": time.now().unix, "retained_bytes": r.get("retained_bytes", 0), "current_wal_lsn": r.get("current_wal_lsn", ""), "present": r.get("present", False), "active": r.get("active", False)})
+    sample = {"seq": seq, "at_unix": time.now().unix, "retained_bytes": r.get("retained_bytes", 0), "current_wal_lsn": r.get("current_wal_lsn", ""), "present": r.get("present", False), "active": r.get("active", False)}
+
+    # The budget estimate's pair, under this run's own key: this reading and the environment's sample before
+    # it. The pair ends at the row this run read, whatever another run samples afterwards.
+    kv.set("cdc_triage", param("ctx", "readings") + "/slot_pair", {"cur": sample, "prev": prev or {}})
+    kv.set("cdc_triage", env + "/slot_sample", sample)
     return r
 
 def freshness():
     """Delta liveness: a Databricks credential probe, then per raw table the highest committed source LSN against the source's current WAL position, through lakehouse.cdc_freshness() (read-only). Adds two summaries: pipeline_bytes_behind, the freshest non-empty table's gap (how far the applier is from the WAL head, the pipeline's lag), and the stalest and freshest table names; max_bytes_behind is the stalest table's gap (that table's idleness, not lag). change_log_bytes is what the stager staged and the applier has not applied yet (the applier's backlog; -1 with change_log_error when it could not be read), read before the probe so it answers when the warehouse does not.
 
     Returns:
-        dict: {probe_ok, auth_error, error, delta_schema, current_wal_lsn, current_wal_bytes, change_log_bytes, change_log_run_id, change_log_error, tables: [{table, max_commit_lsn, bytes_behind, empty, error}], tables_checked, tables_empty, max_bytes_behind, stalest_table, pipeline_bytes_behind, freshest_table}
+        dict: {probe_ok, auth_error, error, delta_schema, current_wal_lsn, current_wal_bytes, change_log_bytes, change_log_run_id, change_log_error, tables: [{table, max_commit_lsn, bytes_behind, empty, ahead_of_wal_sample, error}], tables_checked, tables_empty, max_bytes_behind, stalest_table, pipeline_bytes_behind, freshest_table}
     """
     r = lakehouse.cdc_freshness()
     out = dict(r)
@@ -431,7 +448,7 @@ def lessons():
     return {"index": index, "lessons": {k: data.get(k, "") for k in index}}
 
 def evidence():
-    """The readings the triage stage collected for this env (pipeline state, slot row, freshness, publication diff), as stored; a reading the stage did not take is read now, so every entry is a real reading.
+    """The readings the triage stage collected for this env (pipeline state, slot row, freshness, publication diff), as stored; a reading the stage did not take is read now, so every entry is a real reading; a freshness read here carries the same pipeline_bytes_behind, freshest_table and stalest_table as the freshness() tool's.
 
     Returns:
         dict: {pipeline_state, slot_row, freshness, publication_diff}
@@ -452,22 +469,38 @@ def evidence():
     if not out["slot_row"]:
         out["slot_row"] = lakehouse.cdc_slot()
     if not out["freshness"]:
-        out["freshness"] = lakehouse.cdc_freshness()
+        # The same summaries freshness() adds: the cause rules compare pipeline_bytes_behind, which the
+        # module's reply does not carry.
+        r = lakehouse.cdc_freshness()
+        f = dict(r)
+        freshest = None
+        stalest = None
+        for t in (r.get("tables") or []):
+            if t.get("empty") or t.get("error"):
+                continue
+            b = int(t.get("bytes_behind", 0) or 0)
+            if freshest == None or b < freshest[1]:
+                freshest = (t.get("table", ""), b)
+            if stalest == None or b > stalest[1]:
+                stalest = (t.get("table", ""), b)
+        f["pipeline_bytes_behind"] = freshest[1] if freshest else None
+        f["freshest_table"] = freshest[0] if freshest else ""
+        f["stalest_table"] = stalest[0] if stalest else ""
+        out["freshness"] = f
     if not out["publication_diff"]:
         out["publication_diff"] = lakehouse.cdc_publication_diff()
     return out
 
 def budget_eta():
-    """Time left before the slot budget is spent, from the last two slot samples of retained bytes. Each sample carries the time it was taken, so the interval is measured, not assumed; a sample without a timestamp (an older program) falls back to the configured cadence.
+    """Time left before the slot budget is spent, from two slot samples of retained bytes: the one this run's latest slot_row() took and the environment's sample before it, so the growth rate ends at the reading the headroom is taken from. A run that has not called slot_row() gets no estimate (samples is 0). Each sample carries the time it was taken, so the interval is measured, not assumed; a sample without a timestamp (an older program) falls back to the configured cadence.
 
     Returns:
         dict: {budget_bytes, retained_bytes, headroom_bytes, samples, delta_retained_bytes, minutes_between_samples, interval_basis, cadence_minutes, estimated_minutes_to_budget (None when it cannot be estimated), note}
     """
-    env = param("ctx", "env")
-    stored = kv.get("cdc_triage", env + "/slot_sample")
-    cur = stored.value if stored.found else None
-    stored = kv.get("cdc_triage", env + "/slot_sample_prev")
-    prev = stored.value if stored.found else None
+    stored = kv.get("cdc_triage", param("ctx", "readings") + "/slot_pair")
+    pair = (stored.value if stored.found else None) or {}
+    cur = pair.get("cur") or None
+    prev = pair.get("prev") or None
     stored = kv.get("cdc_triage", param("ctx", "readings") + "/slot_row")
     row = (stored.value if stored.found else None) or {}
     budget = int(row.get("budget_bytes", 0) or 0)
@@ -475,7 +508,7 @@ def budget_eta():
     cadence = param("ctx", "cadence_minutes")
     out = {"budget_bytes": budget, "retained_bytes": retained, "headroom_bytes": budget - retained, "samples": 0, "delta_retained_bytes": None, "minutes_between_samples": None, "interval_basis": "", "cadence_minutes": cadence, "estimated_minutes_to_budget": None, "note": ""}
     if not cur:
-        out["note"] = "no sample stored yet"
+        out["note"] = "this run holds no slot sample: call slot_row() first"
         return out
     out["samples"] = 1
     if not prev:
@@ -542,8 +575,11 @@ def direct_cause(readings, verdict, compaction_schema):
     """
     if verdict == "DRIFTED":
         d = drift_summary(readings)
-        if d == None:
-            return ("PUBLICATION_DRIFT", "publication drift: the publication diff could not be read; cdc_drift_heal reads it again")
+
+        # A diff that could not be read confirms nothing and names no schema: the verdict is cited as the
+        # verdict stage's, with the read error.
+        if d == None or d.get("read_error"):
+            return ("PUBLICATION_DRIFT", "publication drift, by the verdict stage's reading: the publication diff could not be read here%s; cdc_drift_heal reads it again" % ((" (%s)" % d.get("read_error")) if d != None else ""))
         parts = []
         if len(d["unpublished"]) > 0:
             parts.append("%d unpublished (%s)" % (len(d["unpublished"]), ", ".join(d["unpublished"][:8])))
@@ -671,6 +707,8 @@ def action_notice(env, kind, production, repair_armed, out, channel, repeat_minu
     if program:
         args = start_body(program, env, kind, production, repair_armed, drift.get("schema", ""))
         how = "Start it (it only reads)" if program == "cdc_credentials" else "Start it read-only first"
+        if program == "cdc_drift_heal" and not drift.get("schema"):
+            how = "The diff was not read in this run, so the body carries an empty schema: set it to the environment's raw Delta schema, then start it read-only"
         lines.append("Program: `%s`. %s: `POST %s/api/v1/script/%s/%s%s` with `%s`" % (program, how, url_base, SCRIPT_FOR_PROGRAM[program], program, query, args))
     else:
         lines.append("No program covers this cause yet: a person acts (see the cause text).")
@@ -814,6 +852,7 @@ def cdc_triage(env = "test-rig", kind = "test-rig", production = False, repair_a
     # The readings have had their last reader: the run removes its own, so per-run keys do not pile up in kv.
     for k in READING_KEYS:
         kv.delete("cdc_triage", readings + "/" + k)
+    kv.delete("cdc_triage", readings + "/attempt_base")
 
     # The action notice: only when the result says an action is needed, only to the channel the call named, last, after
     # the records are written (a Slack failure can fail this workflow's return value, never a decision record); and the

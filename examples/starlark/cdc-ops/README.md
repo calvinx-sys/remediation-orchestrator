@@ -18,7 +18,7 @@ policy data and in the programs' `env` and `kind` arguments is `test-rig`.
 |---|---|---|---|---|
 | `cdc_triage.star` | 1, health and cause triage | `cdc-health-triage`, then `cdc-cause-classification` (not for DRIFTED and COMPACTION_FAILED, nor for a stream the module reports blocked by a source TRUNCATE: the workflow sets those causes from the reading) | `pipeline_state` (with `retry_watch`: each pending activity's attempt count against the previous reading, and `stream_blocked`), `slot_row`, `freshness` (with `change_log_bytes`, the applier's backlog), `publication_diff` (with `type_mismatches`), `compaction` (the compaction job's state table: OK, STALE, WAITING, WINDOW_NOT_KEPT, RUNNING, NOT_COVERED; STALE or WINDOW_NOT_KEPT under a running stream is the verdict COMPACTION_FAILED, as drift under a running stream is DRIFTED; a stream verdict outranks both, the notice lists them beside it), `env_catalog`, `runbook`, `lessons`; stage 2 adds `evidence`, `budget_eta` | none |
 | `cdc_drift_heal.star` | 2, drift and views-flood heal | `cdc-drift-heal` | reads as above | `ensure_raw_table`, `prepare_source` |
-| `cdc_recovery.star` | 3, recovery of a stopped pipeline: RESUME (manifest and slot intact, only the manager gone: one start, nothing truncated), REPAIR (slot lost, the stopped-run record present), RESEED (neither, or a source TRUNCATE blocks the stream, the one state in which a pipeline whose manager runs is torn down) | `cdc-recovery-path` (stage A), then `cdc-change-verify` (stage C) | `pipeline_state`, `slot_row`, `preflight` (says which path the facts allow), `runbook`, `lessons`; stage B is workflow code (supervision of the start or the seed, no agent); stage C adds `verify_parity`, `freshness` | `resume_pipeline`, `start_repair`, `start_bootstrap`, `stop_pipeline`, `drop_slot_remnant`, `prepare_source`; the last three belong to RESEED only, and `stop_pipeline` and `drop_slot_remnant` refuse while the run can continue; `stop_pipeline` also refuses while the manager runs, unless the module reports the stream blocked by a source TRUNCATE |
+| `cdc_recovery.star` | 3, recovery of a stopped pipeline: RESUME (manifest and slot intact, only the manager gone: one start, nothing truncated), REPAIR (slot lost, the stopped-run record present), RESEED (neither, or a source TRUNCATE blocks the stream, the one state in which a pipeline whose manager runs is torn down) | `cdc-recovery-path` (stage A), then `cdc-change-verify` (stage C) | `pipeline_state`, `slot_row`, `preflight` (says which path the facts allow), `runbook`, `lessons`; stage B is workflow code (supervision of the start or the seed, no agent); stage C adds `verify_parity`, `freshness` | `resume_pipeline`, `start_repair`, `start_bootstrap`, `stop_pipeline`, `drop_slot_remnant`, `prepare_source`; the last three belong to RESEED only, and `stop_pipeline` and `drop_slot_remnant` refuse while the run can continue; `stop_pipeline` also refuses while the manager runs, unless the module reports the stream blocked by a source TRUNCATE; both refuse, and `preflight` allows no path, while the module could not read the state store or the manager's state |
 | `cdc_stall_responder.star` | 4, stalled applier | `cdc-stall-response` (a proposal beside the five decision classes: RESTART_PODS, ESCALATE, WAIT, NO_ACTION) | `pipeline_state`, `slot_row`, `freshness`, `stall_facts` (thresholds, refresh confirmed, repair begin running, recent restart), `runbook`, `lessons`; `verify_slot` after a restart | `restart_pods` — **honest refusal only in this build**: on the compose test rig ("no pod in this environment") and on every kind where the Kubernetes action is not wired; the restart itself belongs to a Kubernetes environment under the environment owner's go |
 | `cdc_credentials.star` | 5, the reminder half | `credential-lifecycle` (ROTATE_NOW, ROTATE_SOON, PROPAGATE, UNKNOWN, OK) | `credential_status` (`lakehouse.cdc_credential_status`: PAT nearest expiry from the token API, SP secret expiry from configuration, days left; no credential value), `auth_probe`, `windows`, `runbook`, `lessons` | none (rotation stays a person's task; the other half of program 5 is by reference only) |
 | `cdc_schedule.star` | program 1 on a schedule (the status feed) | none of its own: the schedule's entry runs `cdc_triage` as a child workflow every hour with the environment's constants | none | none |
@@ -68,7 +68,13 @@ one run at a time owns those keys. The triage holds none and may run twice at on
 beside the hourly schedule), so its readings sit under keys that carry the run's id (`<env>/run/<run id>/<name>`)
 and the run removes them once it has read them. The triage's slot samples and its attempt samples are the
 deliberate carry-overs, per environment (budget_eta needs two runs; the retry watch compares each pending
-activity's attempt count with the previous pass or run).
+activity's attempt count with the previous pass or run). The retry watch's baseline is fixed per pass and kept
+under the run's own keys: a pass compares with this run's previous pass, or, in the run's first pass, with the
+environment's sample, and a second `pipeline_state()` call in the same pass compares with the same baseline
+and leaves the environment's sample alone, so a sample another run wrote meanwhile changes neither. `budget_eta()`
+estimates from a pair the run keeps under its own keys, the slot row this run read and the environment's sample
+before it, so the growth rate and the headroom end at the same reading; a run that read no slot row gets the
+headroom fields without an estimate.
 
 Notification: the approval and decision notifications are the agent module's own path (configured on the module, token by
 environment name, never in a program). One program posts itself: `cdc_triage` sends a single Slack message through the slack
@@ -83,7 +89,10 @@ the start call and the run-page link carry `?tenant=<notify_tenant>`, the id of 
 kv remembers the last notice per environment so the same state repeats only after `notify_repeat_minutes` (and the whole result under `cdc_triage/<env>/last_result`, the environment's latest, whichever triage finished last; the schedule's entry passes its child a key of its own as `result_key` and reads the result there, so it never reports another run's: a script workflow's return value travels through the query endpoint, not the Temporal result a child handle sees); when a
 state that needed an action returns to one that does not, one recovered message clears the pending notice (`:large_green_circle:`);
 `notify_mention` puts a Slack user id at the top of an action-needed notice, never on the recovered message (the watch
-channel's convention: alerts carry the mention, informational posts do not). A test rig keeps its slack default on a DM or a
+channel's convention: alerts carry the mention, informational posts do not). One notice per state, and one recovered
+message, hold for triage runs that do not overlap: the triage holds no claim on the notice record, so a manual run and
+the scheduled run at the same time can each read the last notice before either writes it, and both post the same alert
+or both post the recovered message. A test rig keeps its slack default on a DM or a
 test-rig channel so drill notices stay out of the real environments' channel; when the schedule goes live on a real environment
 that another watcher already posts for, retire one of the two for that environment so the channel does not get both. The token is the
 slack module's configuration, so a Maestro that runs the triage needs `[modules.slack]` with `bot_token` (the program names the
@@ -135,16 +144,25 @@ started by hand through the script API.
 - **The slot does not show the applier.** The stager confirms to the source as soon as a change is staged, so
   the slot stays drained while the applier is behind or failing. `lakehouse.cdc_freshness()` returns
   `change_log_bytes`, what is staged and not applied yet; the triage reads a gap above the lagging threshold as
-  LAGGING when changes wait on the slot or in the change log, and as QUIET only when neither holds any.
+  LAGGING when changes wait on the slot or in the change log, and as QUIET only when neither holds any. The
+  stall responder does not conclude NO_ACTION on a backlog above its `backlog_bytes` (1 MiB, the triage's
+  number, a constant of the program) unless a second `freshness()` reading shows it lower, nor on a backlog
+  that was not read (`change_log_bytes` is -1 then, never zero).
 - **A failure loop is told from a failure that is over by two readings.** Temporal keeps an activity's attempt
   count and last failure text while a later attempt works, so one reading cannot tell an applier that fails on
   the same record once a minute from one that failed an hour ago. The triage's `pipeline_state()` compares each
   pending activity's attempt count with the previous reading (`retry_watch`, `failing_again`); the verdict
-  pass and the confirm pass are the two readings, and the stall responder reads the triage's last sample. One
-  retry after a heartbeat timeout is a lost worker, not a failure of the activity: a restart or a reschedule
+  pass and the confirm pass are the two readings, and the stall responder reads the triage's last sample: when
+  that sample already holds the attempt the responder sees and the activity is still Scheduled (it waits out
+  the retry the triage read), the responder keeps `failing_again` without asking for one more rise; a Started
+  activity with no rise since the sample has recovered. One retry after a heartbeat timeout is a lost worker,
+  not a failure of the activity: a restart or a reschedule
   moves it to another worker with exactly one such failure, and the timeout can fire between the two passes.
   `cdc_status()` names that kind (`last_failure_timeout`), and the watch counts such a retry only from the
-  second since the previous reading. A record the service or the raw table refuses has its own causes
+  second since the previous reading. With no previous reading (an environment's first triage, or a stall
+  responder that finds no triage sample) there is nothing to count against: a recent failure alone sets
+  `failing_again`, a single retry after a heartbeat timeout included (`previous_attempt` is None on that
+  entry). That first flag is not evidence of two failures; the next reading decides. A record the service or the raw table refuses has its own causes
   (SCHEMA_REJECT, RECORD_REJECTED): no restart and no credential refresh cures it.
 - **The bootstrap needs every configured table published.** Its prepare step fails on a table that is not in
   the publication, on every attempt, until the manager gives up. The recovery's `start_bootstrap()` reads the
@@ -161,19 +179,50 @@ started by hand through the script API.
   `lakehouse.cdc_publication_diff()` lists it under `type_mismatches` (and sets `drifted`); the heal concludes
   CODE_FIX and executes nothing for it. A raw column the source dropped is listed under `extra_columns` and is
   not drift: new rows carry NULL there.
+- **The heal executes no more than the drift report its approver saw.** `ensure_raw_table()` takes no argument
+  and reads the drift again when it runs, after the approval. It holds that reading against the report
+  `publication_diff()` returned last in the run: a table or a column that report did not list (or a run that
+  read no report) makes the tool refuse the whole call and execute nothing, and the agent reads the drift
+  again and calls the tool once more, which is a new call for the approval and the policy. A reading that
+  lists less than the report is executed. The approval request itself names the tool and the call, not the
+  tables: the list is the `publication_diff()` result on the run page.
 - **`cdc_parity`'s `all_match` means every requested table was compared and matched.** A table that could not
-  be counted is listed with its error and counted in `unchecked`; the verify stage answers UNVERIFIED then.
+  be counted is listed with its error and counted in `unchecked`; the verify stage answers UNVERIFIED then. So
+  is a table that differed and whose recount failed: `verify_parity` keeps the failure on its row
+  (`recount_error`), tries the table again with the next recount, and counts it as unchecked when its last
+  recount failed, instead of sorting it by its first counts.
 - **A count that differs is not yet a loss.** The verify stage's `verify_parity` counts a table that differs
   again after a short settle and sorts what remains: `short` (source rows missing in Delta, the only possible
   loss), `surplus` (Delta holds more rows: deletes made at the source while a slot was missing are not
-  replayed by a repair and stay until a re-seed) and `in_flight` (a live table). A surplus does not prevent
-  PASS; the result names it under `parity`. The recovery's default table list is two small tables; an empty
+  replayed by a repair and stay until a re-seed) and `in_flight` (a table written while it is counted: Delta
+  reached the source's first count and is below its latest). A surplus does not prevent PASS; the result names
+  it under `parity`. An `in_flight` table does: counts cannot show that the rows counted first all arrived, so
+  the table is counted again (up to three recounts) while Delta is below the source's latest count, and when it
+  still is, the verify stage answers BEHIND while the pipeline runs, never PASS. A count taken while the table
+  is quiet settles it. The recovery's default table list is two small tables; an empty
   list counts every configured table on the source.
 - **`cdc_credential_status` reports days left as None when an expiry is not known and as a negative number
   when the credential already expired**; the nearest expiry is chosen among the known ones, expired included.
-  The reminder concludes UNKNOWN when an expiry is not known and no rotation rule applies, never OK.
-- **`cdc_drop_slot_remnant` drops a lost slot, or one nothing attends**: no walsender holds it and neither the
-  manager nor the stager runs. It refuses a slot in use, and refuses when the workflows' state cannot be read.
+  The reminder concludes UNKNOWN when an expiry is not known and no rotation rule applies, never OK. A
+  `cdc_credential_status()` call that fails returns no reading at all, so no expiry is known, the configured
+  SP secret's included: the reminder concludes UNKNOWN and quotes the error.
+- **The reminder's probe covers the PAT, not the SP secret.** `auth_probe()` returns the freshness probe, which
+  authenticates with the PAT. The SP secret, which the applier writes with, is not probed
+  (`lakehouse.cdc_freshness()` does not use it), and its expiry is the configured date, not the deployed
+  value's. The tool therefore also lists the pending activities that carry a failure (`pipeline_failures`,
+  from `lakehouse.cdc_status()`): an authentication failure on a Scheduled activity makes the verdict
+  PROPAGATE when the days left are comfortable, one on a Started activity (the previous attempt's, possibly
+  over) makes it UNKNOWN. An applier that does not run or has nothing to write shows no failure, so OK means
+  the PAT probe passed and no such failure showed, not that the deployed SP secret was accepted; the
+  description says so.
+- **`cdc_drop_slot_remnant` drops a lost slot, or one nothing attends.** A slot PostgreSQL reports with
+  `wal_status = lost` is dropped whatever holds it (an attached walsender is terminated first) and also when
+  the workflows' state could not be read; it only has to be lost still when the drop runs. A slot that is not
+  lost is dropped only when no walsender holds it and neither the manager nor the stager runs: the function
+  refuses one in use, and refuses when the workflows' state cannot be read. The recovery's
+  `drop_slot_remnant()` tool is stricter: while the state store or the manager's state could not be read it
+  calls the function for no slot, a lost one included, and it refuses a slot whose run's manifest exists and
+  whose WAL is not lost, unless this run's own unfinished teardown left that slot behind.
 - **A manager that is gone is started again, not torn down.** A manager started on an intact manifest and slot
   continues that run: it restarts the consumers and watches, or finishes an unfinished seed from the run's
   consistent point. `lakehouse.cdc_resume()` starts the manager only in that case and refuses every other state
@@ -181,6 +230,23 @@ started by hand through the script API.
   that `cdc_repair()` owns). The recovery program takes that path first (RESUME), and its `stop_pipeline()` and
   `drop_slot_remnant()` tools re-read the live state and refuse while the run can continue; the policy refuses the
   same two calls from the run's facts (rule 4c). A stop where none is needed costs a full re-seed and resets the
-  raw history.
+  raw history. A repeat `stop_pipeline()` finishes only a teardown this run left unfinished (workflows still
+  stopping, or a warning), and only on the same run: the tool reads the live state on every call and keeps the
+  manifest's run id beside its stored result, so the manifest of another run, or a manager the first call did
+  not leave stopping, meets the refusals again. `cdc_status()` carries no Temporal run id, so a manager started
+  again on the same manifest while the first call's manager was still listed as stopping is not told apart.
+- **A state the module could not read is unknown, not empty.** `lakehouse.cdc_status()` answers an unreadable
+  state store with `state_store_error` and neither a manifest nor a stopped-run record, and a manager whose state
+  Temporal did not give with `Unknown(...)` and `manager_running` false (`lakehouse.cdc_slot()` returns None
+  there, with `workflow_state_error`). The recovery program reads neither as "nothing there": `preflight()`
+  reports `state_unknown` (`state_store` or `workflow_state`), allows no path and says why in its first note,
+  `stop_pipeline()` and `drop_slot_remnant()` refuse on their own reading at call time, a blocked stream and a
+  lost slot included, and the run's facts carry `state_unknown` beside the others (no rule reads it). A teardown
+  on such a reading would remove a run that can resume or be repaired. When the manager's state is the one that
+  was not read, `preflight()` returns `manager_running` as None and the facts leave it out, so rules 4b and 4d,
+  which read `manager_running` false as "no manager attends" and deny on a missing fact, refuse a slot drop
+  (unless the WAL is lost) and a teardown (unless a source TRUNCATE blocks the stream) for that run. The seed
+  supervision does not count such a state as a manager that is gone, and the prompts of the triage's cause
+  stage, the stall responder and the drift heal name it as a state that was not read, not as a stopped manager.
 - **The notice's start call is complete.** The script API requires every argument an entrypoint documents under
   `Args:`, so `start_body()` in `cdc_triage.star` carries one body per program; keep it in step with each entrypoint.
