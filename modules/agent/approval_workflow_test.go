@@ -576,6 +576,126 @@ func TestAgentPolicyThatNamesARememberedApprovalWithNoKnownEndIsRefused(t *testi
 	}
 }
 
+// A store of remembered approvals that fails refuses the call like a consult
+// that failed: a read that fails does not reach the policy, a count of a use
+// that fails does not run the call, and in both the run goes on to its next
+// iteration with one refused call. Nobody votes here, so a run that waited for
+// a person would end in a timeout.
+func TestAgentRememberedApprovalStoreFailureRefusesWithoutAsking(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	grant := policyGrant{ID: "7", Scope: "workflow", Tool: "act", GrantedBy: "operator", GrantedAt: start.Add(-time.Hour).Format(time.RFC3339), ExpiresAt: start.Add(time.Hour).Format(time.RFC3339)}
+	unreachable := temporal.NewNonRetryableApplicationError("index store unreachable", "StoreUnavailable", nil)
+	for _, tc := range []struct {
+		name     string
+		readErr  error
+		countErr error
+		consults int32
+		counts   int32
+	}{
+		{name: "the remembered approvals cannot be read", readErr: unreachable},
+		{name: "the use cannot be counted", countErr: unreachable, consults: 1, counts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newApprovalWorkflowFixture(t, "act()", `choose("DONE", "Done")`)
+			f.env.SetStartTime(start)
+			f.mod.config.PolicyFirst = true
+			f.mod.config.PolicyDataFile = "/etc/config/agent-policy/data.json"
+			loadGrants := func(context.Context, loadGrantsArgs) (*loadGrantsResult, error) {
+				if tc.readErr != nil {
+					return nil, tc.readErr
+				}
+				return &loadGrantsResult{Grants: []policyGrant{grant}}, nil
+			}
+			f.mod.loadApprovalGrants = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_load_grants", loadGrants, temporalutil.DefaultFastTimeout)
+			f.env.RegisterActivityWithOptions(loadGrants, activity.RegisterOptions{Name: ModuleName + "/approval_test_load_grants"})
+			var consults, counts atomic.Int32
+			evaluate := func(context.Context, policyEvalArgs) (*policyEvalResult, error) {
+				consults.Add(1)
+				return &policyEvalResult{Allow: true, Answer: policyAnswerAllow, GrantLayer: grantLayerRemembered, GrantID: grant.ID, GrantScope: grant.Scope, GrantedBy: grant.GrantedBy, GrantedAt: grant.GrantedAt, GrantExpiresAt: grant.ExpiresAt}, nil
+			}
+			f.mod.evaluatePolicy = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_evaluate_policy", evaluate, temporalutil.DefaultFastTimeout)
+			f.env.RegisterActivityWithOptions(evaluate, activity.RegisterOptions{Name: ModuleName + "/approval_test_evaluate_policy"})
+			count := func(context.Context, useGrantArgs) (*useGrantResult, error) {
+				counts.Add(1)
+				if tc.countErr != nil {
+					return nil, tc.countErr
+				}
+				return &useGrantResult{Used: true}, nil
+			}
+			f.mod.useApprovalGrant = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_use_grant", count, temporalutil.DefaultFastTimeout)
+			f.env.RegisterActivityWithOptions(count, activity.RegisterOptions{Name: ModuleName + "/approval_test_use_grant"})
+			result := f.execute()
+			if result.Choice != "DONE" || f.effects != 0 || result.TotalErrors != 1 || consults.Load() != tc.consults || counts.Load() != tc.counts {
+				t.Fatalf("result=%+v effects=%d consults=%d counts=%d; want DONE after one refused call that did not execute, with %d consults and %d counts", result, f.effects, consults.Load(), counts.Load(), tc.consults, tc.counts)
+			}
+		})
+	}
+}
+
+// A count that answers "not used" is not a failure: the remembered approval
+// was revoked or ended since it was read. The call does not run on it and a
+// person is asked, whose approval runs the call.
+func TestAgentRememberedApprovalNoLongerLiveAtItsCountAsksAPerson(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	f := newApprovalWorkflowFixture(t, "act()", `choose("DONE", "Done")`)
+	f.env.SetStartTime(start)
+	f.mod.config.PolicyFirst = true
+	f.mod.config.PolicyDataFile = "/etc/config/agent-policy/data.json"
+	grant := policyGrant{ID: "7", Scope: "workflow", Tool: "act", GrantedBy: "operator", GrantedAt: start.Add(-time.Hour).Format(time.RFC3339), ExpiresAt: start.Add(time.Hour).Format(time.RFC3339)}
+	loadGrants := func(context.Context, loadGrantsArgs) (*loadGrantsResult, error) {
+		return &loadGrantsResult{Grants: []policyGrant{grant}}, nil
+	}
+	f.mod.loadApprovalGrants = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_load_grants", loadGrants, temporalutil.DefaultFastTimeout)
+	f.env.RegisterActivityWithOptions(loadGrants, activity.RegisterOptions{Name: ModuleName + "/approval_test_load_grants"})
+	// Asked first, the policy names the remembered approval; asked again with
+	// the person's approval in its input, it allows the call.
+	evaluate := func(_ context.Context, args policyEvalArgs) (*policyEvalResult, error) {
+		if args.Request.Approval.Result == approvalResultApproved {
+			return &policyEvalResult{Allow: true}, nil
+		}
+		return &policyEvalResult{Allow: true, Answer: policyAnswerAllow, GrantLayer: grantLayerRemembered, GrantID: grant.ID, GrantScope: grant.Scope, GrantedBy: grant.GrantedBy, GrantedAt: grant.GrantedAt, GrantExpiresAt: grant.ExpiresAt}, nil
+	}
+	f.mod.evaluatePolicy = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_evaluate_policy", evaluate, temporalutil.DefaultFastTimeout)
+	f.env.RegisterActivityWithOptions(evaluate, activity.RegisterOptions{Name: ModuleName + "/approval_test_evaluate_policy"})
+	count := func(context.Context, useGrantArgs) (*useGrantResult, error) {
+		return &useGrantResult{}, nil
+	}
+	f.mod.useApprovalGrant = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_use_grant", count, temporalutil.DefaultFastTimeout)
+	f.env.RegisterActivityWithOptions(count, activity.RegisterOptions{Name: ModuleName + "/approval_test_use_grant"})
+	asked := false
+	f.env.RegisterDelayedCallback(func() {
+		state := f.state()
+		if state.Pending == nil || f.effects != 0 {
+			t.Fatalf("state=%+v effects=%d; want a pending question and no executed call", state, f.effects)
+		}
+		asked = true
+		f.vote(state.Pending.CallID, "approve")
+	}, time.Second)
+	result := f.execute()
+	if result.Choice != "DONE" || f.effects != 1 || result.TotalErrors != 0 || !asked {
+		t.Fatalf("result=%+v effects=%d asked=%v; want DONE after a person approved the one call", result, f.effects, asked)
+	}
+}
+
+// A policy that refuses an approved call writes the refusal's message and state
+// only when the run indexes itself. A run from before that marker has no rows
+// to write to, and the refusal issues no index activity: the fixture registers
+// none, so a write would fail the run.
+func TestAgentPolicyRefusalAfterApprovalWritesNoIndexRowsWithoutIndexing(t *testing.T) {
+	f := newApprovalWorkflowFixture(t, "act()", `choose("DONE", "Done")`)
+	f.mod.config.PolicyDataFile = "/etc/config/agent-policy/data.json"
+	evaluate := func(context.Context, policyEvalArgs) (*policyEvalResult, error) {
+		return &policyEvalResult{DenyReasons: []string{"not a reviewed operation"}}, nil
+	}
+	f.mod.evaluatePolicy = temporalutil.NewExecuteActivityFunc(ModuleName, "approval_test_evaluate_policy", evaluate, temporalutil.DefaultFastTimeout)
+	f.env.RegisterActivityWithOptions(evaluate, activity.RegisterOptions{Name: ModuleName + "/approval_test_evaluate_policy"})
+	f.env.RegisterDelayedCallback(func() { f.vote(f.state().Pending.CallID, "approve") }, time.Second)
+	result := f.execute()
+	if result.Choice != "DONE" || f.effects != 0 || result.TotalErrors != 1 {
+		t.Fatalf("result=%+v effects=%d; want DONE after one approved call the policy refused", result, f.effects)
+	}
+}
+
 // approvalEnded compares the right end with the clock: the remembered
 // approval's when the call runs on one, the wait's otherwise, and none when no
 // end is known.

@@ -379,13 +379,19 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 				if parentWorkflowID != nil {
 					input.ParentID = *parentWorkflowID
 				}
-				// A read that fails leaves the input without rows, so a person is asked.
+				// A read that fails refuses the call, like a consult that failed. The
+				// policy is not asked without the rows: it would answer as if nobody had
+				// approved anything, and a question to a person would hide the failure.
+				var first *policyRecord
 				if live, loadErr := mod.loadApprovalGrants(ctx, loadGrantsArgs{Tool: validateResult.Command}).Get(ctx); loadErr != nil {
-					workflow.GetLogger(ctx).Warn("remembered approvals could not be read; a person is asked", "error", loadErr)
-				} else if live != nil {
-					input.Grants = live.Grants
+					workflow.GetLogger(ctx).Warn("remembered approvals could not be read; refusing the call", "error", loadErr)
+					first = &policyRecord{Decision: policyDecisionError, Reasons: []string{grantsUnreadReason(loadErr)}}
+				} else {
+					if live != nil {
+						input.Grants = live.Grants
+					}
+					first = mod.consultPolicy(ctx, approvalSettings, input)
 				}
-				first := mod.consultPolicy(ctx, approvalSettings, input)
 				switch {
 				case first.Answer == policyAnswerRefuse, first.Decision == policyDecisionError:
 					policy = first
@@ -399,10 +405,17 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 					policy = &policyRecord{Decision: policyDecisionError, Reasons: []string{unknownGrantReason(first.GrantID)}, DecisionID: first.DecisionID, BundleRev: first.BundleRev}
 					refusedFirst = true
 				case first.Answer == policyAnswerAllow && first.GrantLayer == grantLayerRemembered:
-					// Count the use; a row that was revoked or ended since it was read is
-					// not run on, and a person is asked.
+					// Count the use. A count that fails refuses the call, like a consult
+					// that failed. A count that answers "not used" means the row was revoked
+					// or ended since it was read: the call does not run on it, and a person
+					// is asked.
 					used, useErr := mod.useApprovalGrant(ctx, useGrantArgs{ID: first.GrantID, WorkflowID: wfID}).Get(ctx)
-					if useErr == nil && used != nil && used.Used {
+					switch {
+					case useErr != nil:
+						workflow.GetLogger(ctx).Warn("the use of a remembered approval could not be counted; refusing the call", "grant", first.GrantID, "error", useErr)
+						policy = &policyRecord{Decision: policyDecisionError, Reasons: []string{grantUncountedReason(first.GrantID, useErr)}, DecisionID: first.DecisionID, BundleRev: first.BundleRev}
+						refusedFirst = true
+					case used != nil && used.Used:
 						approval = approvalOutcome{Result: approvalResultApproved, Approver: first.GrantedBy, CodeHash: input.CodeHash, GrantID: first.GrantID}
 						if at, parseErr := time.Parse(time.RFC3339, first.GrantedAt); parseErr == nil {
 							approval.ApprovedAt = at
@@ -544,8 +557,10 @@ func (mod *Module) agentWorkflowImpl(ctx workflow.Context, args AgentWorkflowArg
 					userMsg := fmt.Sprintf("**Policy refused this call**\n\n%s\n\nThe code was not executed. Do not repeat the same call; gather more evidence, ask for help, or conclude with choose().", strings.Join(policy.Reasons, "; "))
 					messages = append(messages, llm.Message{Role: "user", Content: userMsg})
 					msgSeqID++
-					mod.indexMessage(ctx, indexMessageArgs{WorkflowID: wfID, RunID: runID, SequenceID: msgSeqID, Iteration: currentIteration, Role: "user", Content: userMsg}).Get(ctx)
-					mod.updateState(ctx, wfID, runID, currentIteration, false, &lastError)
+					if enableIndexing {
+						mod.indexMessage(ctx, indexMessageArgs{WorkflowID: wfID, RunID: runID, SequenceID: msgSeqID, Iteration: currentIteration, Role: "user", Content: userMsg}).Get(ctx)
+						mod.updateState(ctx, wfID, runID, currentIteration, false, &lastError)
+					}
 					continue
 				}
 				// The person approved for more than this call and the policy allowed

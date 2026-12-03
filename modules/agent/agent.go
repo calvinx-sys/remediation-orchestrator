@@ -432,8 +432,8 @@ func NewModule(
 	})
 	policyTimeout := temporalutil.Timeout{StartToClose: policyActivityStartToClose, ScheduleToClose: 60 * time.Second}
 	m.evaluatePolicy = temporalutil.RegisterActivity(w, ModuleName, "evaluate_policy", m.evaluatePolicyActivity, policyTimeout, policyRetryPolicy)
-	// The remembered approvals (grants.go). A read or a count that fails asks a
-	// person; a write that fails leaves the approval for the one call.
+	// The remembered approvals (grants.go). A read or a count that fails refuses
+	// the call; a write that fails leaves the approval for the one call.
 	m.loadApprovalGrants = temporalutil.RegisterActivity(w, ModuleName, "load_approval_grants", m.loadApprovalGrantsActivity, policyTimeout, policyRetryPolicy)
 	m.saveApprovalGrant = temporalutil.RegisterActivity(w, ModuleName, "save_approval_grant", m.saveApprovalGrantActivity, policyTimeout, policyRetryPolicy)
 	m.useApprovalGrant = temporalutil.RegisterActivity(w, ModuleName, "use_approval_grant", m.useApprovalGrantActivity, policyTimeout, policyRetryPolicy)

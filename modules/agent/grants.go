@@ -138,6 +138,18 @@ func unknownGrantReason(id string) string {
 	return "the policy named remembered approval " + strconv.Quote(id) + ", which is not among the rows it was given or has an end that cannot be read"
 }
 
+// grantsUnreadReason says why a call is refused when the remembered approvals
+// could not be read: the policy cannot be asked without them.
+func grantsUnreadReason(err error) string {
+	return "the remembered approvals could not be read: " + err.Error()
+}
+
+// grantUncountedReason says why a call does not run on the remembered approval
+// a policy named when its use could not be counted.
+func grantUncountedReason(id string, err error) string {
+	return "the use of remembered approval " + strconv.Quote(id) + " could not be counted: " + err.Error()
+}
+
 // LiveGrants returns the tenant's remembered approvals for a tool that are
 // neither revoked nor past their life. Whether one covers a call is the
 // policy's decision.

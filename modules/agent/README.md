@@ -264,7 +264,10 @@ input (`grants`), and the policy's `answer` decides what happens next:
 A call runs only on a remembered approval that is among the `grants` the policy was given and whose end can be
 read, because that end is what the workflow compares with its clock before the call. An `allow` that names any
 other approval is refused like a consult that failed: no use is counted, nobody is asked, and the row reads
-`policy_decision = error` with the reason.
+`policy_decision = error` with the reason. A read of the remembered approvals that fails, or a count of a use
+that fails, is refused the same way; the policy is not asked without the rows. A count that answers that the
+approval was revoked or ended since it was read is not a failure: the call does not run on it, and a person is
+asked.
 
 A person who is asked approves the one call, as before, or picks a wider choice when the policy offered one:
 
