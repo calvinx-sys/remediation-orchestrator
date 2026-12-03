@@ -113,17 +113,18 @@ func ParseExpr(filename string, src interface{}, mode Mode) (expr Expr, err erro
 // A comma-separated list of expressions is parsed as a tuple.
 // See Parse for explanation of parameters.
 func (opts *FileOptions) ParseExpr(filename string, src interface{}, mode Mode) (expr Expr, err error) {
-	return opts.parseExprAtDepth(filename, src, mode, 0)
+	return opts.parseExprAtDepth(filename, src, mode, 0, false)
 }
 
 // parseExprAtDepth is ParseExpr for a parser that starts at the given
 // recursion depth, so f-string fields count toward the nesting limit.
-func (opts *FileOptions) parseExprAtDepth(filename string, src interface{}, mode Mode, depth int) (expr Expr, err error) {
+// An f-string field parser sets inFString to reject nested f-strings.
+func (opts *FileOptions) parseExprAtDepth(filename string, src interface{}, mode Mode, depth int, inFString bool) (expr Expr, err error) {
 	in, err := newScanner(filename, src, mode&RetainComments != 0)
 	if err != nil {
 		return nil, err
 	}
-	p := parser{options: opts, in: in, depth: depth}
+	p := parser{options: opts, in: in, depth: depth, inFString: inFString}
 	defer p.in.recover(&err)
 
 	p.nextToken() // read first lookahead token
@@ -145,11 +146,12 @@ func (opts *FileOptions) parseExprAtDepth(filename string, src interface{}, mode
 }
 
 type parser struct {
-	options *FileOptions
-	in      *scanner
-	tok     Token
-	tokval  tokenValue
-	depth   int
+	options   *FileOptions
+	in        *scanner
+	tok       Token
+	tokval    tokenValue
+	depth     int
+	inFString bool // parsing an f-string replacement field
 }
 
 // enter increments the depth and checks the recursion limit.
@@ -875,6 +877,9 @@ func (p *parser) parsePrimary() Expr {
 		if !p.options.FString {
 			p.in.errorf(p.tokval.pos, "f-strings not enabled (use FileOptions.FString)")
 		}
+		if p.inFString {
+			p.in.errorf(p.tokval.pos, "nested f-strings are not supported")
+		}
 		raw := p.tokval.raw
 		pos := p.nextToken()
 		parts := p.parseFStringParts(raw, pos)
@@ -1013,12 +1018,9 @@ func (p *parser) parseFStringParts(raw string, pos Position) []FStringPart {
 				p.in.errorf(pos, "empty expression in f-string")
 			}
 
-			expr, err := p.options.parseExprAtDepth(pos.Filename(), exprText, 0, p.depth)
+			expr, err := p.options.parseExprAtDepth(pos.Filename(), exprText, 0, p.depth, true)
 			if err != nil {
 				p.in.errorf(pos, "f-string: %v", err)
-			}
-			if containsFString(expr) {
-				p.in.errorf(pos, "nested f-strings are not supported")
 			}
 			parts = append(parts, FStringPart{Expr: expr, FormatSpec: formatSpec})
 			continue
@@ -1179,19 +1181,6 @@ func skipBracketExpr(s string, i int, braceOnly bool) int {
 		}
 	}
 	return len(s)
-}
-
-// containsFString reports whether the expression tree contains an FStringExpr.
-func containsFString(e Expr) bool {
-	found := false
-	Walk(e, func(n Node) bool {
-		if _, ok := n.(*FStringExpr); ok {
-			found = true
-			return false
-		}
-		return !found
-	})
-	return found
 }
 
 // list = '[' ']'
