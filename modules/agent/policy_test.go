@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -249,9 +250,52 @@ func TestPolicyInputLeavesOutConflictingFlatParams(t *testing.T) {
 	}
 }
 
+// A call whose parameter groups disagree on a key is refused before the rules
+// are asked. The rules would allow this call on either group's value and on
+// the flat view that leaves the key out, so the refusal is the activity's.
+func TestEvaluatePolicyActivityRefusesParametersTheGroupsDisagreeOn(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "data.json")
+	doc := `{"cdc":{"tenants":{"t":{"tools":["mark"],"envs":["test-rig"],"approvers":["alice"]}},"envs":{"test-rig":{"production":false,"allow_all":true,"repair_armed":true}},"ddl_allowlist":[]}}`
+	if err := os.WriteFile(file, []byte(doc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mod := &Module{logger: slog.New(slog.NewJSONHandler(io.Discard, nil))}
+	now := time.Now().UTC()
+	req := policyInputBuilder{
+		Tenant: "t", Tool: "mark", CodeHash: "sha256:1", Now: now,
+		Approval: approvalOutcome{Result: approvalResultApproved, Approver: "alice", ApprovedAt: now.Add(-time.Minute), ExpiresAt: now.Add(10 * time.Minute), CodeHash: "sha256:1"},
+	}
+	for _, groups := range []map[string]map[string]any{
+		{"ctx": {"env": "test-rig"}, "facts": {"run_can_continue": true}},
+		{"ctx": {"env": "test-rig"}, "facts": {"run_can_continue": false}},
+		{"ctx": {"env": "test-rig"}},
+	} {
+		req.ToolParams = groups
+		res, err := mod.evaluatePolicyActivity(context.Background(), policyEvalArgs{DataFile: file, Request: req})
+		if err != nil || !res.Allow || res.DecisionID == "" {
+			t.Fatalf("the rules allow the call with the groups %v, got %+v, %v", groups, res, err)
+		}
+	}
+	req.ToolParams = map[string]map[string]any{
+		"ctx":   {"env": "test-rig", "run_can_continue": false, "manager_running": false},
+		"facts": {"run_can_continue": true, "manager_running": true},
+	}
+	res, err := mod.evaluatePolicyActivity(context.Background(), policyEvalArgs{DataFile: file, Request: req})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "parameter groups pass different values for: manager_running, run_can_continue"
+	if res.Allow || res.Answer != policyAnswerRefuse || !slices.Equal(res.DenyReasons, []string{want}) {
+		t.Fatalf("the call must be refused with %q, got %+v", want, res)
+	}
+	if res.DecisionID != "" || res.Revision != "" {
+		t.Fatalf("the rules must not have been asked, got decision %q of %q", res.DecisionID, res.Revision)
+	}
+}
+
 // The activity builds the input once: a parameter the modules disagree on is
-// named in a WARN line, the embedded rules refuse the call for the missing
-// field, and the debug line records the document the engine decided on.
+// named in a WARN line, the call is refused for it, and the debug line records
+// the document that was refused.
 func TestEvaluatePolicyActivityLogsTheInputItDecidedOn(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "data.json")
 	doc := `{"cdc":{"tenants":{"t":{"tools":["mark"],"envs":["test-rig"],"approvers":["alice"]}},"envs":{"test-rig":{"production":false,"allow_all":true,"repair_armed":true}},"ddl_allowlist":[]}}`
@@ -267,8 +311,8 @@ func TestEvaluatePolicyActivityLogsTheInputItDecidedOn(t *testing.T) {
 		ToolParams: map[string]map[string]any{"alpha": {"env": "test-rig"}, "beta": {"env": "other"}},
 	}
 	res, err := mod.evaluatePolicyActivity(context.Background(), policyEvalArgs{DataFile: file, Request: req})
-	if err != nil || res.Allow || !slices.Contains(res.DenyReasons, "required field missing: env") {
-		t.Fatalf("a call whose modules disagree on env must be refused for the missing field, got %+v, %v", res, err)
+	if err != nil || res.Allow || !slices.Equal(res.DenyReasons, []string{"parameter groups pass different values for: env"}) {
+		t.Fatalf("a call whose modules disagree on env must be refused for it, got %+v, %v", res, err)
 	}
 	raw, _, _, err := policyInputJSON(req)
 	if err != nil {

@@ -235,7 +235,10 @@ names a directory of `.rego` files that replaces the compiled-in rules, for a de
 rules without a release) before it runs and executes only on an explicit allow (`policy_decision`,
 `policy_reasons`, `policy_decision_id`). A marked call that did not wait, because `require_approval` is off, is
 put to the policy as well, with no approval in its input: rules that ask for one, as the compiled-in rules do,
-refuse it. With neither the switch nor `policy_data_file`, a marked tool runs like any other. When
+refuse it. A call whose parameter groups pass one key with different values is refused before the rules are
+asked, with the keys in the reasons: the rules read one flat view of the parameters, and a key left out of it
+could let a rule that refuses on its value pass. With neither the switch nor `policy_data_file`, a marked tool
+runs like any other. When
 `approval_notify` names a Slack channel or user id, the engine posts the request, its outcome and the verdict
 there. The setting needs the slack module: the agent module does not start when it is set and `[modules.slack]`
 is not configured.

@@ -35,6 +35,7 @@ import (
 	"log/slog"
 	"reflect"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/agentpolicy"
@@ -277,7 +278,14 @@ func (mod *Module) evaluatePolicyActivity(ctx context.Context, args policyEvalAr
 		return nil, err
 	}
 	if len(omitted) > 0 {
-		logger.WarnContext(ctx, "policy input leaves out parameters that modules pass with different values", append(attrs, "params", omitted)...)
+		// The rules are not asked. A rule can refuse on a parameter's value
+		// and say nothing when the parameter is absent, so a parameter left
+		// out of the flat view could turn a refusal into an allow.
+		logger.WarnContext(ctx, "policy input has parameters that modules pass with different values; the call is refused", append(attrs, "params", omitted)...)
+		if logger.Enabled(ctx, slog.LevelDebug) {
+			logger.DebugContext(ctx, "policy input", "decision_id", "", "input", string(raw))
+		}
+		return &policyEvalResult{Answer: policyAnswerRefuse, DenyReasons: []string{conflictingParamsReason(omitted)}}, nil
 	}
 	started := time.Now()
 	res, err := evaluatePolicy(ctx, engine, input, args.Timeout)
@@ -295,6 +303,12 @@ func (mod *Module) evaluatePolicyActivity(ctx context.Context, args policyEvalAr
 		logger.DebugContext(ctx, "policy input", "decision_id", res.DecisionID, "input", string(raw))
 	}
 	return res, nil
+}
+
+// conflictingParamsReason is the refusal for a call whose parameter groups
+// pass the named keys with different values.
+func conflictingParamsReason(keys []string) string {
+	return "parameter groups pass different values for: " + strings.Join(keys, ", ")
 }
 
 // policyInputBuilder collects what the loop knows about a pending call. It is
@@ -333,9 +347,10 @@ type runScope struct {
 // flatParams merges the parameter groups into the flat view the rules read as
 // input.params, walking the groups in name order. A key that several groups
 // pass with the same value stays. A key they pass with different values is
-// left out, so a rule that needs it refuses the call for a missing field
-// instead of deciding on the value of an arbitrary group. The second result
-// names the keys left out, sorted.
+// left out, so that nothing decides on the value of an arbitrary group. The
+// second result names the keys left out, sorted; evaluatePolicyActivity
+// refuses a call that has any, because a rule that refuses on a value says
+// nothing when the field is absent.
 func (b policyInputBuilder) flatParams() (map[string]any, []string) {
 	groups := make([]string, 0, len(b.ToolParams))
 	for name := range b.ToolParams {
