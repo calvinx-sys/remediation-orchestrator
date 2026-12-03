@@ -4,7 +4,7 @@
 module(
     name = "nro_helm",
     version = "0.1.0",
-    # CI tests Bazel 9.0.0 (.bazelversion) only. The rules use Bazel 9 APIs
+    # CI tests Bazel 9.3.3 (.bazelversion) only. The rules use Bazel 9 APIs
     # (including REPO.bazel ignore_directories),
     # so older releases fail to resolve the module instead of failing later.
     bazel_compatibility = [">=9.0.0"],

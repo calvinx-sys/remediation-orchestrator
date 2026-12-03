@@ -51,7 +51,7 @@ Bazel requests these hosts:
 | Host | What `nro_helm` fetches from it |
 | --- | --- |
 | `bcr.bazel.build` | Module metadata from the Bazel Central Registry |
-| `mirror.bazel.build` | Bazel 9.0.0's own coverage tools (`@remote_coverage_tools`). Coverage-enabled test runs use them, including `bazel coverage` and `bazel test --collect_code_coverage`. An explicit repository fetch, such as `bazel fetch --all`, can also download them without coverage. The lockfile names no module source on this host |
+| `mirror.bazel.build` | Bazel 9.3.3's own coverage tools (`@remote_coverage_tools`). Coverage-enabled test runs use them, including `bazel coverage` and `bazel test --collect_code_coverage`. An explicit repository fetch, such as `bazel fetch --all`, can also download them without coverage. The lockfile names no module source on this host |
 | `github.com` | Helmfile, jq, yq, ORAS, and Cosign; the upstream chart archives; the Python interpreter; module source archives |
 | `get.helm.sh` | Helm |
 | `dl.k8s.io` | kubectl |
@@ -90,7 +90,7 @@ too, so each mirror host needs its own `allow` line. An `allow` line overrides `
 wherever it appears in the file.
 
 Use a registry mirror you trust. `--lockfile_mode=off` keeps mirror URLs out of the
-committed `MODULE.bazel.lock`, and Bazel then stops updating the lockfile. Bazel 9.0.0
+committed `MODULE.bazel.lock`, and Bazel then stops updating the lockfile. Bazel 9.3.3
 still uses the registry hashes it records for URLs it already lists. A mirror's URLs have
 no recorded hashes, so the mirror's metadata supplies the module source hashes. Bazel
 still checks tool and chart archives against the sha256 values in this module's locks.

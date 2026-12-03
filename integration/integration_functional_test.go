@@ -88,6 +88,9 @@ func TestMaestroFunctionalTests(t *testing.T) {
 		"onCancelHandling":            testOnCancelHandling(t),
 		"onCancelDuringFailureRetry":  testOnCancelDuringFailureRetry(t),
 		"onCancelBeforeFailureRetry":  testOnCancelBeforeFailureRetry(t),
+		"cancelSkipsOnFailure":        testCancelWithoutOnCancel("wait"),
+		"cancelStopsOnFailure":        testCancelWithoutOnCancel("fail_now"),
+		"cancelAsPlainFailure":        testCancelWithoutOnCancel("swallow"),
 	}
 
 	for testName, testArgs := range allTestArgs {
@@ -1024,6 +1027,69 @@ register_workflow(main_workflow, on_failure=failure_handler, on_cancel=cancel_ha
 			}
 		},
 		expectError: false,
+	}
+}
+
+// cancelSkipsFailureScript has on_failure handlers that can complete on a canceled
+// context, so running either one after cancellation would complete the workflow
+// instead of canceling it.
+const cancelSkipsFailureScript = `
+def wait():
+    '''Wait to be canceled.'''
+    sleep("1h")
+
+def fail_now():
+    '''Fail before cancellation.'''
+    fail("expected failure")
+
+def swallow():
+    '''Turn the cancellation into a plain failure.'''
+    result = sleep("1h", maestro = {"use_result": True})
+    fail("sleep returned %s" % result)
+
+def ignore(error=None, errors=None):
+    '''Return without calling a module.
+
+    Args:
+        error: string, most recent error.
+        errors: list[string], error history.
+    '''
+    return
+
+def retry(error=None, errors=None):
+    '''Turn the cancellation into a plain failure on the first attempt, and return on any retry.
+
+    Args:
+        error: string, most recent error.
+        errors: list[string], error history.
+    '''
+    if len(errors) > 1:
+        return
+    result = sleep("1h", maestro = {"use_result": True})
+    fail("sleep returned %s" % result)
+
+register_workflow(wait, on_failure = ignore)
+register_workflow(fail_now, on_failure = retry)
+register_workflow(swallow, on_failure = ignore)
+`
+
+// testCancelWithoutOnCancel cancels functionName once its first timer starts. Without
+// on_cancel the run must close canceled, never through a completed on_failure.
+func testCancelWithoutOnCancel(functionName string) testArgs {
+	return testArgs{
+		scriptName:   "cancel_skips_failure_test.star",
+		scriptBody:   cancelSkipsFailureScript,
+		functionName: functionName,
+		duringWorkflowTest: func(t *testing.T, c client.Client, wr client.WorkflowRun) {
+			waitForTimerStarted(t, c, wr)
+			if err := c.CancelWorkflow(t.Context(), wr.GetID(), wr.GetRunID()); err != nil {
+				t.Fatalf("failed to cancel workflow: %v", err)
+			}
+			if closeEvent := waitForWorkflowClosed(t, c, wr); closeEvent != enums.EVENT_TYPE_WORKFLOW_EXECUTION_CANCELED {
+				t.Fatalf("expected workflow Canceled, got close event: %v", closeEvent)
+			}
+		},
+		expectError: true,
 	}
 }
 

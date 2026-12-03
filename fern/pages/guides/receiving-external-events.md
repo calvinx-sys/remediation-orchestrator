@@ -120,7 +120,7 @@ takes optional callbacks the next sections use:
 | --- | --- |
 | `workflow_function` | The entrypoint. Required. |
 | `workflow_id` | Returns the workflow ID for a given payload. This is the idempotency lever. |
-| `on_failure` | Called when the workflow fails. Receives the same arguments plus the error history. |
+| `on_failure` | Called when the workflow fails, not when it is canceled. A cancel while it runs stops its retries. Receives the same arguments plus the error history. |
 | `on_cancel`, `query` | Hooks for cancellation handling and status queries. |
 | `max_concurrency` | Caps concurrent runs of this workflow. |
 

@@ -6,7 +6,13 @@
         "sourceMap": false,
         "allowJs": false,
         "module": "ES2020",
-        "moduleResolution": "node"
+        "moduleResolution": "node",
+        "target": "ES2020"
     },
-    "include": ["**/*.test.ts", "pct_gauge_helpers.ts", "fragment_target.ts"]
+    "include": [
+        "**/*.test.ts",
+        "pct_gauge_helpers.ts",
+        "fragment_target.ts",
+        "maestro.d.ts"
+    ]
 }

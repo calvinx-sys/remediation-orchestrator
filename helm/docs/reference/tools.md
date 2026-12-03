@@ -105,7 +105,7 @@ launchers use. Native Helmfile operations do not need them:
 | --- | --- | --- |
 | jq, yq (mikefarah) | 1.7.1, 4.54.1, pinned | Pinned in `bazel/tools.lock.json` for the tests; no other version is tested |
 | ORAS, Cosign | 1.3.4, 3.1.4, pinned | Pinned in `bazel/tools.lock.json` for the publish and signing launchers and their tests; no other version is tested |
-| Bazel | 9.0.0, tested; all versions >=9.0.0 allowed by the module | `.bazelversion` pins 9.0.0. `bazel_compatibility = [">=9.0.0"]` sets no upper bound; other versions are untested |
+| Bazel | 9.3.3, tested; all versions >=9.0.0 allowed by the module | `.bazelversion` pins 9.3.3. `bazel_compatibility = [">=9.0.0"]` sets no upper bound; other versions are untested |
 | Python under Bazel | 3.12, pinned, for build actions and tests | The module requests a Python 3.12 toolchain. The signing and publish launchers run on the root module's default Python toolchain, without a configuration transition. The module's tests run them on Python 3.12 |
 
 ## Next steps

@@ -85,8 +85,10 @@ function.
 register_workflow(
     myFunction,
     workflow_id=myIDFunc,      # generates the execution ID; used for deduplication
-    on_failure=myFailureFunc,  # called if the workflow fails; also receives
-                               # an optional `errors: list[string]` argument
+    on_failure=myFailureFunc,  # called if the workflow fails, not if it is
+                               # canceled; a cancel while it runs stops its
+                               # retries; also receives an optional
+                               # `errors: list[string]` argument
     on_cancel=myCancelFunc,    # called if the workflow is canceled
     query=myQueryFunc,         # called to return status while the workflow runs
     max_concurrency=5,         # max concurrent executions; 0 = unlimited (best-effort)

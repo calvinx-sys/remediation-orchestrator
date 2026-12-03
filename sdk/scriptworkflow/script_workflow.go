@@ -640,6 +640,20 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 				}
 			}
 
+			// Without on_cancel, on_failure would run on the canceled context, where its
+			// activities fail. Cancel work belongs in on_cancel. Old workflows replay with
+			// DefaultVersion and keep retrying.
+			cancelSkipsFailure := func() bool {
+				return fn.OnCancelFn == nil && errors.Is(ctx.Err(), workflow.ErrCanceled) &&
+					workflow.GetVersion(ctx, "script-workflow-cancel-skips-failure-without-on-cancel", workflow.DefaultVersion, 1) != workflow.DefaultVersion
+			}
+
+			// The joined cancel closes the run as canceled even when the script turned
+			// the cancellation into a plain error.
+			if fn.OnErrorFn != nil && cancelSkipsFailure() {
+				return fmt.Errorf("error encountered while running starlark: %w", errors.Join(err, ctx.Err()))
+			}
+
 			// Handle error by executing on_failure if available
 			if fn.OnErrorFn != nil {
 				workflow.GetMetricsHandler(ctx).Counter(scriptrt.MetricOnFailureHandlerInvokedTotal).Inc(1)
@@ -702,6 +716,10 @@ func (wr *WorkflowRunner) GetScriptWorkflowDefinition() func(ctx workflow.Contex
 							return errors.Join(err, onCancelErr)
 						}
 						return nil
+					}
+					if cancelSkipsFailure() {
+						return fmt.Errorf("on_failure handler canceled on attempt %d: %w, original error: %w",
+							retryCount+1, onErrorErr, errors.Join(err, ctx.Err()))
 					}
 
 					lastOnFailureErr = onErrorErr
