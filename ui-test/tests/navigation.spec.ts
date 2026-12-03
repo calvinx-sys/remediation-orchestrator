@@ -169,7 +169,6 @@ test('UIRegistry navigation renders, orders, and navigates correctly', async ({
 
         const systemLinks = [
             { label: 'Agents', href: '/system/agents' },
-            { label: 'Remembered Approvals', href: '/system/agent-approvals' },
             { label: 'Node Registry', href: '/system/noderegistry' },
             { label: 'Feature Flags', href: '/system/feature-flags' },
             { label: 'Signal Store', href: '/system/signals' },

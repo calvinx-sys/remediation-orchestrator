@@ -235,6 +235,31 @@ func TestModuleRegisterAuthorizedRoutes(t *testing.T) {
 	}
 }
 
+// The remembered approvals page joins the System menu only with policy_first
+// on. Without it no approval can be remembered, and the menu stays as it was.
+func TestRegisterUIListsRememberedApprovalsOnlyWithPolicyFirst(t *testing.T) {
+	systemItems := func(mod *Module) string {
+		var ids []string
+		for _, group := range mod.RegisterUI().NavItems {
+			if group.ID != tenant.NavGroupSystem {
+				continue
+			}
+			for _, child := range group.Children {
+				ids = append(ids, child.ID)
+			}
+		}
+		return strings.Join(ids, ",")
+	}
+
+	if got, want := systemItems(&Module{}), "system-agents"; got != want {
+		t.Errorf("policy_first off: System items = %q, want %q", got, want)
+	}
+	on := &Module{config: ModuleConfig{PolicyFirst: true}}
+	if got, want := systemItems(on), "system-agents,system-agent-approvals"; got != want {
+		t.Errorf("policy_first on: System items = %q, want %q", got, want)
+	}
+}
+
 func TestAgentDetailApprovalControlsRequireWorkflowAdmin(t *testing.T) {
 	pool := dbtest.NewMaestroTestDB(t)
 	store := NewAgentIndexStore(pool)
