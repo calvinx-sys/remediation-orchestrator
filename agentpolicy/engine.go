@@ -5,9 +5,10 @@
 // a library. The Rego sources in this directory are compiled into the binary,
 // so the rules ship with the release that enforces them; a deployment that must
 // run other rules points the engine at a directory of .rego files instead
-// (WithRulesDir), read again whenever they change. The data document the rules
-// read (tenants, environments, approver groups, allowlists) is a JSON file the
-// deployment provides, re-read whenever it changes. There is no
+// (WithRulesDir). The data document the rules read (tenants, environments,
+// approver groups, allowlists) is a JSON file the deployment provides. The
+// data file and the files of a rules directory are read at every decision, and
+// the policy is compiled again only when their content changed. There is no
 // server, no network path and no second container: a decision is a function
 // call, and every failure to obtain one is an error the caller refuses on.
 package agentpolicy
@@ -27,7 +28,6 @@ import (
 	"sort"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
 	"github.com/open-policy-agent/opa/v1/rego"
@@ -68,10 +68,13 @@ func Modules() map[string]string {
 // decision records so a recorded decision names the rules that made it.
 func SourceRevision() string { return revisionOf(Modules()) }
 
-// revisionOf hashes a set of policy sources by file name (the base name of each
+// revisionOf is the short form of sourcesSum, the one a revision carries.
+func revisionOf(modules map[string]string) string { return shortHash(sourcesSum(modules)) }
+
+// sourcesSum hashes a set of policy sources by file name (the base name of each
 // path) and content, so the same files give the same hash whether they were
 // embedded or loaded from a directory.
-func revisionOf(modules map[string]string) string {
+func sourcesSum(modules map[string]string) [sha256.Size]byte {
 	byName := make(map[string]string, len(modules))
 	names := make([]string, 0, len(modules))
 	for p, src := range modules {
@@ -87,8 +90,13 @@ func revisionOf(modules map[string]string) string {
 		h.Write([]byte(byName[name]))
 		h.Write([]byte{0})
 	}
-	return hex.EncodeToString(h.Sum(nil))[:12]
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+	return sum
 }
+
+// shortHash is a hash as a revision names it: its first twelve hex digits.
+func shortHash(sum [sha256.Size]byte) string { return hex.EncodeToString(sum[:])[:12] }
 
 // Decision is the policy's answer to one input.
 type Decision struct {
@@ -126,41 +134,20 @@ type Engine struct {
 	dataFile string
 	rulesDir string
 	embedded map[string]string
+	// embeddedSum is sourcesSum(embedded). The embedded sources cannot change
+	// while the process runs, so they are hashed once.
+	embeddedSum [sha256.Size]byte
 
 	mu   sync.Mutex
 	snap *snapshot
 }
 
-// fileStamp is what the engine remembers about a file to notice a change.
-type fileStamp struct {
-	size    int64
-	modTime time.Time
-}
-
-func stampOf(info fs.FileInfo) fileStamp {
-	return fileStamp{size: info.Size(), modTime: info.ModTime()}
-}
-
-func (s fileStamp) same(o fileStamp) bool { return s.size == o.size && s.modTime.Equal(o.modTime) }
-
-func sameStamps(a, b map[string]fileStamp) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for name, s := range a {
-		o, ok := b[name]
-		if !ok || !s.same(o) {
-			return false
-		}
-	}
-	return true
-}
-
-// snapshot is the prepared query for one version of the data file and, with a
-// rules directory, one version of its files.
+// snapshot is the prepared query for one content of the data file and of the
+// rule sources. A later load compares the two hashes, so a snapshot answers
+// only for the bytes it was compiled from.
 type snapshot struct {
-	data  fileStamp
-	rules map[string]fileStamp // nil while the embedded sources are in use
+	data  [sha256.Size]byte // of the data file's bytes
+	rules [sha256.Size]byte // sourcesSum of the rule sources
 	query rego.PreparedEvalQuery
 	rev   string // "policy:<source hash> data:<document hash>"
 }
@@ -171,18 +158,19 @@ type Option func(*Engine)
 // WithRulesDir makes the engine load its rules from the *.rego files directly
 // in dir (test files, *_test.rego, and dot-files are skipped) instead of the
 // embedded sources. The directory replaces the embedded policy as a whole, so
-// it must carry every package the query needs. The files are read again
-// whenever one of them changes, appears or disappears, so a mounted ConfigMap
-// is picked up without a restart; a directory with no .rego file, an unreadable
-// file or a policy that does not compile is an error, and every decision fails
-// closed until it is fixed. An empty dir keeps the embedded sources.
+// it must carry every package the query needs. The files are read at every
+// decision and compiled again when the content of one changed or a file
+// appeared or disappeared, so a mounted ConfigMap is picked up without a
+// restart; a directory with no .rego file, an unreadable file or a policy that
+// does not compile is an error, and every decision fails closed until it is
+// fixed. An empty dir keeps the embedded sources.
 func WithRulesDir(dir string) Option { return func(e *Engine) { e.rulesDir = dir } }
 
 // NewEngine returns an engine for query (for example
 // "data.maestro.cdc.decision") over dataFile, a JSON object loaded as OPA's
-// data root. Nothing is read or compiled here: the policy is compiled and the
-// file read at the first decision, and the file is read again whenever its
-// size or modification time changes, so a deployment that replaces it (a
+// data root. Nothing is read or compiled here: the policy is compiled at the
+// first decision. The file is read at every decision and the policy compiled
+// again when the file's content changed, so a deployment that replaces it (a
 // mounted ConfigMap, an edited local file) is picked up without a restart.
 // Check reports a policy that does not compile or a file that cannot be read.
 func NewEngine(query, dataFile string, opts ...Option) (*Engine, error) {
@@ -192,7 +180,8 @@ func NewEngine(query, dataFile string, opts ...Option) (*Engine, error) {
 	if dataFile == "" {
 		return nil, errors.New("policy data file is empty")
 	}
-	e := &Engine{query: query, dataFile: dataFile, embedded: Modules()}
+	embedded := Modules()
+	e := &Engine{query: query, dataFile: dataFile, embedded: embedded, embeddedSum: sourcesSum(embedded)}
 	for _, opt := range opts {
 		opt(e)
 	}
@@ -226,86 +215,73 @@ func prepare(ctx context.Context, query string, store storage.Store, modules map
 	return rego.New(opts...).PrepareForEval(ctx)
 }
 
-// stampRules lists the rule files of the directory as they are now.
-func (e *Engine) stampRules() (map[string]fileStamp, error) {
+// readRules reads the rule files of the directory as they are now, by file name.
+func (e *Engine) readRules() (map[string]string, error) {
 	entries, err := os.ReadDir(e.rulesDir)
 	if err != nil {
 		return nil, fmt.Errorf("policy rules directory: %w", err)
 	}
-	stamps := map[string]fileStamp{}
+	modules := map[string]string{}
 	var info fs.FileInfo
+	var src []byte
 	for _, ent := range entries {
 		name := ent.Name()
 		if strings.HasPrefix(name, ".") || !strings.HasSuffix(name, ".rego") || strings.HasSuffix(name, "_test.rego") {
 			continue
 		}
+		file := filepath.Join(e.rulesDir, name)
 		// Stat follows the symlinks a mounted ConfigMap presents its keys as.
-		if info, err = os.Stat(filepath.Join(e.rulesDir, name)); err != nil {
+		if info, err = os.Stat(file); err != nil {
 			return nil, fmt.Errorf("policy rules directory: %w", err)
 		}
 		if info.IsDir() {
 			continue
 		}
-		stamps[name] = stampOf(info)
-	}
-	if len(stamps) == 0 {
-		return nil, fmt.Errorf("policy rules directory %s has no .rego files", e.rulesDir)
-	}
-	return stamps, nil
-}
-
-func (e *Engine) readRules(stamps map[string]fileStamp) (map[string]string, error) {
-	modules := make(map[string]string, len(stamps))
-	for name := range stamps {
-		b, err := os.ReadFile(filepath.Join(e.rulesDir, name))
-		if err != nil {
+		if src, err = os.ReadFile(file); err != nil {
 			return nil, fmt.Errorf("policy rules directory: %w", err)
 		}
-		modules[name] = string(b)
+		modules[name] = string(src)
+	}
+	if len(modules) == 0 {
+		return nil, fmt.Errorf("policy rules directory %s has no .rego files", e.rulesDir)
 	}
 	return modules, nil
 }
 
 // load returns the prepared query and the revision for the files as they are
-// now, reading and compiling only when something changed since the last
-// decision.
+// now. Every call reads the data file and, with a rules directory, its rule
+// files, and hashes what it read; the policy is compiled only when a hash
+// differs from the snapshot's. Size and modification time are not consulted: a
+// rewrite can keep both. A file that cannot be read, a document that is not an
+// object and rules that do not compile are errors, and no earlier snapshot
+// answers in their place.
 func (e *Engine) load(ctx context.Context) (rego.PreparedEvalQuery, string, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	st, err := os.Stat(e.dataFile)
-	if err != nil {
-		return rego.PreparedEvalQuery{}, "", fmt.Errorf("policy data file: %w", err)
-	}
-	data := stampOf(st)
-	var stamps map[string]fileStamp
-	if e.rulesDir != "" {
-		if stamps, err = e.stampRules(); err != nil {
-			return rego.PreparedEvalQuery{}, "", err
-		}
-	}
-	if e.snap != nil && e.snap.data.same(data) && sameStamps(e.snap.rules, stamps) {
-		return e.snap.query, e.snap.rev, nil
-	}
 	raw, err := os.ReadFile(e.dataFile)
 	if err != nil {
 		return rego.PreparedEvalQuery{}, "", fmt.Errorf("policy data file: %w", err)
+	}
+	data := sha256.Sum256(raw)
+	modules, rules := e.embedded, e.embeddedSum
+	if e.rulesDir != "" {
+		if modules, err = e.readRules(); err != nil {
+			return rego.PreparedEvalQuery{}, "", err
+		}
+		rules = sourcesSum(modules)
+	}
+	if e.snap != nil && e.snap.data == data && e.snap.rules == rules {
+		return e.snap.query, e.snap.rev, nil
 	}
 	var doc map[string]any
 	if err = json.Unmarshal(raw, &doc); err != nil {
 		return rego.PreparedEvalQuery{}, "", fmt.Errorf("policy data file %s is not a JSON object: %w", e.dataFile, err)
 	}
-	modules := e.embedded
-	if e.rulesDir != "" {
-		if modules, err = e.readRules(stamps); err != nil {
-			return rego.PreparedEvalQuery{}, "", err
-		}
-	}
 	pq, err := prepare(ctx, e.query, inmem.NewFromObject(doc), modules)
 	if err != nil {
 		return rego.PreparedEvalQuery{}, "", fmt.Errorf("compile policy (%s) with %s: %w", e.RulesSource(), e.dataFile, err)
 	}
-	sum := sha256.Sum256(raw)
-	e.snap = &snapshot{data: data, rules: stamps, query: pq, rev: "policy:" + revisionOf(modules) + " data:" + hex.EncodeToString(sum[:])[:12]}
+	e.snap = &snapshot{data: data, rules: rules, query: pq, rev: "policy:" + shortHash(rules) + " data:" + shortHash(data)}
 	return pq, e.snap.rev, nil
 }
 

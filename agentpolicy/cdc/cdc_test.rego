@@ -366,8 +366,8 @@ test_deny_ddl_without_allowlist if {
 }
 
 # Smoke tests against the shipped example document (../data.json, loaded by `opa test` as the data
-# root): no `with data.cdc` override, so a broken or drifted example fails the policy-test job in
-# seconds instead of waiting for the Go test in bazel. The cases above carry their own fixture.
+# root): no `with data.cdc` override, so a broken or drifted example fails `opa test` on this
+# directory in seconds, and the Go test of this package in CI. The cases above carry their own fixture.
 example_input := {
 	"tenant": "default",
 	"tool": "mark",

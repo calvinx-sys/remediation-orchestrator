@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/open-policy-agent/opa/v1/ast"
@@ -61,8 +62,41 @@ func TestRegoRuleTests(t *testing.T) {
 			passed++
 		}
 	}
-	// A parse or load mistake must not read as a pass with nothing run.
-	if passed < 50 {
-		t.Errorf("only %d rule tests passed; the tree has more than fifty", passed)
+	// A parse or load mistake must not read as a pass with tests missing. The
+	// runner reports one result for every rule it runs as a test (a test with
+	// several clauses is one result per clause), so the passed results must be
+	// as many as the test rules the parsed modules declare.
+	declared := 0
+	for _, module := range modules {
+		for _, rule := range module.Rules {
+			if isTestRule(rule) {
+				declared++
+			}
+		}
 	}
+	if declared == 0 || passed != declared {
+		t.Errorf("%d rule tests passed; the parsed modules declare %d", passed, declared)
+	}
+}
+
+// isTestRule reports whether the OPA test runner runs a rule as a test. The
+// first part of the rule's reference that starts with test_ or todo_test_
+// decides: the runner runs a test_ rule and skips a todo_test_ rule.
+func isTestRule(rule *ast.Rule) bool {
+	for _, term := range rule.Head.Ref().GroundPrefix() {
+		var part string
+		switch v := term.Value.(type) {
+		case ast.Var:
+			part = string(v)
+		case ast.String:
+			part = string(v)
+		}
+		if strings.HasPrefix(part, tester.SkipTestPrefix) {
+			return false
+		}
+		if strings.HasPrefix(part, tester.TestPrefix) {
+			return true
+		}
+	}
+	return false
 }

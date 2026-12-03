@@ -11,10 +11,7 @@
                     "stop_pipeline",
                     "drop_slot_remnant",
                     "ensure_raw_table",
-                    "restart_pods",
-                    "cancel_statement",
-                    "force_sync_secret",
-                    "vault_patch"
+                    "restart_pods"
                 ],
                 "envs": ["test-rig", "example-uat"],
                 "approvers": ["anonymous", "operator"]

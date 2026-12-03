@@ -1,12 +1,25 @@
 # Policy: the decision point for the agent module's mutating tools
 
-Open Policy Agent (OPA) policies that the agent module consults after a person has approved a mutating
-tool call and immediately before the call runs. The engine is OPA as a Go library, compiled into Maestro
-together with the Rego sources in this directory (`engine.go`). Maestro builds the input from facts it
-holds (the run's parameters, the recorded approval with approver, time, hash and expiry, the code hash,
-its clock), evaluates `data.maestro.cdc.decision` in-process, and runs the call only on
-`allow`. A non-empty `deny_reasons` list is a refusal with its reasons; an engine or data error, an
-undefined decision and a timeout are refusals too (the module fails closed). Every decision gets an id
+Open Policy Agent (OPA) policies that the agent module consults about a mutating tool call. The engine is
+OPA as a Go library, compiled into Maestro together with the Rego sources in this directory (`engine.go`).
+Maestro builds the input from facts it holds (the run's parameters, the code hash, its clock and, when a
+person approved the call, the recorded approval with approver, time, hash and expiry) and evaluates
+`data.maestro.cdc.decision` in-process.
+
+The module consults the policy at two points:
+
+- Before a person is asked, when `policy_first` is on. The input carries no approval, only the live
+  remembered approvals for the tool. The answer is `refuse`, `allow` or `ask`. On `refuse` the call ends
+  and nobody is asked. On `allow` a remembered approval covers the call, and the call runs on it. On `ask`
+  the call goes on to the approval.
+- After the approval, immediately before the call runs. The input carries the approval. The answer is
+  `allow` or `refuse`. A marked call that did not wait for a person (`require_approval` off) is put to the
+  policy here too, with no approval in its input, so the answer is never `allow`.
+
+The decision's `answer` field decides the outcome. A call runs only on `allow`; the `allow` field is true
+exactly then. `deny_reasons` explains an `ask` or a `refuse`. A non-empty list is not by itself a refusal:
+with `ask` it names what an approval would settle, for example `no approval`. An engine or data error, an
+undefined decision and a timeout never let a call run (the module fails closed). Every decision gets an id
 and a revision, `policy:<hash of the sources> data:<hash of the data document>`, both written to the
 run's decision record, so every executed call can be traced to the rules and the data that allowed it.
 
@@ -23,7 +36,7 @@ and the source revision hash is computed over the rule sources by base file name
 | `cdc/cdc.rego` | package `maestro.cdc`: the rules for the programs of the cdc-ops script bundle (`examples/starlark/cdc-ops/`). Configuration gates (tenant → tools → environments, approver groups, business hours on production, repair armed, the DDL allowlist) decided from `data.cdc`; the state gates (a stopped-run record before a repair, a lost or unattended slot before a drop) are enforced by the lakehouse module inside the functions the tools call, because the input carries no live pipeline state | compiled into the binary (`go:embed`); the decision is `data.maestro.cdc.decision` |
 | `cdc/cdc_test.rego` | the rules' tests, with their own fixture; the four `example_data` tests leave the fixture out and run the shipped `data.json` | — |
 | `data.json` | an example data document in the form the engine loads: the whole object is OPA's `data`, so the policy's part sits under `cdc` (one test rig and one example environment, the two tenants, the DDL allowlist) | `policy_data_file` on a local stack; the Go test |
-| `engine.go` | the engine: embeds the sources, compiles them once, reads the data file (again whenever it changes), evaluates one query under the caller's deadline | — |
+| `engine.go` | the engine: embeds the sources, reads the data file (and the files of a rules directory) at every decision, compiles again only when their content changed, evaluates one query under the caller's deadline | — |
 
 The input contract is the Go side: `modules/agent/policy.go` builds the request and reads the answer.
 A new input field, a renamed tool or a new program changes this tree and the Go code in the same change,
@@ -54,9 +67,9 @@ exist) is the lakehouse module's own check inside the function the tool calls, a
 
 | | Lives in | Changed through | Read back from |
 |---|---|---|---|
-| The rules (`cdc/cdc.rego`) | the Maestro binary: this directory at the commit the release was built from | a merge request here. `opa fmt`, `opa check --strict` and `opa test` (the `policy-test` job) and the Go tests run in the pipeline; then a release and a deployment, like any Maestro change. There is no way to change the rules of a running Maestro, by design | this tree at the deployed commit; the `policy:` half of the revision on every decision record names the exact sources |
-| The rules, overridden for one deployment | a directory of `.rego` files at `policy_rules_dir` in `[modules.agent]` (on Kubernetes the ConfigMap `maestro-agent-policy-rules` rendered from the deployment's `agentPolicy.rules` and mounted at `/etc/config/agent-policy/rules`). The directory replaces the embedded rules as a whole, so it carries a full copy of `cdc.rego` plus the change as a second file in package `maestro.cdc`; `*_test.rego` and dot-files are skipped; it is re-read whenever a file changes, appears or disappears. Empty, or unset, means the embedded rules. Meant for a rule a deployment cannot wait a release for; the facts that differ between deployments belong in the data document, not here | the deployment's values and the pipeline check that compiles them (`opa check --strict`, a fail-closed canary). A directory without rules or rules that do not compile refuse every reviewed call until fixed | the files in the container; the `policy:` half of the revision, which is the hash of the files that decided (the same files give the same hash whether embedded or mounted), and the `rules=` field of the decision log line |
-| The data document | a JSON file at `policy_data_file` in `[modules.agent]`, provided by the deployment (on Kubernetes a ConfigMap rendered from the deployment's values and mounted into the Maestro container; on a local stack any path, for example this directory's `data.json`) | the deployment's values, through its own merge request and sync. The engine re-reads the file whenever its size or modification time changes, so a replaced file is in effect at the next decision without a restart; a deployment that restarts on a ConfigMap change gets the same result one way or the other | the file itself (`cat` it in the container; a ConfigMap's `data.json` key), the deployment's values, the `data:` half of the revision |
+| The rules (`cdc/cdc.rego`) | the Maestro binary: this directory at the commit the release was built from | a pull request here. CI runs the rule tests (`cdc/cdc_test.rego`) and the engine tests through the Go test of this package, a Bazel test target; `opa fmt --fail -l` and `opa check --strict` are run by hand before the change (see "Running the tests"); then a release and a deployment, like any Maestro change. The embedded rules of a running Maestro cannot be changed; the next row is the one way to run other rules | this tree at the deployed commit; the `policy:` half of the revision on every decision record names the exact sources |
+| The rules, overridden for one deployment | a directory of `.rego` files at `policy_rules_dir` in `[modules.agent]` (on Kubernetes, for example, a ConfigMap mounted into the Maestro container). The directory replaces the embedded rules as a whole, so it carries a full copy of `cdc.rego` plus the change as a second file in package `maestro.cdc`; `*_test.rego` and dot-files are skipped; it is read at every decision, so a file that changes, appears or disappears is in effect at the next one. Empty, or unset, means the embedded rules. Meant for a rule a deployment cannot wait a release for; the facts that differ between deployments belong in the data document, not here | the deployment's values. Run `opa check --strict` on the directory by hand first: a directory without rules or rules that do not compile refuse every reviewed call until fixed | the files in the container; the `policy:` half of the revision, which is the hash of the files that decided (the same files give the same hash whether embedded or mounted), and the `rules=` field of the decision log line |
+| The data document | a JSON file at `policy_data_file` in `[modules.agent]`, provided by the deployment (on Kubernetes a ConfigMap rendered from the deployment's values and mounted into the Maestro container; on a local stack any path, for example this directory's `data.json`) | the deployment's values, through its own pull request and sync. The engine reads the file at every decision and compiles again when its content changed, so a replaced file is in effect at the next decision without a restart; a deployment that restarts on a ConfigMap change gets the same result one way or the other | the file itself (`cat` it in the container; a ConfigMap's `data.json` key), the deployment's values, the `data:` half of the revision |
 
 What the file holds: `{"cdc": {"tenants": {...}, "envs": {...}, "ddl_allowlist": [...]}}`, every field named
 in `cdc/cdc.rego`; `data.json` here is a complete example. An unreadable or malformed file does not stop
@@ -68,7 +81,7 @@ fixed, which is the fail-closed answer. An empty object is a valid document that
 What-if before a change, with the OPA binary or image (the same engine version as `go.mod` pins):
 
 ```bash
-opa eval -d remediation-orchestrator/agentpolicy/cdc/cdc.rego -d <the data document> -i input.json 'data.maestro.cdc.decision'
+opa eval -d agentpolicy/cdc/cdc.rego -d <the data document> -i input.json 'data.maestro.cdc.decision'
 ```
 
 The decision log is Maestro's own log: one `policy decision` line per evaluation (tenant, tool, env,
@@ -110,23 +123,37 @@ Lowering a key takes effect at the next decision: rows that no longer fit stop m
 
 ## Running the tests
 
-With the OPA binary, from `remediation-orchestrator/`: `opa fmt --fail -l agentpolicy && opa check --strict agentpolicy && opa test agentpolicy -v`.
-Without it, the same through the OPA image:
+CI runs the rule tests through the Go test of this package, the Bazel target
+`//agentpolicy:agentpolicy_test`; CI's `Bazel test` job runs it with every other test (`bazel test //...`).
+`rules_test.go` runs `cdc/cdc_test.rego` in process, as `opa test` does, and fails unless every test the
+file declares passed. `engine_test.go` evaluates the compiled policy against the example document (an
+approved marker call allowed, an empty input, an expired approval, an unlisted tool refused, a missing or
+malformed data file an error, a replaced file picked up without a restart, also when its size and
+modification time stay the same). `//modules/agent:agent_test` covers the module's input builder. The
+same locally: `bazel test //agentpolicy:agentpolicy_test //modules/agent:agent_test`.
+
+CI does not run the OPA binary. Before a change to the rules, run the format check and the strict compile
+by hand, from the repository root:
 
 ```bash
-docker run --rm -v "$PWD/remediation-orchestrator/agentpolicy:/policy:ro" openpolicyagent/opa:1.21.1 test /policy -v
+opa fmt --fail -l agentpolicy
+opa check --strict agentpolicy
 ```
 
-CI runs the three commands as the `policy-test` job on every merge request. The Go side,
-`bazel test //agentpolicy:agentpolicy_test //modules/agent:agent_test`, evaluates the compiled policy against the
-example document and the module's input builder (an approved marker call allowed, an empty input, an
-expired approval, an unlisted tool refused, a missing or malformed data file an error,
-a replaced file picked up without a restart).
+Without the binary, the same through the OPA image:
+
+```bash
+docker run --rm -v "$PWD/agentpolicy:/policy:ro" openpolicyagent/opa:1.21.1 fmt --fail -l /policy
+docker run --rm -v "$PWD/agentpolicy:/policy:ro" openpolicyagent/opa:1.21.1 check --strict /policy
+```
+
+`opa test agentpolicy -v` (through the image: `test /policy -v`) runs the rule tests alone, without Bazel.
 
 ## Local stacks
 
-In the agent block: `policy_data_file = "<checkout>/remediation-orchestrator/agentpolicy/data.json"` (and, to try an override, `policy_rules_dir = "<a directory with cdc.rego and the change>"`) and
-`policy_timeout = "5s"`. Edit the file and the next decision uses it; the module's log carries the
+In the agent block: `policy_data_file = "<checkout>/agentpolicy/data.json"` (and, to try an override, `policy_rules_dir = "<a directory with cdc.rego and the change>"`),
+`approval_timeout = "30m"` (with the embedded rules the module does not start without it: they refuse an
+approval that has no expiry) and `policy_timeout = "5s"`. Edit the file and the next decision uses it; the module's log carries the
 decision lines.
 
 ## Considered alternative: an OPA sidecar

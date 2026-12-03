@@ -182,6 +182,96 @@ func TestEngineReloadsChangedData(t *testing.T) {
 	}
 }
 
+// rewriteKeepingStamp replaces a file's content and puts its modification time
+// back. It fails the test unless the file then has the size and the
+// modification time it had before, so only the content shows the rewrite.
+func rewriteKeepingStamp(t *testing.T, file, content string) {
+	t.Helper()
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chtimes(file, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("the rewrite of %s must keep size and modification time: %d bytes at %s before, %d bytes at %s after",
+			file, before.Size(), before.ModTime(), after.Size(), after.ModTime())
+	}
+}
+
+// A rewrite that keeps a file's size and modification time is in force at the
+// next decision all the same: the engine compares content.
+func TestEngineReloadsRewriteOfSameSizeAndTime(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+
+	t.Run("data file", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "data.json")
+		before := `{"cdc":{"tenants":{"default":{"tools":["marc"],"envs":["test-rig"],"approvers":["anonymous"]}},"envs":{"test-rig":{"allow_all":true}}}}`
+		after := strings.Replace(before, `"marc"`, `"mark"`, 1)
+		if err := os.WriteFile(file, []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e, err := NewEngine(query, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := e.Decide(ctx, approvedInput(now))
+		if err != nil || d.Allow {
+			t.Fatalf("before the rewrite the tool is not reviewed, got %+v, %v", d, err)
+		}
+		first := d.Revision
+		rewriteKeepingStamp(t, file, after)
+		d, err = e.Decide(ctx, approvedInput(now))
+		if err != nil || !d.Allow {
+			t.Fatalf("after the rewrite the tool is reviewed, got %+v, %v", d, err)
+		}
+		if d.Revision == first {
+			t.Fatal("the data revision must change with the document")
+		}
+	})
+
+	t.Run("rule file", func(t *testing.T) {
+		rules := t.TempDir()
+		for name, src := range Modules() {
+			if err := os.WriteFile(filepath.Join(rules, filepath.Base(name)), []byte(src), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		override := filepath.Join(rules, "override.rego")
+		before := "package maestro.cdc\n\ndeny_reason contains \"override: mark is refused here\" if input.tool == \"mark\"\n"
+		after := strings.Replace(before, `input.tool == "mark"`, `input.tool == "marc"`, 1)
+		if err := os.WriteFile(override, []byte(before), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		e, err := NewEngine(query, "data.json", WithRulesDir(rules))
+		if err != nil {
+			t.Fatal(err)
+		}
+		d, err := e.Decide(ctx, approvedInput(now))
+		if err != nil || d.Allow || !slices.Contains(d.DenyReasons, "override: mark is refused here") {
+			t.Fatalf("before the rewrite the override refuses the tool, got %+v, %v", d, err)
+		}
+		first := d.Revision
+		rewriteKeepingStamp(t, override, after)
+		d, err = e.Decide(ctx, approvedInput(now))
+		if err != nil || !d.Allow {
+			t.Fatalf("after the rewrite the override names another tool, got %+v, %v", d, err)
+		}
+		if d.Revision == first {
+			t.Fatal("the policy revision must change with the rule file")
+		}
+	})
+}
+
 func TestEngineRulesDirectory(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UTC()

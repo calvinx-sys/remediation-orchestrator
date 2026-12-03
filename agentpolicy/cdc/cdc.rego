@@ -5,7 +5,7 @@
 # the input from facts it holds (the run's parameters, the approval it recorded, its clock) and evaluates
 # it in-process (OPA as a library; the policy is compiled into Maestro, see ../engine.go) after the human
 # approval, immediately before the tool runs. A call of a marked tool that did not wait for a person reaches
-# the policy with no approval in its input, and rule 1 refuses it. A non-empty deny_reason
+# the policy with no approval in its input, and rule 1 refuses it. At that point a non-empty deny_reason
 # set is a refusal; an engine or data error is a refusal too (Maestro fails closed), and so is a key a
 # rule needs that the data or the facts do not carry: a missing repair_armed is "not armed", a missing
 # production is "production", a missing raw schema or refresh fact denies.
