@@ -232,30 +232,66 @@ func (mod *Service) cdcScriptEnsureRawTableActivity(ctx context.Context, args cd
 	if err != nil {
 		return nil, fmt.Errorf("schema manager: %w", err)
 	}
-	if _, err = sm.tableExists(ctx, p.deltaTable); err != nil {
-		return nil, err
+	created, added, err := ensureRawTable(ctx, sm, p)
+	if err != nil {
+		return nil, fmt.Errorf("ensure delta table %s: %w", p.deltaTable, err)
 	}
-	before := map[string]bool{}
-	for col := range sm.knownColumns[p.deltaTable] {
-		before[col] = true
+	res.Created, res.ColumnsAdded = created, added
+	mod.logger.Info("cdc raw table ensured (from a script)", "table", args.Table, "created", created, "columns_added", res.ColumnsAdded)
+	return res, nil
+}
+
+// ensureRawTable creates the plan's raw table, or adds the plan's columns an
+// existing raw table lacks, and reports which it did with the columns added.
+// CREATE TABLE IF NOT EXISTS does nothing when another writer created the
+// table after the existence check, possibly with fewer columns. So after a
+// create the table's actual columns are read once more: a table that lacks a
+// planned column was not created by this call, and it is reconciled as the
+// existing table it is.
+func ensureRawTable(ctx context.Context, sm *schemaManager, p *tablePlan) (bool, []string, error) {
+	if _, err := sm.tableExists(ctx, p.deltaTable); err != nil {
+		return false, nil, err
 	}
 	sample := make(map[string]any, len(p.colTypes))
 	for k := range p.colTypes {
 		sample[k] = nil
 	}
+	before := knownColumnSet(sm, p.deltaTable)
 	created, err := sm.ensureTableAndColumns(ctx, p.deltaTable, sample, p.colTypes)
 	if err != nil {
-		return nil, fmt.Errorf("ensure delta table %s: %w", p.deltaTable, err)
+		return false, nil, err
 	}
-	res.Created = created
+	if created {
+		delete(sm.knownColumns, p.deltaTable)
+		if err = sm.loadExistingColumns(ctx, p.deltaTable); err != nil {
+			return false, nil, err
+		}
+		if len(missingColumns(p.colTypes, sm.knownColumns[p.deltaTable])) == 0 {
+			return true, []string{}, nil
+		}
+		before = knownColumnSet(sm, p.deltaTable)
+		if created, err = sm.ensureTableAndColumns(ctx, p.deltaTable, sample, p.colTypes); err != nil {
+			return false, nil, err
+		}
+	}
+	added := []string{}
 	if !created {
 		for col := range sm.knownColumns[p.deltaTable] {
 			if !before[col] {
-				res.ColumnsAdded = append(res.ColumnsAdded, col)
+				added = append(added, col)
 			}
 		}
-		sort.Strings(res.ColumnsAdded)
+		sort.Strings(added)
 	}
-	mod.logger.Info("cdc raw table ensured (from a script)", "table", args.Table, "created", created, "columns_added", res.ColumnsAdded)
-	return res, nil
+	return created, added, nil
+}
+
+// knownColumnSet copies the columns the schema manager knows the table to
+// have: ensureTableAndColumns adds to its own set in place.
+func knownColumnSet(sm *schemaManager, table string) map[string]bool {
+	set := make(map[string]bool, len(sm.knownColumns[table]))
+	for col := range sm.knownColumns[table] {
+		set[col] = true
+	}
+	return set
 }

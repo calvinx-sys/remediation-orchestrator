@@ -5,6 +5,7 @@ package cdc
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -81,6 +82,38 @@ func TestStatusSnapshotCarriesPendingActivities(t *testing.T) {
 	}
 	if _, ok := d["pending_activities"].(map[string]any)[cdcStagerWorkflowID]; !ok {
 		t.Errorf("the dict has no pending_activities for the stager: %v", d["pending_activities"])
+	}
+}
+
+// The snapshot's manager_running is true only for a manager read as Running.
+// It is false as well when Temporal could not answer, so the manager's entry
+// in workflows is what tells a state that was not read (Unknown(...)) from a
+// manager that does not run (NotFound, or a closed status).
+func TestStatusSnapshotTellsUnreadManagerFromStopped(t *testing.T) {
+	withMemStore(t)
+	ctx := context.Background()
+	mod := &Service{cfg: &ModuleConfig{CDCEnabled: true, CDCAllTables: true, CDCSlotName: "slot", CDCPublicationName: "pub"}, tenantExecutor: workflowexec.NewTenantExecutor(workflowexec.ModeSingle)}
+	status := func(st enumspb.WorkflowExecutionStatus) fakeDescriber {
+		return fakeDescriber{statuses: map[string]enumspb.WorkflowExecutionStatus{cdcManagerWorkflowID: st}}
+	}
+	for _, tc := range []struct {
+		name    string
+		fd      fakeDescriber
+		state   string
+		running bool
+	}{
+		{"running", status(enumspb.WORKFLOW_EXECUTION_STATUS_RUNNING), "Running", true},
+		{"ended", status(enumspb.WORKFLOW_EXECUTION_STATUS_COMPLETED), "Completed", false},
+		{"never started", fakeDescriber{}, "NotFound", false},
+		{"unanswered", fakeDescriber{errs: map[string]error{cdcManagerWorkflowID: errors.New("context deadline exceeded")}}, "Unknown(context deadline exceeded)", false},
+	} {
+		snap, err := mod.statusSnapshot(ctx, tc.fd)
+		if err != nil {
+			t.Fatalf("%s: statusSnapshot: %v", tc.name, err)
+		}
+		if got := snap.Workflows[cdcManagerWorkflowID]; got != tc.state || snap.ManagerRunning != tc.running {
+			t.Errorf("%s: manager state %q, manager_running %v; want %q, %v", tc.name, got, snap.ManagerRunning, tc.state, tc.running)
+		}
 	}
 }
 

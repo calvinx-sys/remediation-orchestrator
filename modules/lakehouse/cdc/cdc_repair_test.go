@@ -671,6 +671,13 @@ func TestCDCRepairWorkflowOutcomes(t *testing.T) {
 		t.Fatalf("refused begin must fail without cleanup: err=%v cleanups=%d", err, cleanups)
 	}
 
+	// A slot row the begin step could not read is such a refusal: the cleanup,
+	// which drops the slot whatever holds it, does not run.
+	cleanups, err = run(t, slotUnreadRefusal("slot", errors.New("check slot: connection reset")))
+	if err == nil || !strings.Contains(err.Error(), "connection reset") || cleanups != 0 {
+		t.Fatalf("a begin refused on an unread slot must fail without cleanup: err=%v cleanups=%d", err, cleanups)
+	}
+
 	cleanups, err = run(t, temporal.NewNonRetryableApplicationError("slot creation failed", "boom", nil))
 	if err == nil || !strings.Contains(err.Error(), "slot creation failed") || cleanups != 1 {
 		t.Fatalf("failed begin must run the cleanup once: err=%v cleanups=%d", err, cleanups)

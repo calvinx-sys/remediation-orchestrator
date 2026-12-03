@@ -90,6 +90,49 @@ func TestRemnantRestsOnStager(t *testing.T) {
 	}
 }
 
+// The forced drop of a lost slot is fenced by wal_status: both statements
+// match the slot only while it is lost, and the row read after the drop tells
+// a dropped slot from one that replaced it (kept, attempts end) and from one
+// that is still lost (tried again).
+func TestLostDropOutcome(t *testing.T) {
+	for _, sql := range []string{terminateLostSlotSQL, dropLostSlotSQL} {
+		if !strings.Contains(sql, "slot_name=$1") || !strings.Contains(sql, "wal_status='lost'") {
+			t.Errorf("statement is not fenced to the named slot while it is lost: %s", sql)
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		after    slotObs
+		gone     bool
+		replaced bool
+	}{
+		{"gone", slotObs{}, true, false},
+		{"still lost", slotObs{exists: true, walStatus: "lost"}, false, false},
+		{"still lost, walsender attached", slotObs{exists: true, active: true, walStatus: "lost"}, false, false},
+		{"replaced, a walsender streams", slotObs{exists: true, active: true, walStatus: "reserved"}, false, true},
+		{"replaced, nothing attached yet", slotObs{exists: true, walStatus: "reserved"}, false, true},
+	} {
+		if gone, replaced := lostDropOutcome(tc.after); gone != tc.gone || replaced != tc.replaced {
+			t.Errorf("%s: lostDropOutcome = (%v, %v), want (%v, %v)", tc.name, gone, replaced, tc.gone, tc.replaced)
+		}
+	}
+}
+
+// A slot row that could not be read refuses the repair, non-retryably and
+// with the cause: the repair workflow ends such a begin step without its
+// cleanup, which would drop a slot the begin step never judged.
+func TestSlotUnreadRefusal(t *testing.T) {
+	err := slotUnreadRefusal("slot", errors.New("check slot: connection reset"))
+	if !cdcRepairRefused(err) {
+		t.Fatalf("an unread slot must be a refusal, got %v", err)
+	}
+	for _, want := range []string{`slot "slot"`, "connection reset", "changed nothing"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("the refusal lacks %q: %v", want, err)
+		}
+	}
+}
+
 // The begin activity's read of the stager's state fails closed: only an
 // execution Temporal does not know, or one that ended, is "not running". A
 // Describe that failed, a missing client and a workflow id that cannot be

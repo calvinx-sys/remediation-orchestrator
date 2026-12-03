@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/client"
@@ -29,9 +30,10 @@ import (
 // (stateErr): an unanswered Describe is never "nothing runs". A healthy,
 // attended slot is never dropped by this path. evict says how an allowed slot
 // is dropped: a lost slot whatever holds it (its walsender is terminated
-// first), an unattended one only while it is still inactive
-// (dropSlotIfInactive), so a consumer that attaches after this reading keeps
-// its slot.
+// first) but only while it is still lost (evictAndDropLostSlot), so a slot of
+// the same name that a new run created after this reading is kept; an
+// unattended one only while it is still inactive (dropSlotIfInactive), so a
+// consumer that attaches after this reading keeps its slot.
 func dropRemnantAllowed(walStatus string, active, managerRunning, stagerRunning bool, stateErr error) (allowed, evict bool, reason string) {
 	switch {
 	case walStatus == "lost":
@@ -44,6 +46,60 @@ func dropRemnantAllowed(walStatus string, active, managerRunning, stagerRunning 
 		return false, false, fmt.Sprintf("slot is attended (wal_status=%q, manager running=%t, stager running=%t); stop the pipeline first", walStatus, managerRunning, stagerRunning)
 	default:
 		return true, false, "no manager is running, no stager is running and no walsender holds the slot"
+	}
+}
+
+// The statements of evictAndDropLostSlot. Both match the slot only while its
+// wal_status is lost, read in the statement that acts on it.
+const (
+	terminateLostSlotSQL = "SELECT pg_terminate_backend(active_pid) FROM pg_replication_slots WHERE slot_name=$1 AND active AND wal_status='lost'"
+	dropLostSlotSQL      = "SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name=$1 AND wal_status='lost'"
+)
+
+// evictAndDropLostSlot is evictAndDropSlot for a slot the caller read as lost,
+// fenced against a replacement: a slot of the same name that a new run created
+// after that reading is not lost, so neither statement matches it, its
+// walsender is not terminated and it is not dropped. dropped reports that the
+// slot is gone (a missing slot counts, as in evictAndDropSlot); otherwise,
+// with no error, after is the row of the slot that replaced the lost one.
+func evictAndDropLostSlot(ctx context.Context, pool *pgxpool.Pool, slot string) (dropped bool, after slotObs, err error) {
+	_, _ = pool.Exec(ctx, terminateLostSlotSQL, slot)
+	var lastErr error
+	for i := 0; i < 3; i++ {
+		_, lastErr = pool.Exec(ctx, dropLostSlotSQL, slot)
+		obs, obsErr := slotObservation(ctx, pool, slot)
+		if obsErr == nil {
+			if gone, replaced := lostDropOutcome(obs); gone || replaced {
+				return gone, obs, nil
+			}
+		} else if lastErr == nil {
+			lastErr = obsErr
+		}
+		select {
+		case <-ctx.Done():
+			return false, slotObs{}, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("slot %s still present and lost after drop attempts", slot)
+	}
+	return false, slotObs{}, lastErr
+}
+
+// lostDropOutcome reads the slot's row after evictAndDropLostSlot's drop
+// statement. A slot that is gone is dropped. One that is present and not lost
+// replaced the lost slot, which ends the attempts with nothing dropped. One
+// that is still lost was not dropped yet (its walsender has not exited) and
+// is tried again.
+func lostDropOutcome(after slotObs) (gone, replaced bool) {
+	switch {
+	case !after.exists:
+		return true, false
+	case after.walStatus != "lost":
+		return false, true
+	default:
+		return false, false
 	}
 }
 
@@ -233,13 +289,21 @@ func resumeBlockedByManager(managerID string, running bool, stateErr error, m *c
 	}
 }
 
+// resumeManagerInput is the manager input of a cdc_resume start: resume-only,
+// bound to the run and the repair epoch of the manifest the guard judged.
+func resumeManagerInput(m *cdcManifest) cdcManagerInput {
+	return cdcManagerInput{ResumeOnly: true, ResumeRunID: m.RunID, ResumeEpoch: m.Epoch}
+}
+
 // cdcScriptResumeActivity starts the manager only on a run it will continue
 // (resumeRefusal): the manifest and the slot are read here, immediately before
 // the start, with the query the manager's own probe uses. The manager is
-// started resume-only (cdcManagerInput.ResumeOnly): when the run is gone by
-// the time it probes, as after a full stop between this read and the start, it
-// fails instead of bootstrapping. Nothing is truncated and no slot is created
-// or dropped on this path.
+// started resume-only for that run and epoch (resumeManagerInput): when its
+// first probe does not show the run, at that epoch, with a usable slot, as
+// after a full stop, a replacement of the run or a slot loss between this read
+// and the start, it fails before any cleanup or bootstrap, so the manager
+// never continues another run than the one this call returns. Nothing is
+// truncated and no slot is created or dropped on this path.
 func (mod *Service) cdcScriptResumeActivity(ctx context.Context, _ cdcScriptNoArgs) (*cdcWorkflowHandle, error) {
 	if !mod.cfg.CDCEnabled {
 		return &cdcWorkflowHandle{Refused: "cdc is not enabled (set cdc_enabled)"}, nil
@@ -267,7 +331,7 @@ func (mod *Service) cdcScriptResumeActivity(ctx context.Context, _ cdcScriptNoAr
 	if refused := resumeRefusal(m, probe.SlotExists, probe.SlotLost); refused != "" {
 		return &cdcWorkflowHandle{Refused: refused}, nil
 	}
-	we, err := mod.startTenantWorkflow(ctx, tc, cdcManagerWorkflowID, CDCManagerWorkflowName, cdcManagerInput{ResumeOnly: true})
+	we, err := mod.startTenantWorkflow(ctx, tc, cdcManagerWorkflowID, CDCManagerWorkflowName, resumeManagerInput(m))
 	if err != nil {
 		if runID, already := alreadyStartedRunID(err); already {
 			return &cdcWorkflowHandle{WorkflowID: managerID, RunID: runID, CDCRunID: m.RunID, Epoch: m.Epoch, Message: "cdc manager already running: nothing to resume"}, nil
@@ -459,11 +523,20 @@ func (mod *Service) cdcScriptDropSlotRemnantActivity(ctx context.Context, _ cdcS
 		return res, nil
 	}
 	if evict {
-		dropped, derr := evictAndDropSlot(ctx, srcPool, mod.cfg.CDCSlotName)
-		res.Dropped = dropped
-		if derr != nil && !dropped {
+		// A lost slot: its walsender is terminated and it is dropped, but only
+		// while it is still lost. A slot of the same name that is not lost was
+		// created after the reading above, so a run may stream through it; it
+		// keeps its slot and the call reports a refusal.
+		dropped, after, derr := evictAndDropLostSlot(ctx, srcPool, mod.cfg.CDCSlotName)
+		if derr != nil {
 			return nil, fmt.Errorf("drop slot %s: %w", mod.cfg.CDCSlotName, derr)
 		}
+		if !dropped {
+			res.Allowed, res.Active, res.WalStatus = false, after.active, after.walStatus
+			res.Reason = "the lost slot was replaced before it could be dropped: a slot of the same name that is not lost exists now, so a run may stream through it; nothing was dropped"
+			return res, nil
+		}
+		res.Dropped = true
 	} else {
 		// An unattended slot: no walsender is terminated, and the drop holds
 		// only while the slot is still inactive. A consumer that attached after

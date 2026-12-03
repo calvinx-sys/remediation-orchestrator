@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -94,23 +95,62 @@ func (mod *Service) readChangeLogBacklog(ctx context.Context, res *cdcFreshnessR
 type cdcTableFreshness struct {
 	Table        string `json:"table"`
 	MaxCommitLSN int64  `json:"max_commit_lsn"` // 0 when the raw table has no rows
-	BytesBehind  int64  `json:"bytes_behind"`   // current WAL position minus the highest committed LSN seen
+	BytesBehind  int64  `json:"bytes_behind"`   // the sampled WAL position minus the highest committed LSN seen; never negative
 	Empty        bool   `json:"empty"`
-	Error        string `json:"error,omitempty"`
+	// AheadOfWALSample is set when the raw table already holds a commit past
+	// the WAL position the read sampled before it asked the warehouse: the
+	// pipeline applied it in between. The two readings are then not
+	// comparable: the gap is not measured, BytesBehind stays 0, and the table
+	// is at least as fresh as the sample.
+	AheadOfWALSample bool   `json:"ahead_of_wal_sample,omitempty"`
+	Error            string `json:"error,omitempty"`
 }
 
-// isAuthError recognises a Databricks credential failure in a statement error.
+// setMaxCommitLSN records the max(commit LSN) cell of a raw table against the
+// WAL position the read sampled. NULL is the aggregate of a table without
+// rows: the one reading of an empty table. Any other value that is not a
+// number is the row's error. An LSN past the sampled position is marked
+// (AheadOfWALSample) and never reported as a negative gap.
+func (row *cdcTableFreshness) setMaxCommitLSN(cell interface{}, walBytes int64) {
+	if cell == nil {
+		row.Empty = true
+		return
+	}
+	n, ok := cellInt64(cell)
+	if !ok {
+		row.Error = fmt.Sprintf("the highest commit LSN is not a number (%v)", cell)
+		return
+	}
+	row.MaxCommitLSN = n
+	if n > walBytes {
+		row.AheadOfWALSample = true
+		return
+	}
+	row.BytesBehind = walBytes - n
+}
+
+// isAuthError reports a Databricks call refused for its credential: answered
+// with HTTP 401 or 403, or with the API's UNAUTHENTICATED or PERMISSION_DENIED
+// error code. The response's status and code decide, never the message text,
+// where the same digits occur in a port, a request id or a statement id.
 func isAuthError(err error) bool {
-	if err == nil {
+	var apiErr *databricksAPIError
+	if !errors.As(err, &apiErr) {
 		return false
 	}
-	msg := strings.ToLower(err.Error())
-	for _, needle := range []string{"401", "403", "invalid access token", "permission_denied", "unauthorized", "unauthenticated"} {
-		if strings.Contains(msg, needle) {
-			return true
-		}
+	switch apiErr.Status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return true
 	}
-	return false
+	return apiErr.Code == "UNAUTHENTICATED" || apiErr.Code == "PERMISSION_DENIED"
+}
+
+// isPermissionDenied reports a call the API refused to a caller it
+// authenticated: its PERMISSION_DENIED error code. A credential the API does
+// not accept is answered with 401, or with 403 and no such code.
+func isPermissionDenied(err error) bool {
+	var apiErr *databricksAPIError
+	return errors.As(err, &apiErr) && apiErr.Code == "PERMISSION_DENIED"
 }
 
 // runScalarStatement executes one statement and returns its rows.
@@ -196,6 +236,13 @@ func cellString(v interface{}) string {
 	}
 }
 
+// sqlStringLiteral writes s as a string literal of the warehouse's SQL
+// dialect, in which a backslash escapes the character after it. A quote or a
+// backslash in a name stays part of the value and cannot end the literal.
+func sqlStringLiteral(s string) string {
+	return "'" + strings.NewReplacer(`\`, `\\`, `'`, `\'`).Replace(s) + "'"
+}
+
 // cellBool reads a boolean cell of the Statement API.
 func cellBool(v interface{}) bool {
 	switch t := v.(type) {
@@ -247,22 +294,19 @@ func (mod *Service) cdcScriptFreshnessActivity(ctx context.Context, _ cdcScriptN
 			return row
 		}
 		if len(rows) == 0 || len(rows[0]) == 0 {
-			row.Empty = true
+			// max() answers with one row, NULL for a table without rows: no
+			// row is a result that was not read, not an empty table.
+			row.Error = "the statement returned no highest commit LSN"
 			return row
 		}
-		if n, ok := cellInt64(rows[0][0]); ok {
-			row.MaxCommitLSN = n
-			row.BytesBehind = res.CurrentWalBytes - n
-		} else {
-			row.Empty = true
-		}
+		row.setMaxCommitLSN(rows[0][0], res.CurrentWalBytes)
 		return row
 	}
 	// One aggregate statement first; any failure (a raw table missing, for
 	// instance) falls back to one statement per table so the record names it.
 	var parts []string
 	for _, t := range tables {
-		parts = append(parts, fmt.Sprintf("SELECT '%s' AS t, max(`%s`) AS lsn FROM %s", t, cdcColCommitLSN, sm.fullTableName(t)))
+		parts = append(parts, fmt.Sprintf("SELECT %s AS t, max(`%s`) AS lsn FROM %s", sqlStringLiteral(t), cdcColCommitLSN, sm.fullTableName(t)))
 	}
 	byTable := map[string]cdcTableFreshness{}
 	if len(parts) > 0 {
@@ -287,12 +331,7 @@ func (mod *Service) cdcScriptFreshnessActivity(ctx context.Context, _ cdcScriptN
 				}
 				name, _ := r[0].(string)
 				row := cdcTableFreshness{Table: name}
-				if n, ok := cellInt64(r[1]); ok {
-					row.MaxCommitLSN = n
-					row.BytesBehind = res.CurrentWalBytes - n
-				} else {
-					row.Empty = true
-				}
+				row.setMaxCommitLSN(r[1], res.CurrentWalBytes)
 				byTable[name] = row
 			}
 		}
@@ -423,7 +462,7 @@ func (mod *Service) cdcScriptParityActivity(ctx context.Context, args cdcScriptT
 		var parts []string
 		for _, t := range tables {
 			if allowed[t] {
-				parts = append(parts, fmt.Sprintf("SELECT '%s' AS t, count(*) AS n FROM %s", t, sm.fullTableName("v_bg_"+t)))
+				parts = append(parts, fmt.Sprintf("SELECT %s AS t, count(*) AS n FROM %s", sqlStringLiteral(t), sm.fullTableName("v_bg_"+t)))
 			}
 		}
 		if len(parts) > 0 {
@@ -493,5 +532,5 @@ func (mod *Service) cdcScriptParityActivity(ctx context.Context, args cdcScriptT
 // deltaTableCount counts the objects of the module's Delta schema through the
 // catalog's information schema (one statement, whatever the table count).
 func deltaTableCount(ctx context.Context, sm *schemaManager) (int64, error) {
-	return statementCount(ctx, sm, fmt.Sprintf("SELECT count(*) FROM `%s`.information_schema.tables WHERE table_schema = '%s'", sm.cfg.DatabricksCatalog, sm.cfg.DatabricksSchema))
+	return statementCount(ctx, sm, fmt.Sprintf("SELECT count(*) FROM `%s`.information_schema.tables WHERE table_schema = %s", sm.cfg.DatabricksCatalog, sqlStringLiteral(sm.cfg.DatabricksSchema)))
 }

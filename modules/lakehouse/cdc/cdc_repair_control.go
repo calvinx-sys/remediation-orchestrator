@@ -554,7 +554,8 @@ func (c *cdcController) repairCleanup(ctx context.Context) error {
 // is attached; an unattended one only while it is still inactive, so a
 // walsender that attaches after the observation refuses the repair too, and a
 // stager state that could not be read refuses the repair instead of passing
-// for "no stager runs". Then the publication is rebuilt
+// for "no stager runs", as does a slot whose row could not be read
+// (slotUnreadRefusal). Then the publication is rebuilt
 // by the controller code prepare-source runs (not its workflow, whose guard
 // refuses while any pipeline workflow runs, and the repair is one), so tables
 // added at the source since the run began are published; having no raw Delta
@@ -588,7 +589,7 @@ func (c *cdcController) reconcileSourceForRepair(ctx context.Context, cs cdcStor
 	}
 	obs, err := slotObservation(ctx, srcPool, c.mc.CDCSlotName)
 	if err != nil {
-		return err
+		return slotUnreadRefusal(c.mc.CDCSlotName, err)
 	}
 	if c.stagerStateErr != nil && remnantRestsOnStager(obs) {
 		// A refusal, not a retryable error: retries that run out end in the
@@ -641,6 +642,17 @@ func (c *cdcController) reconcileSourceForRepair(ctx context.Context, cs cdcStor
 	c.logger.Warn("CDC repair: publication reconciled before the repair",
 		slog.String("publication", c.mc.CDCPublicationName), slog.Int("published", len(after)), slog.Any("added", added))
 	return nil
+}
+
+// slotUnreadRefusal is the begin step's answer when the slot's row could not
+// be read before the remnant decision: a refusal, as for a stager state that
+// could not be read. An ordinary error is retried, and retries that run out
+// end in the repair's cleanup, which terminates the slot's walsender and drops
+// the slot without that decision, although a live stager may stream through
+// it. The attempt has written nothing when this read fails, so the repair can
+// be started again.
+func slotUnreadRefusal(slot string, err error) error {
+	return repairRefused(fmt.Sprintf("the state of slot %q could not be read (%v): whether it is the stopped run's remnant or a slot a live stager streams through is not known, so the repair stops before a cleanup could drop it; this attempt changed nothing — start the repair again once the source answers", slot, err))
 }
 
 // publishedTables lists the tables of a publication, sorted.

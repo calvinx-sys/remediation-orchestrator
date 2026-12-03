@@ -39,7 +39,7 @@ type cdcCompactionStatus struct {
 	RowsObserved          int64              `json:"rows_observed"`
 	LastReason            string             `json:"last_reason,omitempty"`
 	TablesVisited         int64              `json:"tables_visited"`
-	TablesCompactedLast   int64              `json:"tables_compacted_last_pass"` // last_action is overwritten on every visit: compacted in the latest pass
+	TablesCompactedLast   int64              `json:"tables_compacted_last_pass"` // rows the last pass stamped (not older than the per-schema row) whose last_action is compacted
 	RewritesTotal         int64              `json:"rewrites_total"`             // lifetime rewrites over the schema
 	LastCompactedAt       string             `json:"last_compacted_at,omitempty"`
 	LastCompactedAgoHours int64              `json:"last_compacted_ago_hours"` // information only: compacted_at moves only when a table had enough removable history
@@ -121,9 +121,13 @@ func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScr
 		res.Observations, _ = cellInt64(r[5])
 		res.RowsObserved, _ = cellInt64(r[6])
 	}
+	// A row the last pass did not stamp keeps the action of an earlier pass, so
+	// the compacted count takes only the rows not older than the per-schema
+	// row; the visited count, the lifetime rewrites and the last rewrite's time
+	// take every row.
 	if rows, err = runStatementRows(ctx, sm, fmt.Sprintf(
-		"SELECT count(*), sum(CASE WHEN last_action = 'compacted' THEN 1 ELSE 0 END), sum(coalesce(rewrites, 0)), CAST(max(compacted_at) AS STRING), timestampdiff(HOUR, max(compacted_at), current_timestamp()) FROM %s WHERE `table` <> '__schema__' AND %s",
-		res.StateTable, where)); err != nil {
+		"SELECT count(*), sum(CASE WHEN last_action = 'compacted' AND stamped THEN 1 ELSE 0 END), sum(coalesce(rewrites, 0)), CAST(max(compacted_at) AS STRING), timestampdiff(HOUR, max(compacted_at), current_timestamp()) FROM (SELECT last_action, rewrites, compacted_at, (updated_at >= (SELECT max(updated_at) FROM %s WHERE `table` = '__schema__' AND %s)) AS stamped FROM %s WHERE `table` <> '__schema__' AND %s) AS visited",
+		res.StateTable, where, res.StateTable, where)); err != nil {
 		return compactionUnreadable(res, "the state table's per-table rows", err), nil
 	}
 	if len(rows) > 0 && len(rows[0]) >= 5 {
@@ -160,8 +164,7 @@ func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScr
 			res.HotTablesAbsent = append(res.HotTablesAbsent, t)
 		}
 	}
-	if strings.HasSuffix(res.StateTable, "compaction_state") {
-		lockTable := strings.TrimSuffix(res.StateTable, "compaction_state") + "compaction_lock"
+	if lockTable, ok := compactionLockTable(res.StateTable); ok {
 		rows, err = runStatementRows(ctx, sm, fmt.Sprintf("SELECT holder, CAST(expires_at AS STRING), (expires_at > current_timestamp()) FROM %s WHERE name = 'compaction'", lockTable))
 		switch {
 		case err == nil:
@@ -178,6 +181,22 @@ func (mod *Service) cdcScriptCompactionActivity(ctx context.Context, args cdcScr
 	}
 	res.State, res.Reason = classifyCompaction(res)
 	return res, nil
+}
+
+// compactionLockTable names the lock table that sits beside the state table:
+// the state table's name with the compaction_state at the end of its last
+// identifier replaced by compaction_lock. The identifier's quoting is kept, so
+// `a`.`b`.`compaction_state` gives `a`.`b`.`compaction_lock`. A state table
+// whose name does not end that way has no lock table to derive.
+func compactionLockTable(stateTable string) (string, bool) {
+	name, quote := stateTable, ""
+	if strings.HasSuffix(name, "`") {
+		name, quote = strings.TrimSuffix(name, "`"), "`"
+	}
+	if !strings.HasSuffix(name, "compaction_state") {
+		return "", false
+	}
+	return strings.TrimSuffix(name, "compaction_state") + "compaction_lock" + quote, true
 }
 
 // compactionUnreadable marks the status unknown after one of the read's

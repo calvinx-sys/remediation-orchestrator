@@ -5,6 +5,7 @@ package cdc
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,6 +13,8 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -301,6 +304,7 @@ func TestScriptActivityShapes(t *testing.T) {
 		"cdc_script_freshness":         mod.cdcScriptFreshnessActivity,
 		"cdc_script_parity":            mod.cdcScriptParityActivity,
 		"cdc_script_credential_status": mod.cdcScriptCredentialStatusActivity,
+		"cdc_script_compaction_status": mod.cdcScriptCompactionActivity,
 		"cdc_script_prepare_source":    mod.cdcScriptPrepareSourceActivity,
 		"cdc_script_start":             mod.cdcScriptStartActivity,
 		"cdc_script_resume":            mod.cdcScriptResumeActivity,
@@ -319,23 +323,28 @@ func TestScriptActivityShapes(t *testing.T) {
 	}
 }
 
+// A credential failure is read from the response's HTTP status or the API's
+// error code. The digits 401 or 403, or a credential word, anywhere else in a
+// message (a port, a request id) are not one.
 func TestFreshnessHelpers(t *testing.T) {
 	for _, tc := range []struct {
-		err  string
+		name string
+		err  error
 		auth bool
 	}{
-		{"SQL API request failed: HTTP 401 Unauthorized", true},
-		{"Invalid access token", true},
-		{"PERMISSION_DENIED: no warehouse", true},
-		{"TABLE_OR_VIEW_NOT_FOUND", false},
-		{"", false},
+		{"HTTP 401", newDatabricksAPIError("SQL API returned", http.StatusUnauthorized, "Unauthorized"), true},
+		{"HTTP 403 with the API's code", newDatabricksAPIError("SQL API returned", http.StatusForbidden, `{"error_code":"PERMISSION_DENIED","message":"no warehouse"}`), true},
+		{"HTTP 403 without a JSON body", newDatabricksAPIError("SQL poll returned", http.StatusForbidden, "<pre>Invalid access token.</pre>"), true},
+		{"a wrapped HTTP 401", fmt.Errorf("probe: %w", newDatabricksAPIError("token list: HTTP", http.StatusUnauthorized, "")), true},
+		{"the API's code under another status", newDatabricksAPIError("SQL API returned", http.StatusBadRequest, `{"error_code":"UNAUTHENTICATED","message":"no credential"}`), true},
+		{"HTTP 503 whose body holds the digits", newDatabricksAPIError("SQL poll returned", http.StatusServiceUnavailable, "upstream 10.0.0.1:1401 unavailable (request 4031)"), false},
+		{"a timeout to a port that holds the digits", errors.New(`SQL API request failed: Post "https://warehouse.example:1401/api/2.0/sql/statements": context deadline exceeded`), false},
+		{"a statement failure that names a credential", errors.New("SQL failed: unauthorized (401)"), false},
+		{"a missing table", errors.New("SQL failed: [TABLE_OR_VIEW_NOT_FOUND]"), false},
+		{"nil", nil, false},
 	} {
-		var err error
-		if tc.err != "" {
-			err = errors.New(tc.err)
-		}
-		if got := isAuthError(err); got != tc.auth {
-			t.Errorf("isAuthError(%q) = %v, want %v", tc.err, got, tc.auth)
+		if got := isAuthError(tc.err); got != tc.auth {
+			t.Errorf("%s: isAuthError(%v) = %v, want %v", tc.name, tc.err, got, tc.auth)
 		}
 	}
 	if n, ok := cellInt64("123456789012"); !ok || n != 123456789012 {
@@ -346,6 +355,80 @@ func TestFreshnessHelpers(t *testing.T) {
 	}
 	if n, ok := cellInt64(float64(42)); !ok || n != 42 {
 		t.Errorf("cellInt64 float = %d %v", n, ok)
+	}
+}
+
+// A refused statement call carries its HTTP status and the API's error code,
+// and its message is the text it always was.
+func TestStatementErrorCarriesTheHTTPStatus(t *testing.T) {
+	const body = `{"error_code":"PERMISSION_DENIED","message":"no warehouse"}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	_, err := runStatementRows(context.Background(), testSchemaManager(t, srv.URL), "SELECT 1")
+	var apiErr *databricksAPIError
+	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusForbidden || apiErr.Code != "PERMISSION_DENIED" {
+		t.Fatalf("err = %v, want the API error with its status and code", err)
+	}
+	if want := "SQL API returned 403: " + body; err.Error() != want {
+		t.Errorf("message = %q, want %q", err.Error(), want)
+	}
+	if !isAuthError(err) {
+		t.Error("a 403 from the statement API must read as a credential failure")
+	}
+}
+
+// Only a NULL aggregate is an empty raw table. A value that is not a number
+// is the row's error: the table is neither empty nor measured. A table that
+// advanced past the sampled WAL position is marked, with no negative gap.
+func TestFreshnessRowReadsTheMaxCommitLSNCell(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cell      interface{}
+		wantLSN   int64
+		wantGap   int64
+		wantEmpty bool
+		wantError bool
+	}{
+		{"a number as the API prints it", "100", 100, 20, false, false},
+		{"a JSON number", float64(90), 90, 30, false, false},
+		{"at the sampled position", "120", 120, 0, false, false},
+		{"NULL", nil, 0, 0, true, false},
+		{"not a number", "0/1A2B", 0, 0, false, true},
+		{"an empty string", "", 0, 0, false, true},
+		{"another type", true, 0, 0, false, true},
+	} {
+		row := cdcTableFreshness{Table: "t"}
+		row.setMaxCommitLSN(tc.cell, 120)
+		if row.MaxCommitLSN != tc.wantLSN || row.BytesBehind != tc.wantGap || row.Empty != tc.wantEmpty || (row.Error != "") != tc.wantError || row.AheadOfWALSample {
+			t.Errorf("%s: %+v, want lsn %d, gap %d, empty %v, error %v, not ahead of the sample", tc.name, row, tc.wantLSN, tc.wantGap, tc.wantEmpty, tc.wantError)
+		}
+	}
+	ahead := cdcTableFreshness{Table: "t"}
+	ahead.setMaxCommitLSN("140", 120)
+	if !ahead.AheadOfWALSample || ahead.BytesBehind != 0 || ahead.MaxCommitLSN != 140 || ahead.Empty || ahead.Error != "" {
+		t.Errorf("past the sampled position: %+v, want the mark, lsn 140 and no gap", ahead)
+	}
+}
+
+// A table label is one string literal whatever the name holds: a quote or a
+// backslash is escaped, so it cannot end the literal.
+func TestSQLStringLiteral(t *testing.T) {
+	for in, want := range map[string]string{
+		"orders":              `'orders'`,
+		"customer's_orders":   `'customer\'s_orders'`,
+		`a\b`:                 `'a\\b'`,
+		`ends\`:               `'ends\\'`,
+		`x' UNION SELECT 'y`:  `'x\' UNION SELECT \'y'`,
+		`\' OR 1=1 --`:        `'\\\' OR 1=1 --'`,
+		"":                    `''`,
+		"v_bg_slurm_nodes_02": `'v_bg_slurm_nodes_02'`,
+	} {
+		if got := sqlStringLiteral(in); got != want {
+			t.Errorf("sqlStringLiteral(%q) = %s, want %s", in, got, want)
+		}
 	}
 }
 
@@ -410,6 +493,38 @@ func TestParseExpiryAndDaysLeft(t *testing.T) {
 	for _, v := range []string{"not a date", "30/10/2026", "2026-13-01"} {
 		if _, err := parseExpiry(v); err == nil || !strings.Contains(err.Error(), v) {
 			t.Errorf("parseExpiry(%q) = %v, want an error naming the value", v, err)
+		}
+	}
+}
+
+// A databricks_http_path that names no warehouse is refused at start: no
+// statement client can be built from it, so the credential status could not
+// report the configured expiries. Every path that names one stays valid.
+func TestValidateRefusesAnHTTPPathWithoutAWarehouse(t *testing.T) {
+	base := ModuleConfig{
+		CDCEnabled: true, CDCAllTables: true, CDCChangeLogS3Bucket: "b",
+		CDCReplicationConnString: "host=localhost user=m replication=database", CDCReadOnlyConnString: "host=localhost user=m",
+		DatabricksPAT: "x", DatabricksClientID: "x", DatabricksClientSecret: "x", ZerobusEndpoint: "x",
+		DatabricksWorkspace: "https://example.cloud.databricks.com", DatabricksCatalog: "cat", CDCDatabricksSchema: "sch",
+	}
+	for _, path := range []string{"/", "//"} {
+		mc := base
+		mc.DatabricksHTTPPath = path
+		if err := mc.Validate(); err == nil || !strings.Contains(err.Error(), "databricks_http_path") {
+			t.Errorf("%q: Validate = %v, want an error naming databricks_http_path", path, err)
+		}
+		if _, err := newSchemaManager(databricksConfig{DatabricksHTTPPath: path}, "pat", slog.Default()); err == nil {
+			t.Errorf("%q: a statement client was built without a warehouse id", path)
+		}
+	}
+	for _, path := range []string{"/sql/1.0/warehouses/abc123", "/sql/1.0/warehouses/abc123/", "abc123", "/sql/1.0/warehouses/"} {
+		mc := base
+		mc.DatabricksHTTPPath = path
+		if err := mc.Validate(); err != nil {
+			t.Errorf("%q: Validate = %v, want the path kept", path, err)
+		}
+		if _, err := newSchemaManager(databricksConfig{DatabricksHTTPPath: path}, "pat", slog.Default()); err != nil {
+			t.Errorf("%q: no statement client: %v", path, err)
 		}
 	}
 }
@@ -621,6 +736,146 @@ func TestListTokensReturnsABodyReadError(t *testing.T) {
 	}
 }
 
+// CREATE TABLE IF NOT EXISTS does nothing when another writer created the raw
+// table after the existence check. The table's columns are read again after
+// the create: a table that lacks a planned column is not reported as created,
+// and the missing column is added.
+func TestEnsureRawTableReconcilesATableAnotherWriterCreated(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		afterCreate string // the rows DESCRIBE answers with after the create
+		wantCreated bool
+		wantAdded   []string
+		wantAlters  int
+	}{
+		{"this call created the table", `[["id","bigint",null],["region","string",null]]`, true, []string{}, 0},
+		{"another writer created it without a column", `[["id","bigint",null]]`, false, []string{"region"}, 1},
+	} {
+		var mu sync.Mutex
+		describes, alters := 0, 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var req sqlStatementRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case !strings.HasPrefix(req.Statement, "DESCRIBE TABLE"):
+				if strings.Contains(req.Statement, "ADD COLUMN `region` STRING") {
+					alters++
+				}
+				_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"SUCCEEDED"}}`))
+			case describes == 0:
+				describes++
+				_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"FAILED","error":{"message":"[TABLE_OR_VIEW_NOT_FOUND] The table or view cannot be found."}}}`))
+			default:
+				describes++
+				_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"SUCCEEDED"},"result":{"data_array":` + tc.afterCreate + `}}`))
+			}
+		}))
+		plan := &tablePlan{srcTable: "orders", deltaTable: "orders", colTypes: map[string]string{"id": "bigint", "region": "text"}}
+		created, added, err := ensureRawTable(context.Background(), testSchemaManager(t, srv.URL), plan)
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		mu.Lock()
+		if created != tc.wantCreated || !reflect.DeepEqual(added, tc.wantAdded) || alters != tc.wantAlters || describes != 2 {
+			t.Errorf("%s: created %v, added %v, %d ALTER, %d DESCRIBE, want created %v, added %v, %d ALTER, 2 DESCRIBE", tc.name, created, added, alters, describes, tc.wantCreated, tc.wantAdded, tc.wantAlters)
+		}
+		mu.Unlock()
+	}
+}
+
+// A token list the API denies to a caller it authenticated is not a refused
+// PAT: the denial stays in pat_error, auth_error stays false and the
+// configured expiry answers. Only a refused credential is an authentication
+// error.
+func TestCredentialStatusTellsADeniedTokenListFromARefusedCredential(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		auth   bool
+	}{
+		{"listing not permitted", http.StatusForbidden, `{"error_code":"PERMISSION_DENIED","message":"the caller may not list tokens"}`, false},
+		{"not authenticated", http.StatusUnauthorized, `{"error_code":"UNAUTHENTICATED","message":"no valid credential"}`, true},
+		{"HTTP 403 without the permission code", http.StatusForbidden, "<pre>Invalid access token.</pre>", true},
+		{"a server error", http.StatusInternalServerError, "", false},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = w.Write([]byte(tc.body))
+		}))
+		mod := &Service{logger: slog.Default(), cfg: &ModuleConfig{DatabricksWorkspace: srv.URL, DatabricksHTTPPath: "/sql/1.0/warehouses/w", DatabricksPAT: "pat", DatabricksPATExpiresAt: "2099-01-01"}}
+		res, err := mod.cdcScriptCredentialStatusActivity(context.Background(), cdcScriptNoArgs{})
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if res.AuthError != tc.auth {
+			t.Errorf("%s: auth_error = %v, want %v", tc.name, res.AuthError, tc.auth)
+		}
+		if !strings.Contains(res.PATError, fmt.Sprintf("token list: HTTP %d", tc.status)) {
+			t.Errorf("%s: pat_error = %q, want the denied read", tc.name, res.PATError)
+		}
+		if res.PATDaysLeft == nil || res.PATSource != "configuration (token API not readable)" {
+			t.Errorf("%s: days left = %v from %q, want the configured expiry", tc.name, res.PATDaysLeft, res.PATSource)
+		}
+	}
+}
+
+// A poll that fails while the statement's state is not known abandons the
+// statement, so the statement is cancelled before the poll's error is
+// returned. A statement the poll reports as failed is terminal: no cancel.
+func TestAwaitSQLResultCancelsAStatementWhosePollFails(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		poll        func(w http.ResponseWriter)
+		wantErr     string
+		wantCancels int32
+	}{
+		{"the poll is answered with HTTP 503", func(w http.ResponseWriter) {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("unavailable"))
+		}, "SQL poll returned 503: unavailable", 1},
+		{"the poll's body is cut short", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Length", "1000")
+			_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"SUCC`))
+		}, "reading SQL poll response", 1},
+		{"the statement failed", func(w http.ResponseWriter) {
+			_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"FAILED","error":{"message":"boom"}}}`))
+		}, "SQL failed: boom", 0},
+	} {
+		var polls, cancels atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/cancel"):
+				cancels.Add(1)
+			case r.Method == http.MethodPost:
+				_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"PENDING"}}`))
+			case polls.Add(1) == 1:
+				tc.poll(w)
+			default:
+				// The cancellation's own poll: the statement is terminal now.
+				_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"CANCELED"}}`))
+			}
+		}))
+		sm := testSchemaManager(t, srv.URL)
+		sm.pollEvery = time.Millisecond
+		_, err := sm.executeSQL(context.Background(), "TRUNCATE TABLE t")
+		srv.Close()
+		if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+			t.Errorf("%s: err = %v, want %q", tc.name, err, tc.wantErr)
+		}
+		if got := cancels.Load(); got != tc.wantCancels {
+			t.Errorf("%s: %d cancel requests, want %d", tc.name, got, tc.wantCancels)
+		}
+	}
+}
+
 // DESCRIBE prints a blank row and "# ..." headers before the partitioning and
 // clustering sections: neither is a column, so neither is an extra column.
 func TestLoadExistingColumnsSkipsSeparatorRows(t *testing.T) {
@@ -641,5 +896,48 @@ func TestLoadExistingColumnsSkipsSeparatorRows(t *testing.T) {
 	}
 	if types := sm.knownColumnTypes["t"]; len(types) != 2 || types["id"] != "bigint" || types["name"] != "string" {
 		t.Errorf("column types = %v, want the column list's two", types)
+	}
+}
+
+// A column whose name starts with "#" is a column: it is known, it has a
+// type, and the columns after it keep theirs, so a type drift behind it is
+// still reported. Only the blank row and the section headers end the list.
+func TestLoadExistingColumnsKeepsAHashPrefixedColumn(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"SUCCEEDED"},"result":{"data_array":[
+			["#status","string",null],["amount","string",null],["id","bigint",null],["","",""],["# Partition Information","",""],["# col_name","data_type","comment"],["id","bigint",null]]}}`))
+	}))
+	defer srv.Close()
+	sm := testSchemaManager(t, srv.URL)
+	if err := sm.loadExistingColumns(context.Background(), "t"); err != nil {
+		t.Fatal(err)
+	}
+	if known := sm.knownColumns["t"]; len(known) != 3 || !known["#status"] || !known["amount"] || !known["id"] {
+		t.Errorf("known columns = %v, want #status, amount and id", known)
+	}
+	types := sm.knownColumnTypes["t"]
+	if len(types) != 3 || types["#status"] != "string" || types["amount"] != "string" || types["id"] != "bigint" {
+		t.Errorf("column types = %v, want the column list's three", types)
+	}
+	got := columnTypeMismatches([]string{"#status", "amount", "id"}, map[string]string{"#status": "text", "amount": "bigint", "id": "bigint"}, types)
+	want := []cdcColumnTypeMismatch{{Column: "amount", SourceType: "bigint", WantType: "BIGINT", RawType: "string"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("mismatches = %+v, want %+v", got, want)
+	}
+	for _, tc := range []struct {
+		name, dataType string
+		want           bool
+	}{
+		{"", "", true},
+		{"# Partition Information", "", true},
+		{"# Clustering Information", "", true},
+		{"# col_name", "data_type", true},
+		{"#status", "string", false},
+		{"# of items", "int", false},
+		{"id", "bigint", false},
+	} {
+		if got := describeSectionRow(tc.name, tc.dataType); got != tc.want {
+			t.Errorf("describeSectionRow(%q, %q) = %v, want %v", tc.name, tc.dataType, got, tc.want)
+		}
 	}
 }

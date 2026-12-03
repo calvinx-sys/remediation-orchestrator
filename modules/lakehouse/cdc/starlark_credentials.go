@@ -99,7 +99,10 @@ func (mod *Service) cdcScriptCredentialStatusActivity(ctx context.Context, _ cdc
 	tokens, terr := sm.listTokens(ctx)
 	if terr != nil {
 		res.PATError = terr.Error()
-		res.AuthError = isAuthError(terr)
+		// A caller the API authenticated and does not let list tokens holds a
+		// PAT that works: the denied read stays in PATError and is not an
+		// authentication error.
+		res.AuthError = isAuthError(terr) && !isPermissionDenied(terr)
 		if !patConfigured.IsZero() {
 			res.PATNearestExpiry = patConfigured.Format(time.RFC3339)
 			res.PATDaysLeft = daysLeft(now, patConfigured)

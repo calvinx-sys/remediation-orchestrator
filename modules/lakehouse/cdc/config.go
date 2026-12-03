@@ -225,6 +225,12 @@ func (mc ModuleConfig) Validate() error {
 		if mc.DatabricksHTTPPath == "" {
 			return fmt.Errorf("cdc_enabled requires databricks_http_path (warehouse for DDL/views)")
 		}
+		// A path of slashes only names no warehouse: no statement client can
+		// be built from it (newSchemaManager), so every warehouse read and
+		// DDL of the pipeline would fail at its first step.
+		if extractWarehouseID(mc.DatabricksHTTPPath) == "" {
+			return fmt.Errorf("cdc_enabled requires databricks_http_path to name a warehouse (/sql/1.0/warehouses/<warehouse-id>), got %q", mc.DatabricksHTTPPath)
+		}
 		if mc.DatabricksCatalog == "" {
 			return fmt.Errorf("cdc_enabled requires databricks_catalog")
 		}

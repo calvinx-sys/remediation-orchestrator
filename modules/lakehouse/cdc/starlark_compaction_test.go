@@ -4,8 +4,15 @@
 package cdc
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 )
 
@@ -75,6 +82,104 @@ func TestCompactionHotTableRowsDecideTheState(t *testing.T) {
 				t.Errorf("%s: %s is both a missed pass and unknown", tc.name, h.Table)
 			}
 		}
+	}
+}
+
+// compactionReadAgainst runs the compaction read against a warehouse that
+// answers each statement with the rows of the first answer whose key the
+// statement contains (no rows when none does). It returns the status and the
+// statements the warehouse received.
+func compactionReadAgainst(t *testing.T, stateTable string, answers [][2]string) (*cdcCompactionStatus, []string) {
+	t.Helper()
+	var mu sync.Mutex
+	var statements []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req sqlStatementRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		mu.Lock()
+		statements = append(statements, req.Statement)
+		mu.Unlock()
+		rows := "[]"
+		for _, a := range answers {
+			if strings.Contains(req.Statement, a[0]) {
+				rows = a[1]
+				break
+			}
+		}
+		_, _ = w.Write([]byte(`{"statement_id":"st-1","status":{"state":"SUCCEEDED"},"result":{"data_array":` + rows + `}}`))
+	}))
+	defer srv.Close()
+	mod := &Service{logger: slog.Default(), cfg: &ModuleConfig{DatabricksWorkspace: srv.URL, DatabricksHTTPPath: "/sql/1.0/warehouses/w", DatabricksPAT: "pat", DatabricksCatalog: "c", DatabricksSchema: "s", CDCCompactionStateTable: stateTable}}
+	res, err := mod.cdcScriptCompactionActivity(context.Background(), cdcScriptSchemaArgs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return res, statements
+}
+
+// The compacted count takes only the rows the last pass stamped: a row an
+// earlier pass compacted and the last pass did not write keeps its old action
+// and is not counted. The visited count and the lifetime rewrites take every
+// row.
+func TestCompactionCountsCompactedTablesOfTheLastPassOnly(t *testing.T) {
+	res, statements := compactionReadAgainst(t, "ops.history.compaction_state", [][2]string{
+		{"try_element_at(observations", `[["7","2026-01-01 00:00:00","2","","9","3","100"]]`},
+		{"sum(coalesce(rewrites, 0))", `[["90","12","40","2026-01-01 00:00:00","5"]]`},
+	})
+	if res.State != "OK" || res.TablesVisited != 90 || res.TablesCompactedLast != 12 || res.RewritesTotal != 40 || res.LastCompactedAgoHours != 5 {
+		t.Errorf("status = %+v, want OK with 12 of 90 visited tables compacted and 40 rewrites", res)
+	}
+	var perTable string
+	for _, s := range statements {
+		if strings.Contains(s, "sum(coalesce(rewrites, 0))") {
+			perTable = s
+		}
+	}
+	for _, part := range []string{
+		"sum(CASE WHEN last_action = 'compacted' AND stamped THEN 1 ELSE 0 END)",
+		"(updated_at >= (SELECT max(updated_at) FROM ops.history.compaction_state WHERE `table` = '__schema__' AND catalog = 'c' AND schema = 's')) AS stamped",
+	} {
+		if !strings.Contains(perTable, part) {
+			t.Errorf("the per-table statement %q lacks %q", perTable, part)
+		}
+	}
+}
+
+// The lock table sits beside the state table whether the state table's name
+// is quoted or not.
+func TestCompactionLockTable(t *testing.T) {
+	for _, tc := range []struct {
+		state, want string
+		ok          bool
+	}{
+		{"ops.history.compaction_state", "ops.history.compaction_lock", true},
+		{"`ops`.`history`.`compaction_state`", "`ops`.`history`.`compaction_lock`", true},
+		{"ops.history.`compaction_state`", "ops.history.`compaction_lock`", true},
+		{"ops.history.env1_compaction_state", "ops.history.env1_compaction_lock", true},
+		{"`ops`.`history`.`env1_compaction_state`", "`ops`.`history`.`env1_compaction_lock`", true},
+		{"ops.history.state", "", false},
+		{"`ops`.`history`.`state`", "", false},
+	} {
+		if got, ok := compactionLockTable(tc.state); got != tc.want || ok != tc.ok {
+			t.Errorf("compactionLockTable(%q) = %q, %v, want %q, %v", tc.state, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// A pass that holds the lock is RUNNING when the state table's name is
+// quoted: the lock is read from the quoted companion table.
+func TestCompactionReadsTheLockBesideAQuotedStateTable(t *testing.T) {
+	res, statements := compactionReadAgainst(t, "`ops`.`history`.`compaction_state`", [][2]string{
+		{"try_element_at(observations", `[["7","2026-01-01 00:00:00","2","","9","3","100"]]`},
+		{"FROM `ops`.`history`.`compaction_lock` WHERE name = 'compaction'", `[["job-1","2026-01-01 01:00:00","true"]]`},
+	})
+	if !res.Running || res.State != "RUNNING" || res.LockHolder != "job-1" {
+		t.Errorf("status = %+v (statements %q), want RUNNING with the lock's holder", res, statements)
 	}
 }
 
