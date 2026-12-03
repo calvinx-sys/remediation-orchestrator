@@ -44,7 +44,10 @@ filegroup(
             "*.test.ts",
             "**/*.test.ts",
         ],
-    ) + ["//ui/webcomponents:modal_types"],
+    ) + [
+        "timeline_utils.js",
+        "//ui/webcomponents:modal_types",
+    ],
 )
 
 # Test sources kept separate so they don't end up in the frontend bundle
@@ -57,10 +60,16 @@ filegroup(
         "components/charts/useChartTheme.ts",
         "fragment_target.test.ts",
         "fragment_target.ts",
+        "maestro.d.ts",
         "pct_gauge_helpers.test.ts",
         "pct_gauge_helpers.ts",
         "screen_test/compare-config.test.ts",
         "screen_test/compare-config.ts",
+        "screen_test_v2_adapter.test.ts",
+        "screen_test_v2_adapter.ts",
+        "screen_test_v2_api.ts",
+        "screen_test_v2_types.ts",
+        "//ui/webcomponents:modal_types",
     ],
 )
 

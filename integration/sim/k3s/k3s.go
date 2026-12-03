@@ -49,6 +49,15 @@ const (
 	k3sDiagnosticsTimeout = 10 * time.Second
 	k3sCleanupTimeout     = 30 * time.Second
 	k3sTestTimeoutBuffer  = 2 * time.Second
+
+	// Docker Hub rate-limits anonymous pulls from shared CI egress addresses, so
+	// pods pull Docker Hub images through Google's mirror. Containerd still falls
+	// back to Docker Hub for an image the mirror lacks.
+	k3sRegistries = `mirrors:
+  docker.io:
+    endpoint:
+      - "https://mirror.gcr.io"
+`
 )
 
 type K3s struct {
@@ -206,6 +215,9 @@ func NewK3s(ctx context.Context, t *testing.T) (*K3s, error) {
 			"--disable=local-storage",  // No local storage needed
 		},
 		Privileged: true,
+		Files: []testcontainers.ContainerFile{
+			{Reader: strings.NewReader(k3sRegistries), ContainerFilePath: "/etc/rancher/k3s/registries.yaml", FileMode: 0o644},
+		},
 		Tmpfs: map[string]string{
 			"/run":     "rw",
 			"/var/run": "rw",
@@ -229,19 +241,23 @@ func NewK3s(ctx context.Context, t *testing.T) (*K3s, error) {
 		Started:          true,
 	})
 	startupCancel()
+	// GenericContainer also returns the container when a create hook, start or
+	// wait fails, so register termination before checking the error.
+	if ctr != nil {
+		t.Cleanup(func() {
+			if t.Failed() {
+				dumpK3sDiagnostics(t, ctr)
+			}
+			cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), timeoutBeforeTestDeadline(t, k3sCleanupTimeout))
+			defer cleanupCancel()
+			if termErr := ctr.Terminate(cleanupCtx); termErr != nil {
+				t.Errorf("terminate K3s container %s: %v", containerName, termErr)
+			}
+		})
+	}
 	if err != nil {
 		return nil, fmt.Errorf("couldn't start k3s container: %w", err)
 	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			dumpK3sDiagnostics(t, ctr)
-		}
-		cleanupCtx, cleanupCancel := context.WithTimeout(context.Background(), timeoutBeforeTestDeadline(t, k3sCleanupTimeout))
-		defer cleanupCancel()
-		if termErr := ctr.Terminate(cleanupCtx); termErr != nil {
-			t.Errorf("terminate K3s container %s: %v", containerName, termErr)
-		}
-	})
 
 	host, err := ctr.Host(ctx)
 	if err != nil {

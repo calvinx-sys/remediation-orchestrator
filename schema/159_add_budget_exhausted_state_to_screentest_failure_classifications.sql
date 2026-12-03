@@ -1,7 +1,7 @@
 -- SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 -- SPDX-License-Identifier: Apache-2.0
 
--- Add the budget_exhausted classification state (DCA-7978). The per-summary
+-- Add the budget_exhausted classification state. The per-summary
 -- fan-out settles failures it skips once the per-run token budget is spent into
 -- this state, distinct from unclassifiable (a classifier evaluated the failure
 -- and declined). The split lets operators isolate budget-skipped failures for

@@ -7,10 +7,20 @@ import { createPortal } from 'react-dom'
 import { createRoot } from 'react-dom/client'
 import { useAbortableFetch } from './components/useAbortableFetch'
 import { announceContentLoaded } from './fragment_target_page'
-import { storedHeaderFacts } from './screen_test_v2_adapter'
-import type { StoredHeaderFacts, StoredVerdict } from './screen_test_v2_adapter'
+import { formatWorkflowDuration } from './timeline_utils.js'
+import { headerFacts } from './screen_test_v2_adapter'
+import type { HeaderFacts, Verdict } from './screen_test_v2_adapter'
 import { readOverview } from './screen_test_v2_api'
-import type { ReportBootstrap, V2Overview } from './screen_test_v2_types'
+import {
+    SummaryNotice,
+    useRequestSummaries,
+    useSummaries,
+} from './screen_test_v2_summaries'
+import type {
+    ReportBootstrap,
+    SummaryState,
+    V2Overview,
+} from './screen_test_v2_types'
 
 const SECTIONS = [
     { id: 'results', title: 'Results' },
@@ -28,9 +38,9 @@ function countLabel(count: number, noun: string): string {
     return `${count} ${window.maestro.pluralize(noun, count)}`
 }
 
-function nodesFact(facts: StoredHeaderFacts): { value: string; note?: string } {
+function nodesFact(facts: HeaderFacts): { value: string; note?: string } {
     if (facts.nodeCount === null) return { value: 'Not recorded' }
-    const label = countLabel(facts.nodeCount, 'unique node')
+    const label = countLabel(facts.nodeCount, 'node')
     if (facts.partialNodes)
         return {
             value: `At least ${label}`,
@@ -59,7 +69,7 @@ function SummaryFact({
     )
 }
 
-function VerdictBadge({ verdict }: { verdict: StoredVerdict }) {
+function VerdictBadge({ verdict }: { verdict: Verdict }) {
     return createPortal(
         <nve-badge
             data-testid="report-verdict"
@@ -99,9 +109,53 @@ function WorkflowStatusTag({ status }: { status: string }) {
     )
 }
 
-function StartTime({ startedAt }: { startedAt: string | null }) {
-    if (!startedAt) return <>Not recorded</>
-    return <time-renderer timestamp={startedAt}></time-renderer>
+function RecordedTime({ timestamp }: { timestamp: string | null }) {
+    if (!timestamp) return <>Not recorded</>
+    return <time-renderer timestamp={timestamp}></time-renderer>
+}
+
+function WorkflowFact({
+    overview,
+    schemas,
+}: {
+    overview: V2Overview
+    schemas: string[]
+}) {
+    const unfinished = ['NOT_STARTED', 'RUNNING'].includes(overview.status)
+    const duration =
+        overview.started_at && overview.completed_at
+            ? formatWorkflowDuration(
+                  Date.parse(overview.completed_at) -
+                      Date.parse(overview.started_at)
+              )
+            : 'Not recorded'
+    return (
+        <SummaryFact
+            testId="report-workflow-status"
+            label="Workflow status"
+            value={
+                <span nve-layout="row gap:md align:wrap">
+                    <WorkflowStatusTag status={overview.status} />
+                    <span nve-text="body">
+                        Started:{' '}
+                        <RecordedTime timestamp={overview.started_at} />
+                    </span>
+                    <span nve-text="body">
+                        {!unfinished && 'Finished: '}
+                        {unfinished ? (
+                            'Not finished'
+                        ) : (
+                            <RecordedTime timestamp={overview.completed_at} />
+                        )}
+                    </span>
+                    {!unfinished && (
+                        <span nve-text="body">Duration: {duration}</span>
+                    )}
+                </span>
+            }
+            note={`Schema ${schemas.join(', ') || 'not recorded'}`}
+        />
+    )
 }
 
 function Warnings({ warnings }: { warnings: string[] }) {
@@ -122,10 +176,52 @@ function Warnings({ warnings }: { warnings: string[] }) {
     )
 }
 
-function ReportHeader({ overview }: { overview: V2Overview }) {
-    const facts = storedHeaderFacts(overview)
-    const resultsText = facts.sourceCount
-        ? `${facts.passed} / ${facts.total} passed`
+function failureValue(facts: HeaderFacts): string {
+    const count = facts.effectiveAttention.reduce((total, [, value]) => {
+        return total + value
+    }, facts.storedAttention)
+    if (count > 0) return countLabel(count, 'test')
+    if (facts.loaded !== facts.summaryCount) return 'Not known'
+    return facts.recordedAttention ? 'Reported failure' : 'None'
+}
+
+function failureNote(facts: HeaderFacts): string {
+    const parts = facts.effectiveAttention.map(([status, count]) => {
+        return `${count} ${status}`
+    })
+    if (facts.unavailable > 0)
+        parts.push(
+            `${facts.unavailable} of ${countLabel(facts.summaryCount, 'summary')} failed to load`
+        )
+    if (facts.overriddenCount > 0)
+        parts.push(countLabel(facts.overriddenCount, 'overridden result'))
+    return parts.join(' · ')
+}
+
+function FailedTestsFact({ facts }: { facts: HeaderFacts }) {
+    if (facts.summaryCount === 0) return null
+    const value = failureValue(facts)
+    const note = failureNote(facts)
+    return (
+        <SummaryFact
+            testId="report-summary-attention"
+            label="Failed tests"
+            value={value}
+            note={note}
+        />
+    )
+}
+
+function ReportHeader({
+    overview,
+    states,
+}: {
+    overview: V2Overview
+    states: ReadonlyMap<number, SummaryState>
+}) {
+    const facts = headerFacts(overview, states)
+    const resultsText = facts.summaryCount
+        ? `${facts.passed} / ${facts.total} tests passed`
         : 'No results recorded'
     const nodeFact = nodesFact(facts)
     return (
@@ -139,22 +235,16 @@ function ReportHeader({ overview }: { overview: V2Overview }) {
                             {overview.workflow_id} · {overview.run_id}
                         </span>
                         <div nve-layout="row gap:xl align:wrap">
-                            <SummaryFact
-                                testId="report-workflow-status"
-                                label="Workflow status"
-                                value={
-                                    <WorkflowStatusTag
-                                        status={overview.status}
-                                    />
-                                }
-                                note="Execution status · separate from report verdict"
+                            <WorkflowFact
+                                overview={overview}
+                                schemas={facts.schemas}
                             />
                             <SummaryFact
                                 testId="report-summary-results"
                                 label="Report summary"
                                 value={resultsText}
-                                note="Stored effective counts"
                             />
+                            <FailedTestsFact facts={facts} />
                             <SummaryFact
                                 testId="report-summary-phases"
                                 label="Phase results"
@@ -162,26 +252,12 @@ function ReportHeader({ overview }: { overview: V2Overview }) {
                                     overview.phases.length,
                                     'phase'
                                 )}
-                                note={countLabel(
-                                    facts.sourceCount,
-                                    'source result'
-                                )}
                             />
                             <SummaryFact
                                 testId="report-summary-nodes"
                                 label="Participating nodes"
                                 value={nodeFact.value}
                                 note={nodeFact.note}
-                            />
-                            <SummaryFact
-                                testId="report-summary-start"
-                                label="Recorded start"
-                                value={
-                                    <StartTime
-                                        startedAt={overview.started_at}
-                                    />
-                                }
-                                note={`Schema ${facts.schemas.join(', ') || 'not recorded'}`}
                             />
                         </div>
                         <Warnings warnings={overview.warnings} />
@@ -192,7 +268,13 @@ function ReportHeader({ overview }: { overview: V2Overview }) {
     )
 }
 
-function ReportSections({ fileCount }: { fileCount: number }) {
+function ReportSections({
+    fileCount,
+    resultsContent,
+}: {
+    fileCount: number
+    resultsContent: ReactNode
+}) {
     return (
         <>
             <nav
@@ -212,10 +294,20 @@ function ReportSections({ fileCount }: { fileCount: number }) {
             </nav>
             {SECTIONS.map(({ id, title }) => {
                 return (
-                    <section key={id} id={id} aria-labelledby={`${id}-heading`}>
-                        <h2 id={`${id}-heading`} nve-text="heading">
+                    <section
+                        key={id}
+                        id={id}
+                        aria-labelledby={`${id}-heading`}
+                        nve-layout="column gap:md"
+                    >
+                        <h2
+                            id={`${id}-heading`}
+                            nve-text="heading"
+                            tabIndex={-1}
+                        >
                             {title}
                         </h2>
+                        {id === 'results' && resultsContent}
                     </section>
                 )
             })}
@@ -304,13 +396,35 @@ function OverviewError({
     )
 }
 
+function focusResults(): void {
+    requireElement('results-heading').focus()
+}
+
 function ReportContent({ overview }: { overview: V2Overview }) {
+    const { states, request, retry } = useSummaries(overview.sources)
+    useRequestSummaries(overview.sources, request)
     // Source documents are listed with the run's artifacts.
     const fileCount = overview.sources.length + overview.artifacts.length
+    const summaryNotices = overview.sources.map((summary) => {
+        return (
+            <SummaryNotice
+                key={summary.summary_id}
+                summary={summary}
+                state={states.get(summary.summary_id)}
+                onRetry={() => {
+                    retry(summary.summary_id)
+                }}
+                restoreFocus={focusResults}
+            />
+        )
+    })
     return (
         <div nve-layout="column gap:lg">
-            <ReportHeader overview={overview} />
-            <ReportSections fileCount={fileCount} />
+            <ReportHeader overview={overview} states={states} />
+            <ReportSections
+                fileCount={fileCount}
+                resultsContent={summaryNotices}
+            />
         </div>
     )
 }

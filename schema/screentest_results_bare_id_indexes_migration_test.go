@@ -14,7 +14,7 @@ import (
 )
 
 // migration182BareIDIndexes are the companion indexes migration 175 added to
-// keep bare-id lookups fast, and that migration 182 (DCA-8926) drops once the
+// keep bare-id lookups fast, and that migration 182 drops once the
 // results-cluster query layer threads tenant_uuid.
 var migration182BareIDIndexes = []string{
 	"idx_screentest_run_summaries_id",

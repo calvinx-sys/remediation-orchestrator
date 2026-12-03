@@ -157,21 +157,6 @@ def test_database_missing_primary():
     has(result.stderr, "CNPG Cluster remediation-orchestrator/nro-db is Ready but records no status.currentPrimary")
 
 
-def test_database_failed_sql_reports_safe_diagnostic():
-    env = setup(
-        credential=True,
-        FAKE_EXEC_ERROR='psql: error: connection to server failed: FATAL:  password authentication failed for user "remediation-orchestrator"',
-    )
-    # Leave room for the Cluster, Secret and primary probes before requiring a failed SQL attempt.
-    result = database(env, deadline="10")
-    has(
-        result.stderr,
-        "PostgreSQL gate: SELECT 1 as remediation-orchestrator on database remediation-orchestrator through Service remediation-orchestrator/nro-db-rw (run in pod db-1) did not succeed "
-        "within the 10s readiness deadline (readiness.timeoutSeconds); last error: authenticated SELECT 1 failed or returned an unexpected result",
-        result.stderr,
-    )
-
-
 def test_database_silent_retry_keeps_safe_diagnostic():
     # A later attempt that fails without output keeps the SQL failure diagnostic. The
     # gate never reflects psql output, which can quote connection credentials.
