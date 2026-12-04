@@ -40,7 +40,7 @@ const distinctTagKeysLookback = 30 * 24 * time.Hour
 
 // Insert inserts a single node history record.
 func (mod *Module) Insert(ctx context.Context, rec *NodeHistory) (err error) {
-	return mod.insert(ctx, mod.pool, rec, nil)
+	return mod.BatchInsert(ctx, []*NodeHistory{rec})
 }
 
 // BatchInsert inserts a list of node history record in a transaction.
@@ -53,6 +53,13 @@ func (mod *Module) BatchInsert(ctx context.Context, records []*NodeHistory) (err
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	hosts := make([]string, 0, len(records))
+	for _, rec := range records {
+		hosts = append(hosts, rec.Hostname)
+	}
+	if err = lockHistoryHostnames(ctx, tx, hosts); err != nil {
+		return err
+	}
 	for _, rec := range records {
 		err = mod.insert(ctx, tx, rec, nil)
 		if err != nil {
@@ -204,9 +211,20 @@ func (mod *Module) CloseTicket(ctx context.Context, id int, occurredAt time.Time
 		return fmt.Errorf("begin ticket resolution: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	// Lock the opening assignment so overlapping activity attempts cannot append
-	// competing resolutions after reading the same unresolved state.
-	records, err := mod.query(ctx, tx, QueryConditions{ID: id}, true)
+	records, err := mod.query(ctx, tx, QueryConditions{ID: id}, false)
+	if err != nil {
+		return err
+	}
+	if len(records) == 0 {
+		return fmt.Errorf("record %d not found", id)
+	}
+	hostname := records[0].Hostname
+	// Match retirement's lock order before reading the assignment for update.
+	// Otherwise closure can append a receipt after retirement checks its snapshot.
+	if err = lockHistoryHostnames(ctx, tx, []string{hostname}); err != nil {
+		return err
+	}
+	records, err = mod.query(ctx, tx, QueryConditions{ID: id}, true)
 	if err != nil {
 		return err
 	}
@@ -214,6 +232,9 @@ func (mod *Module) CloseTicket(ctx context.Context, id int, occurredAt time.Time
 		return fmt.Errorf("record %d not found", id)
 	}
 	recordToClose := records[0]
+	if recordToClose.Hostname != hostname {
+		return fmt.Errorf("record %d changed hostname while locking", id)
+	}
 	if !recordToClose.IsAssignmentEvent() {
 		return fmt.Errorf("record %d has no ticket to close", id)
 	}
@@ -263,7 +284,7 @@ func (mod *Module) CloseTicket(ctx context.Context, id int, occurredAt time.Time
 	closeTicketEvent.Tags["reason"] = reason
 	closeTicketEvent.OccurredAt = occurredAt
 
-	// Only ticket closure pins the episode; ordinary inserts still derive it.
+	// Pin closure to its opening episode; ordinary inserts still derive it.
 	var breakfixID *int
 	if recordToClose.BreakfixID > 0 {
 		breakfixID = &recordToClose.BreakfixID
