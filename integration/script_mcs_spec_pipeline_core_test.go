@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/history"
@@ -1279,8 +1280,8 @@ func TestMCSSpecPipelineCoreRegistryReadErrorFailsTick(t *testing.T) {
 
 // TestMCSSpecPipelineCoreSnstLaunchStaggerAcrossDomains pins launch pacing: one
 // pacing state spans the tick's per-group batches, so the second domain's
-// dispatch waits the full stagger behind the first, visible as wall-clock
-// spacing between the two dispatch rows on the real-time server
+// dispatch waits the full stagger behind the first. Temporal start timestamps
+// measure dispatch; run-record timestamps also include worker scheduling delays.
 func TestMCSSpecPipelineCoreSnstLaunchStaggerAcrossDomains(t *testing.T) {
 	t.Parallel()
 
@@ -1296,18 +1297,43 @@ func TestMCSSpecPipelineCoreSnstLaunchStaggerAcrossDomains(t *testing.T) {
 		t.Fatalf("tick_entry: %v", err)
 	}
 
-	var snstRuns int
-	var staggerSeconds float64
-	if err := env.Pool.QueryRow(specSimTenantContext(t),
-		"SELECT COUNT(*), EXTRACT(EPOCH FROM (MAX(created_at) - MIN(created_at))) FROM screentest_runs WHERE tenant_uuid = $1 AND entrypoint_name = $2",
-		tenant.DefaultTenantUUID, testnames.NormalizeTestWorkflowName(specCoreSnstWorkflow)).Scan(&snstRuns, &staggerSeconds); err != nil {
-		t.Fatalf("count SNST runs: %v", err)
+	rows, err := env.Pool.Query(specSimTenantContext(t), `
+        SELECT workflow_id, run_id::text AS run_id, created_at
+        FROM screentest_runs
+        WHERE tenant_uuid = @tenant_uuid AND entrypoint_name = @entrypoint_name
+        ORDER BY created_at, run_id`, pgx.NamedArgs{
+		"tenant_uuid":     tenant.DefaultTenantUUID,
+		"entrypoint_name": testnames.NormalizeTestWorkflowName(specCoreSnstWorkflow),
+	})
+	if err != nil {
+		t.Fatalf("query SNST runs: %v", err)
 	}
-	if snstRuns != 2 {
-		t.Errorf("SNST dispatches = %d, want one per domain", snstRuns)
+	type dispatch struct {
+		WorkflowID string    `db:"workflow_id"`
+		RunID      string    `db:"run_id"`
+		CreatedAt  time.Time `db:"created_at"`
 	}
-	if staggerSeconds < 1 {
-		t.Errorf("SNST dispatches %.3fs apart, want at least the 1s stagger between domains", staggerSeconds)
+	dispatches, err := pgx.CollectRows(rows, pgx.RowToStructByName[dispatch])
+	if err != nil {
+		t.Fatalf("collect SNST runs: %v", err)
+	}
+	if len(dispatches) != 2 {
+		t.Fatalf("SNST dispatches = %d, want one per domain", len(dispatches))
+	}
+	starts := make([]time.Time, len(dispatches))
+	for i, run := range dispatches {
+		execution := describeWorkflowRun(t, env, run.WorkflowID, run.RunID).GetWorkflowExecutionInfo()
+		started := execution.GetStartTime()
+		if started == nil || !started.IsValid() {
+			t.Fatalf("SNST run %s/%s has no valid start time", run.WorkflowID, run.RunID)
+		}
+		starts[i] = started.AsTime()
+	}
+	slices.SortFunc(starts, func(a, b time.Time) int { return a.Compare(b) })
+	stagger := starts[1].Sub(starts[0])
+	t.Logf("SNST workflow starts %s apart; run records %s apart", stagger, dispatches[1].CreatedAt.Sub(dispatches[0].CreatedAt))
+	if stagger < time.Second {
+		t.Errorf("SNST workflow starts %s apart, want at least the 1s stagger between domains", stagger)
 	}
 }
 

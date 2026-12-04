@@ -1600,6 +1600,7 @@ go_test(
         "//modules/screentest/touchless",
         "//sdk/scriptrt",
         "//sdk/tenant",
+        "@com_github_jackc_pgx_v5//:pgx",
         "@io_temporal_go_sdk//workflow",
     ],
 )
