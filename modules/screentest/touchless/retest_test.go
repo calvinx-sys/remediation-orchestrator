@@ -562,42 +562,6 @@ func TestRetestFailedParksOnAnOlderTripBehindTheNewestReset(t *testing.T) {
 	}
 }
 
-// an advisory test passing after the reset never clears a failed retest: the
-// required test failing again is the retest's verdict
-func TestRetestFailedIgnoresAnAdvisoryPass(t *testing.T) {
-	cluster := newFakeCluster()
-	dict := engineRetestDict()
-	dict["suites"].(map[string]any)["snst_adv"] = map[string]any{"script_name": "st", "workflow_name": "snst_adv", "advisory_on_failure": true}
-	dict["phases"].([]any)[0].(map[string]any)["suites"] = []any{"snst", "snst_adv"}
-	round := runRetestRound(t, cluster, dict, func(now time.Time) {
-		retestFailedUnit(cluster, now)
-		cluster.withTestStatus("st/snst_adv", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1, RunsByEvent: map[history.EventType]int{EventPassed: 1}})
-	})
-	if len(round.outcome.RoutedOut) != 0 || len(cluster.moved) != 0 {
-		t.Errorf("routed = %v moved = %+v, want n1 parked: the advisory pass must not clear the failed retest", round.outcome.RoutedOut, cluster.moved)
-	}
-	review := reviewConditionFor(round.gate, "dom1")
-	if review == nil || !strings.Contains(review.Reason, "n1 failed its rerun at SNST after the reset at") {
-		t.Errorf("gate conditions = %+v, want the failed retest review", round.gate)
-	}
-}
-
-// a failed retest reads the blocking test's own passes: another required test
-// passing after the reset does not clear it while this one exhausts again
-func TestRetestFailedIgnoresAPassOnAnotherRequiredTest(t *testing.T) {
-	cluster := newFakeCluster()
-	dict := engineRetestDict()
-	dict["suites"].(map[string]any)["snst_b"] = map[string]any{"script_name": "st", "workflow_name": "snst_b"}
-	dict["phases"].([]any)[0].(map[string]any)["suites"] = []any{"snst", "snst_b"}
-	round := runRetestRound(t, cluster, dict, func(now time.Time) {
-		retestFailedUnit(cluster, now)
-		cluster.withTestStatus("st/snst_b", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1, RunsByEvent: map[history.EventType]int{EventPassed: 1}})
-	})
-	if len(round.outcome.RoutedOut) != 0 || len(cluster.moved) != 0 {
-		t.Errorf("routed = %v moved = %+v, want n1 parked: its blocking test never passed", round.outcome.RoutedOut, cluster.moved)
-	}
-}
-
 // a node-grouped phase may retest: the reset unit is the returnee alone, and
 // its peers in the later domain-grouped phase hold for it rather than launch
 func TestRetestNodeUnitResetsTheReturneeAlone(t *testing.T) {

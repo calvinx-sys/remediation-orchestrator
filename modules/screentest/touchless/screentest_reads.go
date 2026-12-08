@@ -48,7 +48,7 @@ func newPipelineEvidence(module screentestModule, historyMod historyModule, loca
 }
 
 //workflowcheck:ignore the map range only copies into a keyed map; no order is observable
-func (e *pipelineEvidence) ReadTestStatuses(ctx workflow.Context, scope pipeline.ResolvedScope, test suite, nodes []NodeRef) (map[string]nodeTestStatus, error) {
+func (e *pipelineEvidence) ReadTestStatuses(ctx workflow.Context, scope pipeline.ResolvedScope, phase pipeline.PhaseType, test suite, nodes []NodeRef) (map[string]nodeTestStatus, error) {
 	if len(nodes) == 0 {
 		return nil, nil
 	}
@@ -74,7 +74,7 @@ func (e *pipelineEvidence) ReadTestStatuses(ctx workflow.Context, scope pipeline
 			// A dispatch suite is selected by its recorded phase name, not a tag:
 			// tags match any-of, so a suite tag would widen the read instead of narrowing it.
 			Tags:        []string{scope.RunSelectionTag()},
-			PhaseName:   test.evidencePhaseName(),
+			PhaseName:   recordedPhaseName(phase, test),
 			Scope:       scope.Scope(),
 			Lookback:    0,
 			ApplyResets: true,
@@ -185,14 +185,14 @@ func (e *pipelineEvidence) RoutedNodes(ctx workflow.Context, scope pipeline.Reso
 	return routed, nil
 }
 
-func (e *pipelineEvidence) RunParticipants(ctx workflow.Context, scope pipeline.ResolvedScope, test suite) ([]runParticipant, error) {
+func (e *pipelineEvidence) RunParticipants(ctx workflow.Context, scope pipeline.ResolvedScope, phase pipeline.PhaseType, test suite) ([]runParticipant, error) {
 	// the pipeline's tag scopes the read to runs this pipeline started, like
 	// every other evidence read
 	rows, err := e.screentest.GetTestRunParticipants(ctx, pipeline.GetPipelineRunParticipantsArgs{
 		ScriptName:   test.ScriptName,
 		WorkflowName: test.WorkflowName,
 		Tags:         []string{scope.RunSelectionTag()},
-		PhaseName:    test.evidencePhaseName(),
+		PhaseName:    recordedPhaseName(phase, test),
 		Scope:        scope.Scope(),
 	})
 	if err != nil {

@@ -662,7 +662,7 @@ func (f *fakeCluster) ReadLockHolders(_ workflow.Context, hostnames []string) (m
 // ReadTestStatuses answers for exactly the requested nodes, production's
 // shape: a node with no seeded status reads as no recorded history, and a
 // status seeded for an unrequested node never leaks into another read
-func (f *fakeCluster) ReadTestStatuses(_ workflow.Context, _ pipeline.ResolvedScope, test suite, nodes []NodeRef) (map[string]nodeTestStatus, error) {
+func (f *fakeCluster) ReadTestStatuses(_ workflow.Context, _ pipeline.ResolvedScope, _ pipeline.PhaseType, test suite, nodes []NodeRef) (map[string]nodeTestStatus, error) {
 	f.statusReads = append(f.statusReads, test.name())
 	if f.evidenceErr != nil {
 		return nil, f.evidenceErr
@@ -676,7 +676,7 @@ func (f *fakeCluster) ReadTestStatuses(_ workflow.Context, _ pipeline.ResolvedSc
 	return statuses, nil
 }
 
-func (f *fakeCluster) RunParticipants(_ workflow.Context, _ pipeline.ResolvedScope, _ suite) ([]runParticipant, error) {
+func (f *fakeCluster) RunParticipants(_ workflow.Context, _ pipeline.ResolvedScope, _ pipeline.PhaseType, _ suite) ([]runParticipant, error) {
 	if f.participationErr != nil {
 		return nil, f.participationErr
 	}

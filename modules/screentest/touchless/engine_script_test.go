@@ -230,7 +230,6 @@ SPEC = {
     "suites": {
         "snst": {"script_name": "st", "workflow_name": "snst"},
         "mnst": {"script_name": "st", "workflow_name": "mnst"},
-        "mnst_advisory": {"script_name": "st", "workflow_name": "mnst_advisory", "advisory_on_failure": True},
         "wlst": {"script_name": "st", "workflow_name": "wlst"},
     },
     "phases": [
@@ -248,7 +247,7 @@ SPEC = {
         {
             "name": "MNST",
             "role": "screening",
-            "suites": ["mnst", "mnst_advisory"],
+            "suites": ["mnst"],
             "grouping": {"unit": "domain"},
             "launch": {"unit": "domain"},
             "min_nodes": 2,
@@ -330,8 +329,8 @@ func hasCall(calls []string, want string) bool {
 }
 
 // the NVL72 shape end to end: two domains, a cap failure routed to breakfix,
-// a below-quorum wait that records once and only once, an advisory test
-// failure that gates nothing, a canceled park that holds its whole group
+// a below-quorum wait that records once and only once, a canceled park that
+// holds its whole group
 // until review resolves, a coalesced move graduation, and a terminal exit —
 // seven ticks over stateful fakes
 func TestEngineScriptNVL72Smoke(t *testing.T) {
@@ -367,7 +366,6 @@ func TestEngineScriptNVL72Smoke(t *testing.T) {
 
 	// tick two: SNST settles — dom1's passes recorded, n3 routed and moved to
 	// breakfix; MNST opens on dom1 in the same tick (history graduation),
-	// advisory test included
 	runSmokeEntrypoint(t, rt, nvl72Script, "tick_two")
 	if countRecords(cluster.recorded, pipeline.NodeTransitionPhaseFailed, "d-n3") != 1 ||
 		countRecords(cluster.recorded, pipeline.NodeTransitionRoutedToBreakfix, "d-n3") != 1 {
@@ -376,20 +374,17 @@ func TestEngineScriptNVL72Smoke(t *testing.T) {
 	if !hasCall(cluster.calls, "move:n3>breakfix") {
 		t.Fatalf("calls = %v, want n3 moved to breakfix", cluster.calls)
 	}
-	if !hasCall(cluster.calls, "launch:n1,n2,n5:st/mnst") || !hasCall(cluster.calls, "launch:n1,n2,n5:st/mnst_advisory") {
-		t.Fatalf("calls = %v, want MNST and its advisory test launched on dom1 the same tick the passes settled", cluster.calls)
+	if !hasCall(cluster.calls, "launch:n1,n2,n5:st/mnst") {
+		t.Fatalf("calls = %v, want MNST launched on dom1 the same tick the passes settled", cluster.calls)
 	}
 	snstPasses := countRecords(cluster.recorded, pipeline.NodeTransitionPhasePassed, "d-n1") +
 		countRecords(cluster.recorded, pipeline.NodeTransitionPhasePassed, "d-n2") +
 		countRecords(cluster.recorded, pipeline.NodeTransitionPhasePassed, "d-n5")
 
-	// MNST results: n1 clean, n2's advisory test fails but its required test passes
-	// (advisory failure gates nothing), n5's run is canceled
+	// MNST results: n1 and n2 pass, n5's run is canceled
 	cluster.withTestStatus("st/mnst", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
 		withTestStatus("st/mnst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/mnst", "d-n5", nodeTestStatus{LatestEvent: EventCanceled, NumberOfRuns: 1}).
-		withTestStatus("st/mnst_advisory", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/mnst_advisory", "d-n2", nodeTestStatus{LatestEvent: EventFailed, NumberOfRuns: 1})
+		withTestStatus("st/mnst", "d-n5", nodeTestStatus{LatestEvent: EventCanceled, NumberOfRuns: 1})
 
 	// tick three: dom2 (n4 alone under quorum 2) records its wait; n5's park
 	// holds dom1 whole — n1's and n2's passes defer rather than graduate past

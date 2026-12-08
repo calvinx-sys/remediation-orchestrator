@@ -5,8 +5,7 @@ package integration
 
 // Placement and membership scenarios for the spec-driven touchless engine that
 // pin behavior on its own terms: externally locked members, the breakfix
-// round trip, the live classifier shapes, the trial (advisory) lane, a
-// canceled test beside an exhausted sibling, and the in-place pipeline
+// round trip, the live classifier shapes, and the in-place pipeline
 // terminal. The screentest module and its store are real, so evidence,
 // receipts, locks and transitions round-trip through the database, while the
 // platform half runs against MCS cluster state. The shared harness lives in
@@ -28,11 +27,10 @@ import (
 const specBankedEngineScript = "e2e_spec_pipeline_banked_engine.star"
 
 // specBankedEngineTemplate is the spec-driven engine tick with the whole SPEC
-// dict as the insert point: the scenarios vary suite composition (trial and
-// two-test folds), failure routes and terminal shape, so each states its spec
-// whole rather than patching a shared one. stagger_seconds is left at its
-// default of 0 because the executor sleeps the stagger after every dispatch
-// and no scenario measures pacing
+// dict as the insert point: the scenarios vary terminal shape, so each states
+// its spec whole rather than patching a shared one. stagger_seconds is left at
+// its default of 0 because the executor sleeps the stagger after every
+// dispatch and no scenario measures pacing
 const specBankedEngineTemplate = `
 SPEC = %s
 
@@ -98,24 +96,13 @@ def tick_expect(expected_launched, expected_raised_prefixes):
                 matched = True
         testing.assert(True, matched)
 
-def tick_loose():
-    """
-    Run one live tick without asserting its summary.
-
-    Used where the summary is racy (in-flight completions) or incidental; the
-    scenario's pins read the store Go-side.
-    """
-    run_tick()
-
 register_workflow(tick_expect)
-register_workflow(tick_loose)
 `
 
 // specBankedSpecTemplate is the NVL72-shaped four-phase spec the placement
 // scenarios run on: SNST routes failures to breakfix with credit on return,
 // MRST and WLST combine domains in twos, and the breakfix wait is 3h. It takes
-// the bindings block, MNST's extra suite definitions, the suite names MNST's
-// phase runs, and MNST's optional on_fail route
+// the bindings block
 const specBankedSpecTemplate = `{
     "name": "e2e_touchless_pipeline",
     %s
@@ -123,7 +110,6 @@ const specBankedSpecTemplate = `{
     "suites": {
         "snst": {"script_name": "node_suite.star", "workflow_name": "snst_phase"},
         "mnst": {"script_name": "node_suite.star", "workflow_name": "mnst_phase"},
-        %s
         "mrst": {"script_name": "group_suite.star", "workflow_name": "multi_rack_screen_test"},
         "wlst": {"script_name": "group_suite.star", "workflow_name": "workload_screen_test_nemo_only"},
     },
@@ -131,7 +117,7 @@ const specBankedSpecTemplate = `{
         {
             "name": "SNST",
             "role": "screening",
-            "suites": ["snst"],
+            "suite": "snst",
             "grouping": {"unit": "node"},
             "launch": {"unit": "domain", "mode": "available"},
             "min_nodes": 1,
@@ -142,18 +128,17 @@ const specBankedSpecTemplate = `{
         {
             "name": "MNST",
             "role": "screening",
-            "suites": [%s],
+            "suite": "mnst",
             "grouping": {"unit": "domain"},
             "launch": {"unit": "domain", "mode": "all_or_nothing"},
             "min_nodes": 4,
             "max_test_runs": 3,
-            %s
             "on_pass": {"to": "MRST", "via": "move"},
         },
         {
             "name": "MRST",
             "role": "multirack",
-            "suites": ["mrst"],
+            "suite": "mrst",
             "grouping": {"unit": "domain"},
             "launch": {"unit": "domain", "mode": "all_or_nothing", "combine": 2},
             "min_nodes": 4,
@@ -163,7 +148,7 @@ const specBankedSpecTemplate = `{
         {
             "name": "WLST",
             "role": "multirack",
-            "suites": ["wlst"],
+            "suite": "wlst",
             "grouping": {"unit": "domain"},
             "launch": {"unit": "domain", "mode": "all_or_nothing", "combine": 2},
             "min_nodes": 4,
@@ -173,36 +158,10 @@ const specBankedSpecTemplate = `{
     ],
 }`
 
-// specBankedMnst shapes MNST's tests: the suites defined beside the required
-// "mnst" suite, and the suite names the phase runs
-type specBankedMnst struct {
-	extraSuites string
-	phaseSuites string
-}
-
-var (
-	specBankedMnstSuite = specBankedMnst{phaseSuites: `"mnst"`}
-	// the trial launches with the required test, its outcome never gates the
-	// phase, and graduating with it unrun is news and not a hold
-	specBankedMnstTrialSuite = specBankedMnst{
-		extraSuites: `"mnst_trial": {"script_name": "node_suite.star", "workflow_name": "mnst_trial", "advisory_on_failure": True},`,
-		phaseSuites: `"mnst", "mnst_trial"`,
-	}
-	// a two-test phase plus a breakfix failure route, so a canceled test beside
-	// an at-cap sibling has a route to take
-	specBankedMnstTwoTestSuite = specBankedMnst{
-		extraSuites: `"mnst_second": {"script_name": "node_suite.star", "workflow_name": "mnst_second"},`,
-		phaseSuites: `"mnst", "mnst_second"`,
-	}
-)
-
-const specBankedMnstBreakfixRoute = `"on_fail": {"node": {"to_role": "breakfix", "on_return": "credit"}},`
-
-func specBankedSpec(t *testing.T, mnst specBankedMnst, mnstOnFail string) string {
+func specBankedSpec(t *testing.T) string {
 	t.Helper()
 	return fmt.Sprintf(specBankedSpecTemplate,
-		specSimBindingsBlock(t, "screening", "multirack", "breakfix", "healthy"),
-		mnst.extraSuites, mnst.phaseSuites, mnstOnFail)
+		specSimBindingsBlock(t, "screening", "multirack", "breakfix", "healthy"))
 }
 
 // specBankedInPlaceSpecTemplate ends the pipeline where it stands: the terminal
@@ -282,48 +241,8 @@ def mnst_phase(node_group):
         "known_bad_nodes": {},
     }
 
-def mnst_second(node_group):
-    """
-    Validate a group of nodes for the second MNST suite test.
-
-    Args:
-        node_group: screentest.NodeGroup, the group of nodes to validate.
-
-    Returns:
-        dict: containing the result of the validation
-    """
-    return {
-        "result": True,
-        "failure_reason": "",
-        "failed_test": "",
-        "repro_cmd": "",
-        "log_path": "",
-        "known_bad_nodes": {},
-    }
-
-def mnst_trial(node_group):
-    """
-    Validate a group of nodes for the MNST advisory trial test.
-
-    Args:
-        node_group: screentest.NodeGroup, the group of nodes to validate.
-
-    Returns:
-        dict: containing the result of the validation
-    """
-    return {
-        "result": True,
-        "failure_reason": "",
-        "failed_test": "",
-        "repro_cmd": "",
-        "log_path": "",
-        "known_bad_nodes": {},
-    }
-
 screentest.validator(register_workflow(snst_phase))
 screentest.validator(register_workflow(mnst_phase))
-screentest.validator(register_workflow(mnst_second))
-screentest.validator(register_workflow(mnst_trial))
 `
 
 // specBankedGroupSuiteStarlark registers the MRST/WLST validators under the
@@ -370,12 +289,6 @@ def workload_screen_test_nemo_only(node_group):
 screentest.validator(register_workflow(multi_rack_screen_test))
 screentest.validator(register_workflow(workload_screen_test_nemo_only))
 `
-
-// the extra suite entries: the two-test fold and the advisory trial lane
-var (
-	specBankedMNSTSecond = specSimTest{script: specSimNodeSuiteScript, workflow: "mnst_second"}
-	specBankedMNSTTrial  = specSimTest{script: specSimNodeSuiteScript, workflow: "mnst_trial"}
-)
 
 func newSpecBankedSim(t *testing.T) *specSimCluster {
 	return newSpecSimCluster(t, specSimResScreening, specSimResMultirack, specSimResBreakfix, specSimResHealthy)
@@ -471,24 +384,6 @@ func runSpecBankedTick(t *testing.T, env *TestEnvironment, launched, raisedPrefi
 	}
 }
 
-func runSpecBankedLooseTick(t *testing.T, env *TestEnvironment) {
-	t.Helper()
-	run := runSpecSimEntry(env, "tick_loose", nil)
-	if run == nil {
-		t.Fatal("tick_loose run was nil")
-	}
-	if err := run.Get(env.Context(), nil); err != nil {
-		t.Fatalf("tick_loose: %v", err)
-	}
-}
-
-// specBankedRunCount counts the screentest runs the engine dispatched for one
-// test workflow; seeded evidence runs are excluded by their id prefix
-func specBankedRunCount(t *testing.T, env *TestEnvironment, test specSimTest) int {
-	t.Helper()
-	return len(specSimNewDispatches(t, env, test, specSeedRunPrefix, map[string]bool{}))
-}
-
 // ---- scenarios --------------------------------------------------------------
 
 // TestMCSSpecPipelineBankedForeignLockHoldsGroup: a node lock held by a run
@@ -504,7 +399,7 @@ func TestMCSSpecPipelineBankedForeignLockHoldsGroup(t *testing.T) {
 	lockedNode := nodes[0]
 	peers := nodes[1:]
 	recorder := &specSimNotificationRecorder{}
-	env := setupSpecBankedEnvRecorded(t, sim, specBankedSpec(t, specBankedMnstSuite, ""), recorder)
+	env := setupSpecBankedEnvRecorded(t, sim, specBankedSpec(t), recorder)
 	SeedRegistryNodes(t, env, nodes...)
 	scopeSpecSimPipeline(t, env, pipeline.PipelineEligibleNodesFilterAllObserved)
 	// a manual run outside the pipeline holds the lock and left no
@@ -545,7 +440,7 @@ func TestMCSSpecPipelineBankedBreakfixRoundTrip(t *testing.T) {
 	nodes := addSpecSimDomain(t, sim, "nvl72rack1", specSimResScreening, specSimMinNodes)
 	returned := nodes[0]
 	peers := nodes[1:]
-	env := setupSpecBankedEnv(t, sim, specBankedSpec(t, specBankedMnstSuite, ""))
+	env := setupSpecBankedEnv(t, sim, specBankedSpec(t))
 	SeedRegistryNodes(t, env, nodes...)
 	scopeSpecSimPipeline(t, env, pipeline.PipelineEligibleNodesFilterAllObserved)
 	base := specSimEvidenceBase()
@@ -595,7 +490,7 @@ func TestMCSSpecPipelineBankedClassifierShapes(t *testing.T) {
 		sim.addNode(t, shaped, "nvl72rack1", specSimResScreening)
 		sim.setStateOverride(t, shaped, []string{"IDLE", "MAINT", "RESERVED"})
 		all := append(slices.Clone(viable), shaped)
-		env := setupSpecBankedEnv(t, sim, specBankedSpec(t, specBankedMnstSuite, ""))
+		env := setupSpecBankedEnv(t, sim, specBankedSpec(t))
 		SeedRegistryNodes(t, env, all...)
 		scopeSpecSimPipeline(t, env, pipeline.PipelineEligibleNodesFilterAllObserved)
 		seedSpecBankedEvidence(t, env, specSimSNST, all, "nvl72rack1", screentesthistory.EventTypePassed, specSimEvidenceBase(), 1)
@@ -608,90 +503,6 @@ func TestMCSSpecPipelineBankedClassifierShapes(t *testing.T) {
 			t.Errorf("node %s reservations = %v, want %v", shaped, got, want)
 		}
 	})
-}
-
-// TestMCSSpecPipelineBankedTrialLane pins the advisory (trial) lane: a trial
-// launches with its suite's required test, any outcome settles it, its failure
-// gates nothing, and graduating with it unrun is news and not a hold
-func TestMCSSpecPipelineBankedTrialLane(t *testing.T) {
-	t.Parallel()
-
-	t.Run("fresh cohort launches the trial with the required test", func(t *testing.T) {
-		t.Parallel()
-
-		sim := newSpecBankedSim(t)
-		nodes := addSpecSimDomain(t, sim, "nvl72rack1", specSimResScreening, specSimMinNodes)
-		env := setupSpecBankedEnv(t, sim, specBankedSpec(t, specBankedMnstTrialSuite, ""))
-		SeedRegistryNodes(t, env, nodes...)
-		scopeSpecSimPipeline(t, env, pipeline.PipelineEligibleNodesFilterAllObserved)
-		seedSpecBankedEvidence(t, env, specSimSNST, nodes, "nvl72rack1", screentesthistory.EventTypePassed, specSimEvidenceBase(), 1)
-
-		runSpecBankedLooseTick(t, env)
-
-		if got := specBankedRunCount(t, env, specSimMNST); got != 1 {
-			t.Errorf("required MNST test dispatches = %d, want 1", got)
-		}
-		if got := specBankedRunCount(t, env, specBankedMNSTTrial); got != 1 {
-			t.Errorf("trial test dispatches = %d, want 1 (the trial rides its suite's launch)", got)
-		}
-		awaitSpecSimVerdicts(t, env, specSimMNST, nodes, screentesthistory.EventTypePassed)
-		awaitSpecSimVerdicts(t, env, specBankedMNSTTrial, nodes, screentesthistory.EventTypePassed)
-	})
-}
-
-// TestMCSSpecPipelineBankedCanceledBesideExhaustedSibling: a node with one
-// required test canceled beside a sibling required test at its attempt cap, at
-// a phase with a failure route, is routed to the failure destination and not
-// parked; the canceled test reruns after it returns. While it is routed its
-// group waits silently, and the passed peers' verdicts still write when they
-// settle. Routed exhaustion is coming work, so it outranks the canceled park:
-// one ROUTED_TO_BREAKFIX, no review, no relaunch while it is away
-func TestMCSSpecPipelineBankedCanceledBesideExhaustedSibling(t *testing.T) {
-	t.Parallel()
-
-	sim := newSpecBankedSim(t)
-	nodes := addSpecSimDomain(t, sim, "nvl72rack1", specSimResScreening, specSimMinNodes)
-	routed := nodes[0]
-	peers := nodes[1:]
-	recorder := &specSimNotificationRecorder{}
-	env := setupSpecBankedEnvRecorded(t, sim, specBankedSpec(t, specBankedMnstTwoTestSuite, specBankedMnstBreakfixRoute), recorder)
-	SeedRegistryNodes(t, env, nodes...)
-	scopeSpecSimPipeline(t, env, pipeline.PipelineEligibleNodesFilterAllObserved)
-	base := specSimEvidenceBase()
-	seedSpecBankedEvidence(t, env, specSimSNST, nodes, "nvl72rack1", screentesthistory.EventTypePassed, base, 1)
-	seedSpecBankedEvidence(t, env, specSimMNST, peers, "nvl72rack1", screentesthistory.EventTypePassed, base, 1)
-	seedSpecBankedEvidence(t, env, specBankedMNSTSecond, peers, "nvl72rack1", screentesthistory.EventTypePassed, base, 1)
-	seedSpecBankedEvidence(t, env, specSimMNST, []string{routed}, "nvl72rack1", screentesthistory.EventTypeCanceled, base, 1)
-	seedSpecBankedEvidence(t, env, specBankedMNSTSecond, []string{routed}, "nvl72rack1", screentesthistory.EventTypeFailed, base.Add(-2*time.Minute), 3)
-
-	runSpecBankedLooseTick(t, env)
-	runSpecBankedLooseTick(t, env)
-
-	sim.requireOnlyReservation(t, routed, specSimResBreakfix)
-	if got := specSimTransitionCount(t, env, routed, pipeline.NodeTransitionRoutedToBreakfix, pipeline.PhaseMNST); got != 1 {
-		t.Errorf("routed node ROUTED_TO_BREAKFIX rows = %d, want exactly 1 across two ticks (the failure route wins over the canceled park)", got)
-	}
-	if reviews := recorder.raisesWithPrefix("group_needs_review/"); len(reviews) != 0 {
-		t.Errorf("review posts = %+v, want none: a routed member is coming, not parked", reviews)
-	}
-	if shortfalls := recorder.raisesWithPrefix("insufficient_nodes/"); len(shortfalls) != 0 {
-		t.Errorf("insufficient_nodes posts = %+v, want none while a member is coming", shortfalls)
-	}
-	if got := specBankedRunCount(t, env, specSimMNST); got != 0 {
-		t.Errorf("MNST relaunched while a member is routed away: %d dispatches, want 0", got)
-	}
-	// the waiting group's movement holds, so the passed peers stay in the
-	// screening role with no move records, but verdicts write when they settle:
-	// each peer's MNST pass is on the record exactly once across both ticks
-	for _, peer := range peers {
-		sim.requireOnlyReservation(t, peer, specSimResScreening)
-		if got := specSimTransitionCount(t, env, peer, pipeline.NodeTransitionMovedToNextPhaseReservation, pipeline.PhaseMNST); got != 0 {
-			t.Errorf("peer %s graduated past the routed sibling: %d move records, want 0", peer, got)
-		}
-		if got := specSimTransitionCount(t, env, peer, pipeline.NodeTransitionPhasePassed, pipeline.PhaseMNST); got != 1 {
-			t.Errorf("peer %s MNST pass rows = %d, want exactly 1: the verdict writes at settlement and only movement defers", peer, got)
-		}
-	}
 }
 
 // TestMCSSpecPipelineBankedInPlaceTerminal pins the spec grammar's

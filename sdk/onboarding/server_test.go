@@ -2623,6 +2623,9 @@ func TestConfigEditAllowsEmptyCSP(t *testing.T) {
 	if strings.Contains(draft.ConfigTOML, "csp =") {
 		t.Errorf("draft config should omit an empty CSP:\n%s", draft.ConfigTOML)
 	}
+	if !strings.Contains(draft.ConfigTOML, `default_role = ""`) {
+		t.Errorf("CSP edit changed the stored empty RBAC default:\n%s", draft.ConfigTOML)
+	}
 	if err = srv.store.UpdateConfigValidation(t.Context(), draft.ID, tenantstore.ConfigValidationValidated, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -2670,6 +2673,8 @@ func seedConfigEditTenant(t *testing.T, store tenantstore.TenantStore, status te
 	}
 	config, err := store.CreateConfig(t.Context(), created.UUID, `datacenter = "existing-cluster"
 csp = "custom-cloud"
+[rbac]
+default_role = ""
 `, createdBy, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -3579,7 +3584,7 @@ func (r *raceFinalizeTenantStore) UpsertDefaultTenant(_ context.Context, _ uuid.
 func TestNormalizeRBACConfigRejectsNoneSpelling(t *testing.T) {
 	t.Parallel()
 
-	err := normalizeRBACConfig(&tenant.RBACConfig{DefaultRole: "none"})
+	err := normalizeRBACConfig(&tenant.RBACConfig{DefaultRole: "none"}, false)
 	if err == nil {
 		t.Fatal("default_role \"none\" accepted; it is not a role name")
 	}

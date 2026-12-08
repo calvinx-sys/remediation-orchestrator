@@ -970,19 +970,19 @@ func retestUnitFixture(t *testing.T, returnee memberFacts) (*pipelineSpec, phase
 	return spec, phase, members
 }
 
-// the unit's reset is one action carrying every test of the phase
+// the unit's reset is one action carrying the phase's test
 func TestPlanRetestResetEmitsOneActionPerUnit(t *testing.T) {
 	inRole := memberFacts{
 		Discovered: true, Live: &NodeClassification{Launchability: Launchable}, Evidence: dispositionRetestPending,
 	}
 	_, phase, members := retestUnitFixture(t, inRole)
-	phase.Suites = []suite{{ScriptName: "st", WorkflowName: "a"}, {ScriptName: "st", WorkflowName: "b"}}
+	phase.Suites = []suite{{ScriptName: "st", WorkflowName: "a"}}
 	actions, err := planRetestReset(phase, members, 0)
 	if err != nil {
 		t.Fatalf("planRetestReset: %v", err)
 	}
-	if len(actions) != 1 || len(actions[0].ResetTests) != 2 || len(actions[0].Nodes) != 2 || actions[0].Unit != phase.GroupingUnit {
-		t.Errorf("actions = %+v, want one reset over both members carrying both tests", actions)
+	if len(actions) != 1 || len(actions[0].ResetTests) != 1 || len(actions[0].Nodes) != 2 || actions[0].Unit != phase.GroupingUnit {
+		t.Errorf("actions = %+v, want one reset over both members carrying the phase's test", actions)
 	}
 }
 

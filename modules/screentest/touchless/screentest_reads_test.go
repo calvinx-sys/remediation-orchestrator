@@ -72,7 +72,7 @@ func TestReadTestStatusesMapsIntoVocabulary(t *testing.T) {
 	}}
 	reader := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName)
 
-	statuses, err := reader.ReadTestStatuses(nil, liveScope(t), suite{SuiteName: "mnst", ScriptName: "st", WorkflowName: "mnst"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}, {Hostname: "n2", DatacenterNodeID: "d2"}, {Hostname: "n3", DatacenterNodeID: "d3"}})
+	statuses, err := reader.ReadTestStatuses(nil, liveScope(t), pipeline.PhaseSNST, suite{SuiteName: "mnst", ScriptName: "st", WorkflowName: "mnst"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}, {Hostname: "n2", DatacenterNodeID: "d2"}, {Hostname: "n3", DatacenterNodeID: "d3"}})
 	if err != nil {
 		t.Fatalf("ReadTestStatuses: %v", err)
 	}
@@ -118,13 +118,14 @@ func TestDispatchEvidenceSelectsPhaseForStatusesAndParticipants(t *testing.T) {
 				SuiteName: suiteName, ScriptName: "dispatch.star", WorkflowName: "dispatch",
 				Invocations: []specInvocation{{}}, Tags: []string{"diagnostic"},
 			}
-			if _, err := reader.ReadTestStatuses(nil, liveScope(t), test, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}}); err != nil {
+			// keyed apart from its phase: the reads select the phase
+			if _, err := reader.ReadTestStatuses(nil, liveScope(t), pipeline.PhaseSNST, test, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}}); err != nil {
 				t.Fatalf("ReadTestStatuses: %v", err)
 			}
-			if _, err := reader.RunParticipants(nil, liveScope(t), test); err != nil {
+			if _, err := reader.RunParticipants(nil, liveScope(t), pipeline.PhaseSNST, test); err != nil {
 				t.Fatalf("RunParticipants: %v", err)
 			}
-			want := suiteName
+			want := string(pipeline.PhaseSNST)
 			if len(fake.statusCalls) != 1 || fake.statusCalls[0].PhaseName != want || !reflect.DeepEqual(fake.statusCalls[0].Tags, []string{liveScope(t).RunSelectionTag()}) {
 				t.Errorf("status calls = %+v, want required %v alongside pipeline tags", fake.statusCalls, want)
 			}
@@ -142,7 +143,7 @@ func TestReadTestStatusesRefusesUnmappableEvents(t *testing.T) {
 		fake := &fakeScreentest{testStatuses: []pipeline.PipelineTestStatus{
 			{DatacenterNodeID: "d1", EventType: eventType, NumberOfRuns: 1},
 		}}
-		_, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), suite{ScriptName: "st", WorkflowName: "w"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}})
+		_, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), pipeline.PhaseSNST, suite{ScriptName: "st", WorkflowName: "w"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}})
 		if err == nil || !strings.Contains(err.Error(), "unmappable") {
 			t.Errorf("event %q: err = %v, want an unmappable refusal", eventType, err)
 		}
@@ -151,14 +152,14 @@ func TestReadTestStatusesRefusesUnmappableEvents(t *testing.T) {
 
 func TestReadTestStatusesPropagatesReadErrors(t *testing.T) {
 	fake := &fakeScreentest{statusErr: errBoom}
-	if _, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), suite{ScriptName: "st", WorkflowName: "w"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}}); err == nil {
+	if _, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), pipeline.PhaseSNST, suite{ScriptName: "st", WorkflowName: "w"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}}); err == nil {
 		t.Error("a status read failure was swallowed")
 	}
 }
 
 func TestReadTestStatusesEmptyCohortReadsNothing(t *testing.T) {
 	fake := &fakeScreentest{}
-	statuses, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), suite{ScriptName: "st", WorkflowName: "w"}, nil)
+	statuses, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), pipeline.PhaseSNST, suite{ScriptName: "st", WorkflowName: "w"}, nil)
 	if err != nil || statuses != nil || len(fake.statusCalls) != 0 {
 		t.Errorf("got %+v (err %v, calls %d), want no read for no nodes", statuses, err, len(fake.statusCalls))
 	}
@@ -323,7 +324,7 @@ func TestLockedNodesEmptyCohortReadsNothing(t *testing.T) {
 func TestReadsRefuseNilResults(t *testing.T) {
 	fake := &fakeScreentest{nilResults: true}
 	reader := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName)
-	if _, err := reader.ReadTestStatuses(nil, liveScope(t), suite{ScriptName: "st", WorkflowName: "w"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}}); err == nil {
+	if _, err := reader.ReadTestStatuses(nil, liveScope(t), pipeline.PhaseSNST, suite{ScriptName: "st", WorkflowName: "w"}, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d1"}}); err == nil {
 		t.Error("a nil status result was accepted; dereferencing it would kill the workflow")
 	}
 	if _, err := reader.RecordedStories(nil, liveScope(t), []string{"d1"}); err == nil {
@@ -344,7 +345,7 @@ func TestRunParticipantsGuards(t *testing.T) {
 		{Hostname: "n1", DatacenterNodeID: "d1", LastEventAt: time.Unix(10, 0)},
 		{Hostname: "n2", DatacenterNodeID: ""},
 	}}
-	participants, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).RunParticipants(nil, liveScope(t), suite{ScriptName: "st", WorkflowName: "snst"})
+	participants, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).RunParticipants(nil, liveScope(t), pipeline.PhaseSNST, suite{ScriptName: "st", WorkflowName: "snst"})
 	if err != nil {
 		t.Fatalf("RunParticipants: %v", err)
 	}
@@ -357,7 +358,7 @@ func TestRunParticipantsGuards(t *testing.T) {
 		{{Hostname: "n1", DatacenterNodeID: "d1"}, {Hostname: "n1", DatacenterNodeID: "d1b"}},
 	} {
 		fake.runParticipants = rows
-		if _, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).RunParticipants(nil, liveScope(t), suite{ScriptName: "st", WorkflowName: "snst"}); err == nil {
+		if _, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).RunParticipants(nil, liveScope(t), pipeline.PhaseSNST, suite{ScriptName: "st", WorkflowName: "snst"}); err == nil {
 			t.Errorf("rows %+v accepted; want a producer-bug refusal", rows)
 		}
 	}
@@ -447,7 +448,7 @@ func TestReadTestStatusesChunksReads(t *testing.T) {
 	}
 	nodes = append(nodes, nodes[0])
 	fake := &chunkedScreentest{fakeScreentest: &fakeScreentest{testStatuses: rows}}
-	got, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), suite{ScriptName: "st", WorkflowName: "w"}, nodes)
+	got, err := newPipelineEvidence(fake, fakeHistoryModule{}, locateByName).ReadTestStatuses(nil, liveScope(t), pipeline.PhaseSNST, suite{ScriptName: "st", WorkflowName: "w"}, nodes)
 	if err != nil {
 		t.Fatalf("ReadTestStatuses: %v", err)
 	}

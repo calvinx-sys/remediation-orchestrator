@@ -513,7 +513,7 @@ func (l *screenTestBatchLauncher) launch(ctx context.Context, args launchScreenT
 		phaseConfigs = append(phaseConfigs, *phaseConfig)
 	}
 	if req.PhaseName != "" {
-		// the suite names the run's phase without renaming the shared preset
+		// the dispatch phase name names the run's phase without renaming the shared preset
 		if len(phaseConfigs) != 1 {
 			return fail("phase name %q needs one registered phase, found %d", req.PhaseName, len(phaseConfigs))
 		}

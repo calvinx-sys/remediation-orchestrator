@@ -439,7 +439,7 @@ func (ui *noderegistryUI) createNoderegistryNodeTable() (*htmlutil.Table, error)
 					identifiers := value.(map[string]*SystemNodeIdentifier)
 					var badges []string
 					for system, identifier := range wfutil.Iterate[string, *SystemNodeIdentifier](identifiers) {
-						badge := fmt.Sprintf(`<maestro-system-node-id-tag system="%s" node-id="%s"></maestro-system-node-id-tag> `, system, identifier.SystemNodeID)
+						badge := fmt.Sprintf(`<maestro-system-node-id-tag system="%s" node-id="%s"></maestro-system-node-id-tag> `, html.EscapeString(system), html.EscapeString(identifier.SystemNodeID))
 						badges = append(badges, badge)
 					}
 					return template.HTML(strings.Join(badges, ""))

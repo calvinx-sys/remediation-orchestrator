@@ -4,7 +4,6 @@
 package touchless
 
 import (
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -50,69 +49,48 @@ func TestDispatchSuiteIdentityPreservesLegacyNames(t *testing.T) {
 func TestDispatchSuitesKeepIndependentTickSnapshots(t *testing.T) {
 	cluster := newFakeCluster()
 	module := New(cluster.deps())
-	smoke, full := sharedValidatorTest("smoke"), sharedValidatorTest("full")
+	// two phases' dispatch suites on one validator, read in one tick
+	snst, mnst := sharedValidatorTest("SNST"), sharedValidatorTest("MNST")
 	nodes := []NodeRef{{Hostname: "node-a", DatacenterNodeID: "registry-a"}}
-	cluster.withTestStatus(smoke.name(), "registry-a", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
+	cluster.withTestStatus(snst.name(), "registry-a", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
 	tick := &TickContext{
 		scope: liveScope(t),
 		deps:  cluster.deps(),
 		memo:  tickMemo{testStatuses: map[string]*testStatusMemo{}},
 	}
-	reads, err := module.phaseEvidenceRaw(nil, tick, []suite{smoke, full}, nodes)
-	if err != nil {
-		t.Fatal(err)
+	read := func(tick *TickContext, test suite) testRead {
+		t.Helper()
+		reads, err := module.phaseEvidenceRaw(nil, tick, pipeline.PhaseType(test.SuiteName), []suite{test}, nodes)
+		if err != nil || len(reads) != 1 {
+			t.Fatalf("read %s = %+v, error = %v", test.SuiteName, reads, err)
+		}
+		return reads[0]
 	}
-	if len(reads) != 2 || reads[0].Statuses["registry-a"].LatestEvent != EventPassed || len(reads[1].Statuses) != 0 {
-		t.Fatalf("reads = %+v, want smoke passed and full unrun", reads)
+	snstRead, mnstRead := read(tick, snst), read(tick, mnst)
+	if snstRead.Statuses["registry-a"].LatestEvent != EventPassed || len(mnstRead.Statuses) != 0 {
+		t.Fatalf("reads = %+v, %+v; want SNST passed and MNST unrun", snstRead, mnstRead)
 	}
 	if len(cluster.statusReads) != 2 || len(tick.memo.testStatuses) != 2 {
 		t.Fatalf("reads = %v, memo entries = %d; want an independent snapshot per suite", cluster.statusReads, len(tick.memo.testStatuses))
 	}
-	phase := phaseSpec{Name: pipeline.PhaseMNST, MaxTestRuns: 3}
-	snapshots, err := planPhaseEvidence(phase, nodes, reads, nil, failureRoute{}, nil)
-	if err != nil {
-		t.Fatal(err)
+	if testNeedsRun(snst, snstRead.Statuses, nodes, 3) || !testNeedsRun(mnst, mnstRead.Statuses, nodes, 3) {
+		t.Fatal("want only the unrun MNST suite to need a launch")
 	}
-	if len(snapshots) != 1 || snapshots[0].LatestEvent == EventPassed {
-		t.Fatalf("snapshots = %+v, want the unrun suite to prevent a combined pass", snapshots)
-	}
-	if testNeedsRun(smoke, reads[0].Statuses, nodes, 3) || !testNeedsRun(full, reads[1].Statuses, nodes, 3) {
-		t.Fatal("want only the unrun full suite to need a launch")
-	}
-	cluster.withTestStatus(full.name(), "registry-a", nodeTestStatus{LatestEvent: EventFailed, NumberOfRuns: 3})
-	within, err := module.phaseEvidenceRaw(nil, tick, []suite{full}, nodes)
-	if err != nil || len(within) != 1 || len(within[0].Statuses) != 0 || len(cluster.statusReads) != 2 {
-		t.Fatalf("same-tick reads = %+v, error = %v; want the original unrun snapshot without another read", within, err)
+	cluster.withTestStatus(mnst.name(), "registry-a", nodeTestStatus{LatestEvent: EventFailed, NumberOfRuns: 3})
+	if within := read(tick, mnst); len(within.Statuses) != 0 || len(cluster.statusReads) != 2 {
+		t.Fatalf("same-tick read = %+v; want the original unrun snapshot without another read", within)
 	}
 	nextTick := &TickContext{scope: liveScope(t), deps: cluster.deps(), memo: tickMemo{testStatuses: map[string]*testStatusMemo{}}}
-	next, err := module.phaseEvidenceRaw(nil, nextTick, []suite{smoke, full}, nodes)
-	if err != nil || len(next) != 2 || next[1].Statuses["registry-a"].NumberOfRuns != 3 || next[0].Statuses["registry-a"].NumberOfRuns != 1 {
-		t.Fatalf("next-tick reads = %+v, error = %v; want independent refreshed attempt counts", next, err)
+	if next := read(nextTick, mnst); next.Statuses["registry-a"].NumberOfRuns != 3 {
+		t.Fatalf("next-tick MNST read = %+v; want its refreshed attempt count", next)
 	}
-}
-
-func TestDispatchPlanningKeepsOnlyTheOwedSuite(t *testing.T) {
-	smoke, full := sharedValidatorTest("smoke"), sharedValidatorTest("full")
-	for _, combine := range []int{1, 2} {
-		t.Run(fmt.Sprintf("combine_%d", combine), func(t *testing.T) {
-			phase := phaseSpec{Name: pipeline.PhaseMNST, LaunchMode: pipeline.LaunchModeAvailable, LaunchCombine: combine, LaunchUnit: groupingUnitDomain}
-			due := map[string]*dueLaunches{
-				"group-a": {cohort: []NodeRef{{Hostname: "node-a", DatacenterNodeID: "registry-a"}}, testNames: map[string]bool{full.name(): true}},
-				"group-b": {cohort: []NodeRef{{Hostname: "node-b", DatacenterNodeID: "registry-b"}}, testNames: map[string]bool{full.name(): true}},
-			}
-			batch, err := planDispatch(phase, []suite{smoke, full}, []string{"group-a", "group-b"}, []string{"group-a", "group-b"}, due, 0)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if len(batch.actions) != 1 || batch.actions[0].SuiteName != full.SuiteName || batch.actions[0].testName() != full.name() {
-				t.Fatalf("actions = %+v, want only full with the same identity as its evidence", batch.actions)
-			}
-		})
+	if next := read(nextTick, snst); next.Statuses["registry-a"].NumberOfRuns != 1 {
+		t.Fatalf("next-tick SNST read = %+v; want its own attempt count", next)
 	}
 }
 
 func TestDispatchWorkflowNamingUsesSuiteAndPreservesRecordedNames(t *testing.T) {
-	suites := []string{"smoke", "full", "smoke"}
+	suites := []string{"SNST", "MNST", "SNST"}
 	run := func(runID string, legacyNaming bool) []startCall {
 		t.Helper()
 		module := &fakeScreentest{declaredLaunchArgs: map[testIdentity][]string{
@@ -127,10 +105,11 @@ func TestDispatchWorkflowNamingUsesSuiteAndPreservesRecordedNames(t *testing.T) 
 			workflow.GetInfo(ctx).WorkflowExecution.RunID = runID
 			for _, suiteName := range suites {
 				test := sharedValidatorTest(suiteName)
-				if err := launcher.ResolveTests(ctx, pipeline.PhaseSNST, []suite{test}); err != nil {
+				if err := launcher.ResolveTests(ctx, pipeline.PhaseType(suiteName), []suite{test}); err != nil {
 					return err
 				}
 				req := launchRequest()
+				req.Phase = pipeline.PhaseType(suiteName)
 				req.TestScriptName, req.TestWorkflowName = test.ScriptName, test.WorkflowName
 				req.SuiteName, req.Invocations = test.SuiteName, test.Invocations
 				if _, err := launcher.Launch(ctx, liveScope(t), req); err != nil {
@@ -165,9 +144,9 @@ func TestDispatchWorkflowNamingUsesSuiteAndPreservesRecordedNames(t *testing.T) 
 	}
 }
 
-// suites sharing a validator are unique by (script, workflow, suite) under
-// dispatch, which records the suite as the run's phase name, and by
-// (script, workflow) otherwise, whose runs record no suite to read apart by;
+// suites sharing a validator are unique by (script, workflow, phase) under
+// dispatch, which records the phase as the run's phase name, and by
+// (script, workflow) otherwise, whose runs record no phase to read apart by;
 // one validator never serves both kinds
 func TestSharedValidatorUniquenessFollowsEvidenceIdentity(t *testing.T) {
 	plain := func(suiteName string) suite {
@@ -177,22 +156,21 @@ func TestSharedValidatorUniquenessFollowsEvidenceIdentity(t *testing.T) {
 		phases          []phaseSpec
 		phaseSuiteNames [][]string
 	}{
-		{[]phaseSpec{{Name: pipeline.PhaseSNST}}, [][]string{{"smoke", "full"}}},
-		{[]phaseSpec{{Name: pipeline.PhaseSNST}, {Name: pipeline.PhaseMNST}}, [][]string{{"smoke"}, {"full"}}},
+		{[]phaseSpec{{Name: pipeline.PhaseSNST}, {Name: pipeline.PhaseMNST}}, [][]string{{"SNST"}, {"MNST"}}},
 	} {
-		dispatch := map[string]suite{"smoke": sharedValidatorTest("smoke"), "full": sharedValidatorTest("full")}
+		dispatch := map[string]suite{"SNST": sharedValidatorTest("SNST"), "MNST": sharedValidatorTest("MNST")}
 		if err := validateSuiteCoverage("example", layout.phases, layout.phaseSuiteNames, dispatch); err != nil {
 			t.Errorf("dispatch suites = %v: %v; want suites sharing a dispatch validator accepted", layout.phaseSuiteNames, err)
 		}
-		shared := map[string]suite{"smoke": plain("smoke"), "full": plain("full")}
+		shared := map[string]suite{"SNST": plain("SNST"), "MNST": plain("MNST")}
 		if err := validateSuiteCoverage("example", layout.phases, layout.phaseSuiteNames, shared); err == nil {
 			t.Errorf("plain suites = %v: want a shared non-dispatch validator refused", layout.phaseSuiteNames)
 		}
 		// a non-dispatch read has no phase filter, so it would count the
 		// dispatch suite's runs; refused whichever suite comes first
 		for _, mixed := range []map[string]suite{
-			{"smoke": sharedValidatorTest("smoke"), "full": plain("full")},
-			{"smoke": plain("smoke"), "full": sharedValidatorTest("full")},
+			{"SNST": sharedValidatorTest("SNST"), "MNST": plain("MNST")},
+			{"SNST": plain("SNST"), "MNST": sharedValidatorTest("MNST")},
 		} {
 			err := validateSuiteCoverage("example", layout.phases, layout.phaseSuiteNames, mixed)
 			if err == nil || !strings.Contains(err.Error(), "needs its validator to itself") {
@@ -208,6 +186,19 @@ func TestDispatchLaunchRequiresSuiteIdentity(t *testing.T) {
 		req.SuiteName, req.Invocations = suiteName, sharedValidatorTest("smoke").Invocations
 		if err := validateLaunchRequest(req); err == nil || !strings.Contains(err.Error(), "names no suite") {
 			t.Errorf("suite %q: error = %v, want an unscoped dispatch refused", suiteName, err)
+		}
+	}
+}
+
+// a planned launch's identity is its suite's evidence identity, or paired
+// planning would dispatch a different suite from the one whose evidence is due
+func TestPlannedLaunchIdentityMatchesItsSuite(t *testing.T) {
+	t.Parallel()
+	for _, test := range []suite{sharedValidatorTest("BURN"), {SuiteName: "SNST", ScriptName: "st", WorkflowName: "snst"}} {
+		action := newLaunchAction(pipeline.PhaseSNST, groupingUnitDomain, []NodeRef{{Hostname: "n1", DatacenterNodeID: "d-n1"}},
+			test.ScriptName, test.WorkflowName, test.SuiteName, "dom1", 1, 0, nil, nil, test.Invocations)
+		if action.testName() != test.name() {
+			t.Errorf("action identity = %q, want its suite's %q", action.testName(), test.name())
 		}
 	}
 }

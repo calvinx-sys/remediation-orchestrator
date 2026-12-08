@@ -2393,7 +2393,7 @@ func (m *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.StarDi
 				{Name: "pipeline_script_name", Doc: "The name of the script containing the pipeline workflow that resets are scoped to. Required when apply_resets=True.", Optional: true, Default: ""},
 				{Name: "pipeline_entrypoint_name", Doc: "The entrypoint name of the pipeline workflow that resets are scoped to. Required when apply_resets=True.", Optional: true, Default: ""},
 				{Name: "verdict_event_types", Doc: "Optional list of event types (PASSED, FAILED, RUNNING, UNKNOWN, SKIPPED, CANCELED) considered a verdict. When set, populates verdict_event_type/verdict_occurred_at on the returned status with the latest event of one of these types, computed alongside the raw event_type/occurred_at fields in the same read. Ignored on the legacy replay branches.", Optional: true, Default: []string{}},
-				{Name: "phase_name", Doc: "Optional exact recorded phase name. Dispatch pipeline runs use the spec suite name. Empty string leaves phase selection unrestricted.", Optional: true, Default: ""},
+				{Name: "phase_name", Doc: "Optional exact recorded phase name. Touchless pipeline dispatch runs record the pipeline phase's name. Empty string leaves phase selection unrestricted.", Optional: true, Default: ""},
 			},
 			[]scriptrt.Return{
 				{Name: "statuses", Doc: "The latest screen test status for each node"},
@@ -2543,7 +2543,7 @@ func (m *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.StarDi
 				{Name: "hostname", Doc: "Any hostname in the target domain. The topology provider expands this to the domain's membership, or the rack's when rack_name is set."},
 				{Name: "node_subset", Doc: "Optional list of hostnames to restrict the reset to, within the domain, or the rack when rack_name is set. When set, every listed hostname must resolve in the node registry or the reset fails.", Optional: true, Default: []string{}},
 				{Name: "rack_name", Doc: "Optional rack within the domain. When set, the reset covers that rack's nodes alone (node_subset then narrows within the rack) and the markers name the rack; a rack with no nodes in the domain is refused.", Optional: true, Default: ""},
-				{Name: "suite_name", Doc: "Optional pipeline suite whose dispatch invocations ran the test. When set, the reset applies only to history recorded under that suite name, and get_status sees it only when called with phase_name set to that suite; a target with no history under that suite is refused. When empty, the reset applies to the test in every phase.", Optional: true, Default: ""},
+				{Name: "suite_name", Doc: "Optional recorded phase name to scope the reset to, matched exactly after trimming against the phase name the test's history recorded. Touchless pipeline dispatch runs record the pipeline phase's name (e.g. SNST), so pass the phase name to reset those runs; other runs record the name of the screen test phase that ran them. When set, the reset applies only to history recorded under that phase name, get_status with apply_resets=True sees the cutoff only when called with phase_name set to the same value, and a target with no history under that phase name is refused. When empty, the reset applies to the test whatever phase name its history recorded.", Optional: true, Default: ""},
 			},
 			[]scriptrt.Return{
 				{Name: "result", Doc: "Reset result with domain_name, reset_hostnames, skipped, and reset_at."},
@@ -3899,7 +3899,7 @@ func (m *Module) startScreenTestInWorkflow(ctx workflow.Context, scriptName, wor
 	}
 	postgresBound := postgresWorkflowIDBoundInWorkflow(ctx)
 	if naming.PipelineName != "" {
-		// Dispatch skips node suffixes, but its suite name and tenant prefix
+		// Dispatch skips node suffixes, but its phase name and tenant prefix
 		// still need the final ID bound that the node-suffix path provides.
 		workflowID = ClampWorkflowID(workflowID, workflowIDLengthLimit(postgresBound))
 	}

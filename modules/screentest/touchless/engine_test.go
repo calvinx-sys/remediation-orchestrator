@@ -224,7 +224,7 @@ func TestResolveSpecParsesTheSpec(t *testing.T) {
 	// still a parse-time refusal, not an identity one
 	broken := engineRootDict()
 	broken["phases"].([]any)[0].(map[string]any)["suites"] = []any{"no_such_suite"}
-	if _, err := module.resolveSpec(broken); err == nil || !strings.Contains(err.Error(), "no_such_suite") {
+	if _, err := module.resolveSpec(broken); err == nil || !strings.Contains(err.Error(), "NO_SUCH_SUITE") {
 		t.Errorf("unresolvable suite reference = %v, want a parse-time refusal naming it", err)
 	}
 }

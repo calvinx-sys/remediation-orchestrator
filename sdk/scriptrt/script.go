@@ -6,6 +6,8 @@ package scriptrt
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"time"
 
 	"github.com/google/uuid"
@@ -24,6 +26,23 @@ type Script struct {
 	ArchivedBy     string     `json:"archived_by,omitempty"` // User who archived/deleted the script (empty if unknown)
 	TenantUUID     uuid.UUID  `json:"tenant_uuid"`           // Tenant that owns this script
 } //@name Script
+
+// UnmarshalJSONFrom decodes a script with the caller's decoder, so options
+// such as rejecting unknown fields still apply, then shares its Contents with
+// earlier decodes of the same text. Workflow runs get their scripts as decoded
+// activity results, so this is where each cached run would otherwise get its
+// own copy of the text. Decoding differs from the default in three ways:
+// errors name plainScript as their root type, plain encoding/json validates
+// each Script once more, and a struct that embeds Script decodes only the
+// fields of Script.
+func (s *Script) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	type plainScript Script
+	if err := jsonv2.UnmarshalDecode(dec, (*plainScript)(s)); err != nil {
+		return err
+	}
+	s.Contents = sharedTexts.intern(s.Contents)
+	return nil
+}
 
 func ContentsToHash(contents string) string {
 	hasher := sha256.New()

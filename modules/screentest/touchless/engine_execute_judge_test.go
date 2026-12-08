@@ -359,56 +359,6 @@ func TestExecuteTestRoundsRecordsWithheldGroupObservations(t *testing.T) {
 	}
 }
 
-// graduating with an advisory test that never ran is visible, never gating
-
-func TestExecuteTestRoundsFlagsUnrunAdvisoryGraduations(t *testing.T) {
-	root := engineRootDict()
-	root["suites"].(map[string]any)["snst_advisory"] = map[string]any{"script_name": "st", "workflow_name": "snst_advisory", "advisory_on_failure": true}
-	root["phases"].([]any)[0].(map[string]any)["suites"] = []any{"snst", "snst_advisory"}
-	cluster := newFakeCluster().
-		withTestStatus("st/snst", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/snst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/snst_advisory", "d-n2", nodeTestStatus{LatestEvent: EventFailed, NumberOfRuns: 1})
-	module := New(cluster.deps())
-	spec, err := module.resolveSpec(root)
-	if err != nil {
-		t.Fatalf("resolveSpec: %v", err)
-	}
-	phase, err := spec.phaseByName("SNST")
-	if err != nil {
-		t.Fatalf("phaseByName: %v", err)
-	}
-	_, conditions, err := module.executeTestRounds(nil, mustTick(t, module, spec), phase, engineDiscovery("n1", "n2"), engineSelect(2, "n1", "n2"))
-	if err != nil {
-		t.Fatalf("executeTestRounds: %v", err)
-	}
-	flagged := conditionsByKind(conditions, conditionAdvisoryUnrun)
-	if len(flagged) != 1 || flagged[0].Clearing() {
-		t.Fatalf("conditions = %+v, want the unrun advisory test raised", flagged)
-	}
-	if len(flagged[0].Hostnames) != 1 || !strings.Contains(flagged[0].Hostnames[0], "n1") {
-		t.Errorf("raise = %+v, want it naming n1's unrun advisory test only: n2's advisory test ran (its failure is advisory, not unrun)", flagged[0])
-	}
-
-	// a clean graduation owes no clear: advisory_unrun is data-only
-	clean := newFakeCluster().
-		withTestStatus("st/snst", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/snst_advisory", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/snst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/snst_advisory", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
-	module = New(clean.deps())
-	if spec, err = module.resolveSpec(root); err != nil {
-		t.Fatalf("resolveSpec: %v", err)
-	}
-	_, conditions, err = module.executeTestRounds(nil, mustTick(t, module, spec), phase, engineDiscovery("n1", "n2"), engineSelect(2, "n1", "n2"))
-	if err != nil {
-		t.Fatalf("executeTestRounds: %v", err)
-	}
-	if unexpected := conditionsByKind(conditions, conditionAdvisoryUnrun); len(unexpected) != 0 {
-		t.Errorf("conditions = %+v, want no advisory-test condition on a clean graduation: data-only has no clear to send", unexpected)
-	}
-}
-
 // evidence says pass, live state says broken: the move waits for a human —
 // and exhausted evidence still routes, because routing is evidence-driven
 
@@ -1642,73 +1592,6 @@ func TestExecuteTestRoundsNeverLaunchesOnAMemberDispatchedThisTick(t *testing.T)
 	launched := cluster.launched()
 	if slices.Contains(launched, "n2") || !slices.Contains(launched, "n1") {
 		t.Errorf("launched %v, want n1 alone: n2 already has its dispatch", launched)
-	}
-}
-
-// engineTwoTestCreditDict is engineCreditDict with a second required SNST
-// test, the shape a cancel beside an exhaustion needs
-func engineTwoTestCreditDict() map[string]any {
-	raw := engineCreditDict()
-	raw["suites"].(map[string]any)["snst2"] = map[string]any{"script_name": "st", "workflow_name": "snst2"}
-	raw["phases"].([]any)[0].(map[string]any)["suites"] = []any{"snst", "snst2"}
-	return raw
-}
-
-// a routed exhaustion outranks a sibling test's cancel, as coming outranks
-// parked: n1 leaves through the failure route instead of parking for review
-func TestExecuteTestRoundsRoutesAnExhaustionBesideACanceledTest(t *testing.T) {
-	cluster := newFakeCluster().
-		withTestStatus("st/snst", "d-n1", nodeTestStatus{LatestEvent: EventFailed, NumberOfRuns: 2}).
-		withTestStatus("st/snst2", "d-n1", nodeTestStatus{LatestEvent: EventCanceled, NumberOfRuns: 1}).
-		withTestStatus("st/snst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/snst2", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
-	module := New(cluster.deps())
-	spec, err := module.resolveSpec(engineTwoTestCreditDict())
-	if err != nil {
-		t.Fatalf("resolveSpec: %v", err)
-	}
-	snst, err := spec.phaseByName("SNST")
-	if err != nil {
-		t.Fatalf("phaseByName: %v", err)
-	}
-	outcome, _, err := module.executeTestRounds(nil, mustTick(t, module, spec), snst, engineDiscovery("n1", "n2"), engineSelect(2, "n1", "n2"))
-	if err != nil {
-		t.Fatalf("executeTestRounds: %v", err)
-	}
-	if outcome.RoutedOut["n1"] != "breakfix" || len(outcome.Canceled) != 0 {
-		t.Errorf("routed = %v canceled = %v, want n1 routed to breakfix, not parked on its cancel", outcome.RoutedOut, outcome.Canceled)
-	}
-}
-
-// a return opens a new attempt for a test canceled before it: after a
-// credited return, n1's canceled sibling test launches again instead of
-// parking the node
-func TestExecuteTestRoundsRerunsACancelOlderThanTheReturn(t *testing.T) {
-	failedAt := time.Unix(1000, 0)
-	cluster := newFakeCluster().
-		withTestStatus("st/snst", "d-n1", nodeTestStatus{LatestEvent: EventFailed, LastEventAt: failedAt, NumberOfRuns: 2}).
-		withTestStatus("st/snst2", "d-n1", nodeTestStatus{LatestEvent: EventCanceled, LastEventAt: failedAt.Add(-time.Minute), NumberOfRuns: 1}).
-		withTestStatus("st/snst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/snst2", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
-	cluster.remediationByHostname = map[string]remediationEvents{"n1": {ExitedAt: failedAt.Add(time.Hour)}}
-	module := New(cluster.deps())
-	spec, err := module.resolveSpec(engineTwoTestCreditDict())
-	if err != nil {
-		t.Fatalf("resolveSpec: %v", err)
-	}
-	snst, err := spec.phaseByName("SNST")
-	if err != nil {
-		t.Fatalf("phaseByName: %v", err)
-	}
-	outcome, _, err := module.executeTestRounds(nil, mustTick(t, module, spec), snst, engineDiscovery("n1", "n2"), engineSelect(2, "n1", "n2"))
-	if err != nil {
-		t.Fatalf("executeTestRounds: %v", err)
-	}
-	if len(outcome.Canceled) != 0 {
-		t.Errorf("canceled = %v, want the pre-return cancel no longer parking n1", outcome.Canceled)
-	}
-	if !slices.Contains(cluster.calls, "launch:n1,n2:st/snst2") || slices.Contains(cluster.calls, "launch:n1,n2:st/snst") {
-		t.Errorf("calls = %v, want only the canceled test relaunched, the credited one settled", cluster.calls)
 	}
 }
 

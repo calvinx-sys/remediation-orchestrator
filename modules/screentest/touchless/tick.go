@@ -348,7 +348,7 @@ func (m *Module) beginTick(ctx workflow.Context, spec *pipelineSpec, scope pipel
 	tick.repairingHoldsChange = changeVersion(ctx, repairingHoldsChangeID) != workflow.DefaultVersion
 	for _, phase := range spec.Phases {
 		for _, test := range phase.Suites {
-			participants, readErr := tick.deps.Evidence.RunParticipants(ctx, tick.scope, test)
+			participants, readErr := tick.deps.Evidence.RunParticipants(ctx, tick.scope, phase.Name, test)
 			if readErr != nil {
 				return nil, readErr
 			}
@@ -479,7 +479,7 @@ func (m *Module) retestMarksFor(ctx workflow.Context, tick *TickContext, phase p
 // tick from the memo, so every consumer sees the same snapshot
 //
 //workflowcheck:ignore the map range only copies into a keyed map; no order is observable
-func (m *Module) phaseEvidenceRaw(ctx workflow.Context, tick *TickContext, tests []suite, nodes []NodeRef) ([]testRead, error) {
+func (m *Module) phaseEvidenceRaw(ctx workflow.Context, tick *TickContext, phase pipeline.PhaseType, tests []suite, nodes []NodeRef) ([]testRead, error) {
 	reads := make([]testRead, 0, len(tests))
 	for _, test := range tests {
 		memo := tick.memo.testStatuses[test.name()]
@@ -497,7 +497,7 @@ func (m *Module) phaseEvidenceRaw(ctx workflow.Context, tick *TickContext, tests
 			}
 		}
 		if len(missing) > 0 {
-			statuses, err := tick.deps.Evidence.ReadTestStatuses(ctx, tick.scope, test, missing)
+			statuses, err := tick.deps.Evidence.ReadTestStatuses(ctx, tick.scope, phase, test, missing)
 			if err != nil {
 				return nil, err
 			}
@@ -521,7 +521,7 @@ func (m *Module) readPhaseSnapshots(ctx workflow.Context, tick *TickContext, pha
 			return folded.reads, snapshots, nil
 		}
 	}
-	reads, err := m.phaseEvidenceRaw(ctx, tick, phase.Suites, members)
+	reads, err := m.phaseEvidenceRaw(ctx, tick, phase.Name, phase.Suites, members)
 	if err != nil {
 		return nil, nil, err
 	}

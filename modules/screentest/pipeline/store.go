@@ -106,10 +106,10 @@ var ErrResetValidation = errors.New("reset validation failed")
 
 // ResetTest names one screen test a reset clears. WorkflowName may be given with or without
 // the screen test entrypoint prefix; the reset normalizes it before matching history or
-// writing the cutoff. SuiteName, when set, is the suite whose runs the reset clears; it is
-// matched against the history phase_name, since each dispatch suite runs as its own phase named
-// after the suite. The cutoff then applies to that suite alone, since several suites can share
-// one validator
+// writing the cutoff. SuiteName, when set, is the recorded phase name whose runs the reset
+// clears; it is matched exactly against the history phase_name, which for a touchless dispatch
+// run is its pipeline phase's name. The cutoff then applies to that phase alone, since several
+// phases can share one validator
 type ResetTest struct {
 	ScriptName   string
 	WorkflowName string

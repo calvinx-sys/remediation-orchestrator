@@ -108,9 +108,9 @@ func (l *screentestLauncher) Launch(ctx workflow.Context, scope pipeline.Resolve
 		return nil, err
 	}
 	var launchArgsFor pipeline.LaunchArgsFor
-	var phaseName, workflowIDPipelineName string
+	var workflowIDPipelineName string
+	phaseName := recordedPhaseName(req.Phase, req.suite())
 	if len(req.Invocations) > 0 {
-		phaseName = req.SuiteName
 		l.dispatchLaunchSequence++
 		launchSequence := l.dispatchLaunchSequence
 		if workflow.GetVersion(ctx, dispatchWorkflowNamingChangeID, workflow.DefaultVersion, 1) != workflow.DefaultVersion {
@@ -206,11 +206,10 @@ func (l *screentestLauncher) LaunchAll(ctx workflow.Context, scope pipeline.Reso
 			ScriptName: req.TestScriptName, WorkflowName: req.TestWorkflowName,
 			Hostnames: hostnamesOf(req.Nodes), MinLaunchable: req.MinLaunchable,
 			Tags: l.runTags(scope, req), MaxParallelTests: maxParallel,
-			WorkflowIDPipelineName: scope.RunSelectionTag(),
+			WorkflowIDPipelineName: scope.RunSelectionTag(), PhaseName: recordedPhaseName(req.Phase, req.suite()),
 		}
 		if len(req.Invocations) > 0 {
 			l.dispatchLaunchSequence++
-			request.PhaseName = req.SuiteName
 			request.Dispatch = &pipeline.LaunchScreenTestDispatch{
 				LaunchSequence:    l.dispatchLaunchSequence,
 				DatacenterNodeIDs: idsOf(req.Nodes),
@@ -286,7 +285,7 @@ func (l *screentestLauncher) ResetPhaseTest(ctx workflow.Context, scope pipeline
 	}
 	tests := make([]pipeline.ResetTest, 0, len(req.Tests))
 	for _, test := range req.Tests {
-		tests = append(tests, pipeline.ResetTest{ScriptName: test.ScriptName, WorkflowName: test.WorkflowName, SuiteName: test.evidencePhaseName()})
+		tests = append(tests, pipeline.ResetTest{ScriptName: test.ScriptName, WorkflowName: test.WorkflowName, SuiteName: recordedPhaseName(req.Phase, test)})
 	}
 	return l.screentest.ResetPipelineTests(ctx, pipeline.ResetPipelineTestsArgs{
 		Scope:                   scope.Scope(),

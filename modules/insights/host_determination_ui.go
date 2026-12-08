@@ -167,7 +167,7 @@ func (hp *hostDeterminationPage) getHostDeterminationTable(ticketPrefixURLMap ma
 			varsJSON, _ := json.Marshal(vars)
 			return template.HTML(fmt.Sprintf(
 				`<a nve-text="link" href="javascript:void(0)" data-dialog-id="%s" data-template-vars="%s" onclick="openIrregularityDialog(this)">%s</a>`,
-				dialogID,
+				template.HTMLEscapeString(dialogID),
 				template.HTMLEscapeString(string(varsJSON)),
 				template.HTMLEscapeString(irregType),
 			))

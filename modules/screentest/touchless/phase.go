@@ -93,8 +93,8 @@ type phaseSpec struct {
 	// know it and re-deriving it at every routing decision would mean carrying
 	// the whole phase list into a per-node function
 	NextPhaseRole string
-	// Suites are the phase's declared suites (e.g. "suites": ["mnst"]),
-	// resolved from their names, in declaration order. Resolved once at load,
+	// Suites holds the phase's one suite (e.g. "suite": "mnst"), resolved
+	// from its name, as a one-element slice. Resolved once at load,
 	// the same way NextPhaseRole is, since suite coverage is already a
 	// load-time refusal. One suite runs at one phase: evidence reads carry no
 	// pipeline phase, so a suite at two phases would read one evidence set

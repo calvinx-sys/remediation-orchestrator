@@ -16,7 +16,7 @@ type ScreenTestLaunchOptions struct {
 	MaxParallelTests int
 	LaunchArgsFor    LaunchArgsFor
 	MinLaunchable    int
-	// PhaseName is the suite name recorded as the run's phase for dispatch launches;
+	// PhaseName is the phase name recorded as the run's phase for dispatch launches;
 	// empty for non-dispatch launches.
 	PhaseName string
 	// Empty preserves the pre-suite workflow ID format for ticks recorded before suite-aware naming.

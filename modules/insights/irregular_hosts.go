@@ -204,13 +204,6 @@ func (mod *Module) checkAllHostsForIrregularities(ctx context.Context, slurmNode
 		}
 
 		// ... Should have a running workflow
-		if strings.HasPrefix(latestEvent.WorkflowID, "__test:") {
-			// For testing purposes
-			irr.Irregularity = latestEvent.WorkflowID[7:]
-			irr.ClassificationPath = "irregular.broken." + irr.Irregularity + ".test_injected"
-			result = append(result, irr)
-			continue
-		}
 		nodeWorkflowID := mostRecentWorkflowID[fuseHostname(latestEvent.ClusterID, latestEvent.Hostname)]
 		if openWorkflowsOK && !openWorkflows[nodeWorkflowID] {
 			irr.Irregularity = "NO_WORKFLOW"
@@ -303,13 +296,6 @@ func (mod *Module) checkAllHostsForIrregularities(ctx context.Context, slurmNode
 
 		// ... Should not have a running workflow
 		workflowID := mostRecentWorkflowID[fuseHostname(node.ClusterID, node.NodeID)]
-		if strings.HasPrefix(workflowID, "__test:") {
-			// For testing purposes
-			irr.Irregularity = workflowID[7:]
-			irr.ClassificationPath = "irregular.not_broken." + irr.Irregularity + ".test_injected"
-			result = append(result, irr)
-			continue
-		}
 		if openWorkflowsOK && openWorkflows[workflowID] {
 			irr.Irregularity = "RESIDUAL_WORKFLOW"
 			irr.ClassificationPath = "irregular.not_broken.RESIDUAL_WORKFLOW.open_temporal"

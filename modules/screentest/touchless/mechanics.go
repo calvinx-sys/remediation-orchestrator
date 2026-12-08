@@ -172,6 +172,11 @@ type LaunchRequest struct {
 	MinLaunchable int
 }
 
+// suite is the declared suite the request launches
+func (r LaunchRequest) suite() suite {
+	return suite{SuiteName: r.SuiteName, ScriptName: r.TestScriptName, WorkflowName: r.TestWorkflowName, Invocations: r.Invocations}
+}
+
 // LaunchOutcome reports what one dispatch did: the started run and the
 // subset that launched, or the gate's refusal naming who blocked it. Blocked
 // is structured so receipts land only on the nodes that were actually
@@ -309,7 +314,7 @@ type EvidenceCapability interface {
 	// ReadTestStatuses takes node identities, never bare hostnames: the
 	// engine already resolved each one's datacenter_node_id, and a status
 	// read must not make its own registry call to re-resolve it
-	ReadTestStatuses(ctx workflow.Context, scope pipeline.ResolvedScope, test suite, nodes []NodeRef) (map[string]nodeTestStatus, error)
+	ReadTestStatuses(ctx workflow.Context, scope pipeline.ResolvedScope, phase pipeline.PhaseType, test suite, nodes []NodeRef) (map[string]nodeTestStatus, error)
 	RecordedStories(ctx workflow.Context, scope pipeline.ResolvedScope, datacenterNodeIDs []string) (map[string]RecordedStory, error)
 	// RoutedNodes returns which of the nodes our own record last handed to
 	// breakfix, ignoring the holds written since; no story payload crosses
@@ -318,7 +323,7 @@ type EvidenceCapability interface {
 	// fleet-shaped evidence that can nominate a node no placement still
 	// holds, e.g. one that ran last week and left the cluster since.
 	// Reset epochs apply: a reset node's old runs never nominate it
-	RunParticipants(ctx workflow.Context, scope pipeline.ResolvedScope, test suite) ([]runParticipant, error)
+	RunParticipants(ctx workflow.Context, scope pipeline.ResolvedScope, phase pipeline.PhaseType, test suite) ([]runParticipant, error)
 	// RemediationEvents reads the newest breakfix-entry and breakfix-exit
 	// attestation per hostname: the one history read the on_return fold takes
 	// per tick

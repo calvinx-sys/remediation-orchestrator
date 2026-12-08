@@ -80,6 +80,48 @@ func TestHostDeterminationTicketMarkupIsText(t *testing.T) {
 	}
 }
 
+func TestHostDeterminationIrregularityDialogIDIsAttributeData(t *testing.T) {
+	irregularity := `NO_WORKFLOW" onmouseover="alert(1)`
+	page := &hostDeterminationPage{
+		determinationData: []*HostDetermination{{ClusterID: "cluster-a", Hostname: "example-node"}},
+		irregularData:     []*IrregularHost{{ClusterID: "cluster-a", Hostname: "example-node", Irregularity: irregularity}},
+	}
+	table, err := page.getHostDeterminationTable(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := table.RenderWithRequest(httptest.NewRequest("GET", "/insights/host-determination", nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc, err := html.Parse(strings.NewReader(string(rendered)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dialogIDs []string
+	var visit func(*html.Node)
+	visit = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			for _, attr := range n.Attr {
+				if attr.Key == "onmouseover" {
+					t.Errorf("irregularity injected an event handler on %s", n.Data)
+				}
+				if attr.Key == "data-dialog-id" {
+					dialogIDs = append(dialogIDs, attr.Val)
+				}
+			}
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			visit(child)
+		}
+	}
+	visit(doc)
+	want := "irregularity-dialog-" + irregularity
+	if len(dialogIDs) != 1 || dialogIDs[0] != want {
+		t.Errorf("data-dialog-id values = %q, want [%q]", dialogIDs, want)
+	}
+}
+
 func TestHostDeterminationBadgesFilterTable(t *testing.T) {
 	page := &hostDeterminationPage{
 		determinationData: []*HostDetermination{

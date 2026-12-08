@@ -646,7 +646,7 @@ func (req *createNewTenantRequest) Validate() error {
 	req.ClusterName = strings.TrimSpace(req.ClusterName)
 	req.CSP = strings.TrimSpace(req.CSP)
 	req.ClusterType = strings.TrimSpace(req.ClusterType)
-	if err := normalizeRBACConfig(req.RBAC); err != nil {
+	if err := normalizeRBACConfig(req.RBAC, false); err != nil {
 		return err
 	}
 	if err := normalizeSecretsConfig(req.Secrets); err != nil {
@@ -1290,50 +1290,51 @@ func encodeWizardEditConfigTOML(baseConfig string, clusterName, csp string, rbac
 	return serializedConfig, nil
 }
 
-func normalizeRBACConfig(cfg *tenant.RBACConfig) error {
+func normalizeRBACConfig(cfg *tenant.RBACConfig, editing bool) error {
 	if cfg == nil {
 		return nil
 	}
 	// The wizard offers an explicit choice, so an omitted default_role is a
 	// form that was not filled in rather than a deliberate setting. The TOML
 	// path accepts omission and denies, which is the safe reading there.
-	cfg.DefaultRole = strings.TrimSpace(cfg.DefaultRole)
+	// Existing subjects match claims literally, and unknown roles deny access.
+	// Trimming a stored value while editing another row can grant a different identity access.
+	if !editing {
+		cfg.DefaultRole = strings.TrimSpace(cfg.DefaultRole)
+	}
 	if _, ok := rbac.RoleByName(cfg.DefaultRole); !ok {
 		return fmt.Errorf("rbac.default_role must be one of %s", rbac.RoleNamesForError)
 	}
+	validateMapping := func(list string, index int, keyName string, key, role *string) error {
+		if !editing {
+			*key = strings.TrimSpace(*key)
+			*role = strings.TrimSpace(*role)
+		}
+		if strings.TrimSpace(*key) == "" {
+			return fmt.Errorf("rbac.%s[%d].%s is required", list, index, keyName)
+		}
+		if _, ok := rbac.RoleByName(*role); !ok {
+			return fmt.Errorf("rbac.%s[%d].role must be one of %s", list, index, rbac.RoleNamesForError)
+		}
+		return nil
+	}
 	for i := range cfg.ClientMappings {
 		m := &cfg.ClientMappings[i]
-		if err := normalizeRoleMappingEntry("client_mappings", i, "client_id", &m.ClientID, &m.Role); err != nil {
+		if err := validateMapping("client_mappings", i, "client_id", &m.ClientID, &m.Role); err != nil {
 			return err
 		}
 	}
 	for i := range cfg.GroupMappings {
 		m := &cfg.GroupMappings[i]
-		if err := normalizeRoleMappingEntry("group_mappings", i, "group", &m.Group, &m.Role); err != nil {
+		if err := validateMapping("group_mappings", i, "group", &m.Group, &m.Role); err != nil {
 			return err
 		}
 	}
 	for i := range cfg.ClaimRoleMappings {
 		m := &cfg.ClaimRoleMappings[i]
-		if err := normalizeRoleMappingEntry("role_mappings", i, "claim_role", &m.ClaimRole, &m.Role); err != nil {
+		if err := validateMapping("role_mappings", i, "claim_role", &m.ClaimRole, &m.Role); err != nil {
 			return err
 		}
-	}
-	return nil
-}
-
-// normalizeRoleMappingEntry trims and validates one [[rbac.*_mappings]]
-// entry in place. The three mapping kinds differ only in the name of the field
-// that identifies the subject, so key points at that field and keyName names
-// it in the error. Both the subject and the role are required.
-func normalizeRoleMappingEntry(list string, index int, keyName string, key, role *string) error {
-	*key = strings.TrimSpace(*key)
-	*role = strings.TrimSpace(*role)
-	if *key == "" {
-		return fmt.Errorf("rbac.%s[%d].%s is required", list, index, keyName)
-	}
-	if _, ok := rbac.RoleByName(*role); !ok {
-		return fmt.Errorf("rbac.%s[%d].role must be one of %s", list, index, rbac.RoleNamesForError)
 	}
 	return nil
 }
@@ -1408,7 +1409,7 @@ func (s *Server) handleConfigStep(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.RBAC != nil {
-		if normalizeErr := normalizeRBACConfig(req.RBAC); normalizeErr != nil {
+		if normalizeErr := normalizeRBACConfig(req.RBAC, editing); normalizeErr != nil {
 			http.Error(w, normalizeErr.Error(), http.StatusBadRequest)
 			return
 		}

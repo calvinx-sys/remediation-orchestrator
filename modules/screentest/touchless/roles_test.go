@@ -215,7 +215,7 @@ func TestParsePipelineSpecRetestScopeIgnoresEarlierPhases(t *testing.T) {
 	raw["bindings"] = testBindings([]string{"screening"}, []string{"breakfix", "healthy"})
 	raw["phases"] = []any{
 		map[string]any{
-			"name": "SNST", "role": "screening", "suites": []any{"snst", "snst_advisory"},
+			"name": "SNST", "role": "screening", "suites": []any{"snst"},
 			"grouping": map[string]any{"unit": "node"}, "launch": map[string]any{"unit": "node"}, "min_nodes": 1, "max_test_runs": 1,
 			"on_pass": map[string]any{"to": "MNST", "via": "history"},
 		},

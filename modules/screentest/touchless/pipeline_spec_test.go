@@ -19,29 +19,6 @@ func TestSpecPhaseNamedRefusesUnknownPhases(t *testing.T) {
 	}
 }
 
-// Tests is resolved at load following the phase's suite declaration order:
-// it is the order evidence reads and launches happen in
-func TestSpecPhaseTestsConcatenateInDeclarationOrder(t *testing.T) {
-	raw := rootDict()
-	raw["suites"].(map[string]any)["prep"] = map[string]any{"script_name": "st", "workflow_name": "prep"}
-	raw["phases"].([]any)[0].(map[string]any)["suites"] = []any{"prep", "snst", "snst_advisory"}
-	spec, err := parseTestSpec(raw)
-	if err != nil {
-		t.Fatalf("parsePipelineSpec: %v", err)
-	}
-	snst, err := spec.phaseByName("SNST")
-	if err != nil {
-		t.Fatalf("phaseByName: %v", err)
-	}
-	tests := snst.Suites
-	if len(tests) != 3 {
-		t.Fatalf("tests = %+v, want one test per listed suite, in order", tests)
-	}
-	if tests[0].SuiteName != "prep" || tests[1].SuiteName != "snst" || tests[2].SuiteName != "snst_advisory" {
-		t.Errorf("tests = %+v, want the phase's suite order", tests)
-	}
-}
-
 // the order is the declared passing edges, nothing else: forward reaches,
 // backward and self do not
 func TestPhaseAdvancesToFollowsDeclaredEdges(t *testing.T) {

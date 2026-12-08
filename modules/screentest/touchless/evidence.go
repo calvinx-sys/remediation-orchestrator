@@ -27,17 +27,21 @@ type suite struct {
 	// Caller tags describe launches but cannot change which evidence counts;
 	// only the pipeline's identity and recorded phase name scope the reads.
 	Tags []string
-	// Dispatch launches select their suite name on phase-scoped evidence reads; otherwise
+	// Dispatch launches select their phase name on phase-scoped evidence reads; otherwise
 	// another suite using the same validator could satisfy this test.
 	Invocations []specInvocation
 }
 
-// evidencePhaseName isolates dispatch suites sharing a validator without changing legacy reads.
-func (t suite) evidencePhaseName() string {
-	if len(t.Invocations) == 0 {
+// recordedPhaseName is the phase name a run of s at phase is recorded under,
+// the one answer every launch, evidence read and reset uses. A dispatch run is
+// recorded under its phase, so status reads, manual runs and resets name the
+// phase and dispatch suites sharing a validator read apart; a plain run
+// records none, so legacy reads stay unscoped
+func recordedPhaseName(phase pipeline.PhaseType, s suite) string {
+	if len(s.Invocations) == 0 {
 		return ""
 	}
-	return t.SuiteName
+	return string(phase)
 }
 
 // specInvocation is the part of a 3.0.0 dispatch invocation a spec can
@@ -48,11 +52,13 @@ type specInvocation struct {
 }
 
 // name keeps dispatch suites separate in tick caches and launch plans even
-// when they resolve to the same validator. Legacy evidence remains unscoped.
+// when they resolve to the same validator; the suite key is unique because
+// load refuses a suite at two phases. Legacy evidence remains unscoped.
 func (t suite) name() string {
 	name := t.validatorName()
-	if phaseName := t.evidencePhaseName(); phaseName != "" {
-		return fmt.Sprintf("%s[phase=%q]", name, phaseName)
+	if len(t.Invocations) > 0 {
+		// the label keeps its historical "phase=" form because it appears in recorded condition text
+		return fmt.Sprintf("%s[phase=%q]", name, t.SuiteName)
 	}
 	return name
 }

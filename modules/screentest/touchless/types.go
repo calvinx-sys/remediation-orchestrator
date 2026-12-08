@@ -172,8 +172,7 @@ type PlannedAction struct {
 	ToRole string
 
 	// Phase is the phase the action belongs to — a position in the pipeline
-	// graph, not a suite name: the same suite can run at different scopes as
-	// different phases
+	// graph, and the name a dispatch run records
 	Phase pipeline.PhaseType
 
 	// ActionRecord fields: the planner states the transition and the phase

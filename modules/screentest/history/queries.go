@@ -564,8 +564,8 @@ func buildHistoryEventsFilter(
 		}
 		args["pipeline_script_name"] = pipelineScriptName
 		args["pipeline_entrypoint_name"] = pipelineEntrypointName
-		// a suite-scoped cutoff belongs to the read that names that suite as its phase; a
-		// read with no phase sees only cutoffs that apply in every suite
+		// a phase-scoped cutoff belongs to the read that names that phase name; a
+		// read with no phase sees only cutoffs that apply in every phase
 		args["reset_suite_name"] = phaseName
 		resetNodeFragment := ""
 		if !allNodes {

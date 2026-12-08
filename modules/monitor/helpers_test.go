@@ -158,6 +158,46 @@ func TestHistoryFormattersKeepMarkupAsData(t *testing.T) {
 	}
 }
 
+func TestTimelineRenderersKeepEventTypeAsAttributeData(t *testing.T) {
+	eventType := `DIAGNOSED" onmouseover="alert(1)`
+	events := []*history.NodeHistory{{ID: 1, OccurredAt: time.Date(2026, time.December, 7, 0, 0, 0, 0, time.UTC), EventType: eventType}}
+	for _, tc := range []struct {
+		name   string
+		render func([]*history.NodeHistory) template.HTML
+	}{
+		{"overview", generateTimelineHTML},
+		{"node", generateExpandedTimelineHTML},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := html.Parse(strings.NewReader(string(tc.render(events))))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var gotTypes []string
+			var visit func(*html.Node)
+			visit = func(n *html.Node) {
+				if n.Type == html.ElementNode {
+					for _, attr := range n.Attr {
+						if strings.HasPrefix(attr.Key, "on") {
+							t.Errorf("unexpected event attribute %s on %s", attr.Key, n.Data)
+						}
+						if n.Data == "timeline-event" && attr.Key == "event-type" {
+							gotTypes = append(gotTypes, attr.Val)
+						}
+					}
+				}
+				for child := n.FirstChild; child != nil; child = child.NextSibling {
+					visit(child)
+				}
+			}
+			visit(doc)
+			if !reflect.DeepEqual(gotTypes, []string{eventType}) {
+				t.Errorf("event-type attributes = %q, want %q", gotTypes, []string{eventType})
+			}
+		})
+	}
+}
+
 func TestGetTicketPrefixURLMapIncludesUnprefixedProvider(t *testing.T) {
 	providerBaseURL := "https://provider.example.com/tickets/"
 	ticketMap := getTicketPrefixURLMap(&ModuleConfig{ProviderIssueBaseURL: providerBaseURL})

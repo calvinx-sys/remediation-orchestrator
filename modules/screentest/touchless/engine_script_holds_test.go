@@ -30,7 +30,6 @@ SPEC = {
     "suites": {
         "snst": {"script_name": "st", "workflow_name": "snst"},
         "mnst": {"script_name": "st", "workflow_name": "mnst"},
-        "mnst_advisory": {"script_name": "st", "workflow_name": "mnst_advisory", "advisory_on_failure": True},
         "mrst": {"script_name": "st", "workflow_name": "mrst"},
         "wlst": {"script_name": "st", "workflow_name": "wlst"},
     },
@@ -49,7 +48,7 @@ SPEC = {
         {
             "name": "MNST",
             "role": "screening",
-            "suites": ["mnst", "mnst_advisory"],
+            "suites": ["mnst"],
             "grouping": {"unit": "domain"},
             "launch": {"unit": "domain"},
             "min_nodes": 2,
@@ -163,7 +162,7 @@ func countConditionSends(sent []NotificationCondition, kind notificationConditio
 
 // The full NVL72 process, four phases with the pair-mode MRST, over nine
 // live ticks: a cap failure, a threshold override consumed on the pass it
-// admitted, an unrun-advisory graduation, pair composition, a refused
+// admitted, pair composition, a refused
 // launch, a displacement reconciled back, and the terminal exits
 func TestEngineScriptNVL72FullProcess(t *testing.T) {
 	t.Parallel()
@@ -214,21 +213,19 @@ func TestEngineScriptNVL72FullProcess(t *testing.T) {
 	if !hasCall(cluster.calls, "move:n4>breakfix") {
 		t.Fatalf("calls = %v, want n4 moved to breakfix", cluster.calls)
 	}
-	if !hasCall(cluster.calls, "launch:n1,n2:st/mnst") || !hasCall(cluster.calls, "launch:n1,n2:st/mnst_advisory") {
-		t.Fatalf("calls = %v, want MNST and its advisory test launched on dom1", cluster.calls)
+	if !hasCall(cluster.calls, "launch:n1,n2:st/mnst") {
+		t.Fatalf("calls = %v, want MNST launched on dom1", cluster.calls)
 	}
 
 	// n4 stays in breakfix, so dom2 sits short of quorum with no hold at
 	// all — a threshold override can only lower the bar, so this is the
-	// shape it admits. MNST results land for dom1 with n2's advisory test
-	// never run
+	// shape it admits. MNST results land for dom1
 	cluster.withTestStatus("st/mnst", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/mnst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/mnst_advisory", "d-n1", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
+		withTestStatus("st/mnst", "d-n2", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
 
-	// tick 3: dom1 graduates MNST through one coalesced move, n2 flagged for
-	// its unrun advisory test; MRST finds dom1 alone at the pairing table and
-	// records the wait; dom2 waits short of quorum with n4 gone
+	// tick 3: dom1 graduates MNST through one coalesced move; MRST finds dom1
+	// alone at the pairing table and records the wait; dom2 waits short of
+	// quorum with n4 gone
 	run("tick_3")
 	if !hasCall(cluster.calls, "move:n1,n2>multirack") {
 		t.Fatalf("calls = %v, want dom1's graduation coalesced into one move", cluster.calls)
@@ -239,10 +236,6 @@ func TestEngineScriptNVL72FullProcess(t *testing.T) {
 	}
 	if countSkipsWithReason(cluster.recorded, "d-n3", "1 launchable member(s) of quorum 2") != 1 {
 		t.Fatalf("recorded = %+v, want dom2's wait naming its shortfall", cluster.recorded)
-	}
-	// advisory_unrun is data-only: it stays tick data the flush never sends
-	if countConditionSends(cluster.sentConditions, conditionAdvisoryUnrun, "dom1", false) != 0 {
-		t.Fatalf("conditions = %+v, want dom1's unrun-advisory raise kept out of the notifier", cluster.sentConditions)
 	}
 
 	// an operator reviews dom2 and approves it at one node for MNST
@@ -265,8 +258,7 @@ func TestEngineScriptNVL72FullProcess(t *testing.T) {
 
 	// dom2's survivor passes MNST; the operator has approved dom2 for MRST
 	// too; one tick of platform refusals exercises the launch gate
-	cluster.withTestStatus("st/mnst", "d-n3", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1}).
-		withTestStatus("st/mnst_advisory", "d-n3", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
+	cluster.withTestStatus("st/mnst", "d-n3", nodeTestStatus{LatestEvent: EventPassed, NumberOfRuns: 1})
 	cluster.thresholdOverridesByPhase["MRST"] = map[string]thresholdOverride{"dom2": {ID: 72, MinNodes: 1}}
 	cluster.refuseLaunches = true
 

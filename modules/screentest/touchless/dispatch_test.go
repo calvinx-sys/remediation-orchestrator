@@ -113,8 +113,9 @@ func executeDispatchLaunch(t *testing.T, module *fakeScreentest, input dispatchB
 	if len(module.started) != 1 {
 		t.Fatalf("launch argument calls = %d, want 1", len(module.started))
 	}
-	if module.started[0].PhaseName != input.SuiteName {
-		t.Errorf("phase override = %q, want suite %q", module.started[0].PhaseName, input.SuiteName)
+	// the run records its phase's name, not the suite key
+	if module.started[0].PhaseName != string(action.Phase) {
+		t.Errorf("phase override = %q, want phase %q", module.started[0].PhaseName, action.Phase)
 	}
 	contract, ok := module.started[0].LaunchArgs[sharedresultstore.DispatchContractLaunchArg].(string)
 	if !ok || contract == "" {

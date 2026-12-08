@@ -57,7 +57,7 @@ func generateTimelineHTML(events []*history.NodeHistory) template.HTML {
 		fmt.Fprintf(&timelineHTML,
 			`<timeline-event timestamp="%s" event-type="%s" event-id="%d">`,
 			event.OccurredAt.Format(time.RFC3339Nano),
-			event.EventType,
+			html.EscapeString(event.EventType),
 			event.ID)
 
 		// Render tags as HTML content inside the timeline-event

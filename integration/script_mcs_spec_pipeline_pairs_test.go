@@ -216,45 +216,6 @@ screentest.validator(register_workflow(multi_rack_screen_test))
 screentest.validator(register_workflow(workload_screen_test_nemo_only))
 `
 
-// specPairsUnionEngineStarlark is the pair engine with MRST running two
-// suites: the union scenario needs partners due different MRST tests
-var specPairsUnionEngineStarlark = strings.NewReplacer(
-	`"mrst": {"script_name": "group_suite.star", "workflow_name": "multi_rack_screen_test"},`,
-	`"mrst": {"script_name": "group_suite.star", "workflow_name": "multi_rack_screen_test"},
-        "mrst_stress": {"script_name": "group_suite.star", "workflow_name": "multi_rack_stress_test"},`,
-	`"suites": ["mrst"],`,
-	`"suites": ["mrst", "mrst_stress"],`,
-).Replace(specPairsEngineStarlark)
-
-// specPairsUnionGroupSuiteExtra adds the second MRST validator beside the
-// stubs above; it fails under the cap like its sibling so the launched
-// evidence never races the scenario's post-tick assertions
-const specPairsUnionGroupSuiteExtra = `
-def multi_rack_stress_test(node_group):
-    """
-    Validate a group of nodes for the MRST stress lane; always fails under the cap.
-
-    Args:
-        node_group: screentest.NodeGroup, the group of nodes to validate.
-
-    Returns:
-        dict: containing the result of the validation
-    """
-    bad = {}
-    for node in node_group.nodes:
-        bad[node] = "synthetic failure keeping pair candidates due"
-    return {
-        "result": False,
-        "failure_reason": "synthetic failure keeping pair candidates due",
-        "failed_test": "mrst_stress_synthetic",
-        "repro_cmd": "",
-        "log_path": "",
-        "known_bad_nodes": bad,
-    }
-
-screentest.validator(register_workflow(multi_rack_stress_test))
-`
-
 func specPairsUnion(sets ...[]string) []string {
 	out := make([]string, 0)
 	for _, set := range sets {
@@ -1172,50 +1133,4 @@ func TestMCSSpecPipelinePairsExhaustedMrstPeerBlocksWlst(t *testing.T) {
 	for _, node := range domain2 {
 		expectSpecSimSkippedOnce(t, env, node, "WLST", "partner")
 	}
-}
-
-// TestMCSSpecPipelinePairsSuiteUnionLaunchesBothTests pins that pairing is
-// per phase: two domains due different MRST suites seat one pair and the pair
-// runs the due union, so both tests dispatch, each over the combined cohort.
-// Pairing per suite would instead leave each domain a partnerless waiter at
-// its own test.
-func TestMCSSpecPipelinePairsSuiteUnionLaunchesBothTests(t *testing.T) {
-	t.Parallel()
-
-	sim := newSpecPairsSim(t)
-	domain1 := addSpecSimDomain(t, sim, "nvl72rack1", specSimResMultirack, specSimMinNodes)
-	domain2 := addSpecSimDomain(t, sim, "nvl72rack2", specSimResMultirack, specSimMinNodes)
-	all := specPairsUnion(domain1, domain2)
-	env := setupSpecSimEnv(t, sim, specSimHarness{
-		config: specSimPipelineConfig(t, "screening", "multirack", "breakfix", "healthy"),
-		scripts: []specSimScript{
-			{name: specPairsEngineScript, source: specPairsUnionEngineStarlark},
-			{name: specSimNodeSuiteScript, source: specSimNodeSuiteStarlark},
-			{name: specSimGroupSuiteScript, source: specPairsGroupSuiteStarlark + specPairsUnionGroupSuiteExtra},
-		},
-	})
-	SeedRegistryNodes(t, env, all...)
-	scopeSpecSimPipeline(t, env, pipeline.PipelineEligibleNodesFilterAllObserved)
-	stress := specSimTest{script: specSimGroupSuiteScript, workflow: "multi_rack_stress_test"}
-	passedAt := time.Now().Add(-time.Hour)
-	for _, node := range all {
-		seedSpecPassedThrough(t, env, []string{node}, specSimDomainOf(node), passedAt, specSimSNST, specSimMNST)
-	}
-	// partners due different suites: rack1 owes the screen test only,
-	// rack2 owes the stress test only — both under the cap
-	for _, node := range domain1 {
-		seedSpecEvidence(t, env, screentest.E2ETouchlessPipelineTag, specSimMRST, []string{node}, "nvl72rack1", screentesthistory.EventTypeFailed, passedAt, 1)
-		seedSpecEvidence(t, env, screentest.E2ETouchlessPipelineTag, stress, []string{node}, "nvl72rack1", screentesthistory.EventTypePassed, passedAt, 1)
-	}
-	for _, node := range domain2 {
-		seedSpecEvidence(t, env, screentest.E2ETouchlessPipelineTag, specSimMRST, []string{node}, "nvl72rack2", screentesthistory.EventTypePassed, passedAt, 1)
-		seedSpecEvidence(t, env, screentest.E2ETouchlessPipelineTag, stress, []string{node}, "nvl72rack2", screentesthistory.EventTypeFailed, passedAt, 1)
-	}
-
-	// one pair, both tests: every node launches once per dispatched test.
-	// The WLST shortfalls are that very dispatch — pending work, silent
-	withheld := []string{"WLST:nvl72rack1", "WLST:nvl72rack2"}
-	specPairsRunTick(t, env, specPairsUnion(all, all), withheld, nil)
-	requireSpecPairsDispatchSets(t, specPairsNewDispatchSets(t, env, specSimMRST, map[string]bool{}), [][]string{all})
-	requireSpecPairsDispatchSets(t, specPairsNewDispatchSets(t, env, stress, map[string]bool{}), [][]string{all})
 }

@@ -29,6 +29,7 @@ import (
 
 // testClaimsMiddleware normally uses one test user. X-Test-User-Email lets
 // browser attempts isolate persisted preferences while sharing one test server.
+// X-Test-Group supplies a group claim for tenant mapping tests.
 // When defaultRole is non-empty (set via WithTestUserRole), it also resolves
 // and stores a role in the context — using the X-Test-Role header value when
 // present, falling back to defaultRole. RBACAuthorizer reads the stored role
@@ -37,6 +38,9 @@ func testClaimsMiddleware(defaultRole string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			groups := []string{}
+			if group := r.Header.Get("X-Test-Group"); group != "" {
+				groups = append(groups, group)
+			}
 			if r.Header.Get("X-Test-Site-Admin") == "true" {
 				groups = append(groups, "ui-test-site-admins")
 			}

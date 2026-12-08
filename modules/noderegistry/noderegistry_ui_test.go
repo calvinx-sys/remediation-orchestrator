@@ -677,6 +677,42 @@ func TestNodeRegistryUI_Categories(t *testing.T) {
 	}
 }
 
+func TestNodeRegistryUI_SystemNodeIDsAreEscaped(t *testing.T) {
+	ctx := context.Background()
+	pool := dbtest.NewMaestroTestDB(t)
+	t.Cleanup(pool.Close)
+
+	store := NewNodeRegistryStore(pool, nil)
+	ui := newNoderegistryUI(store, nil)
+	system := `slurm"><img src=x onerror="alert(1)">`
+	systemNodeID := `node"><script>alert(2)</script>`
+	_, err := store.SetNodeIdentifiers(ctx, SetNodeIdentifiersArgs{
+		Nodes: []*DatacenterNode{{
+			DatacenterNodeID: "node-001",
+			ClusterID:        "cluster-a",
+			Hostname:         "host-001",
+			Identifiers: map[string]*SystemNodeIdentifier{
+				system: {DatacenterNodeID: "node-001", SystemName: system, SystemNodeID: systemNodeID},
+			},
+		}},
+		SyncSource: SyncSourceDangerousInsert,
+	})
+	require.NoError(t, err)
+
+	mux := http.NewServeMux()
+	ui.registerRoutes(authz.NewAuthorizedMux(router.WithRouteTags(mux), authz.NewAllowAllAuthorizer()))
+	handler := routertest.WithContext("test-dc", "#000", staticurl.NoopProvider(), mux)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/system/noderegistry", nil))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+
+	body := rec.Body.String()
+	want := `<maestro-system-node-id-tag system="slurm&#34;&gt;&lt;img src=x onerror=&#34;alert(1)&#34;&gt;" node-id="node&#34;&gt;&lt;script&gt;alert(2)&lt;/script&gt;"></maestro-system-node-id-tag>`
+	require.Contains(t, body, want)
+	require.NotContains(t, body, `<img src=x`)
+	require.NotContains(t, body, `<script>alert(2)`)
+}
+
 func TestNodeRegistryTableProvider_RegexFilter(t *testing.T) {
 	ctx := context.Background()
 	pool := dbtest.NewMaestroTestDB(t)

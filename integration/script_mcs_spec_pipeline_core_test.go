@@ -17,7 +17,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"go.temporal.io/sdk/workflow"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/modules/history"
@@ -1280,8 +1279,11 @@ func TestMCSSpecPipelineCoreRegistryReadErrorFailsTick(t *testing.T) {
 
 // TestMCSSpecPipelineCoreSnstLaunchStaggerAcrossDomains pins launch pacing: one
 // pacing state spans the tick's per-group batches, so the second domain's
-// dispatch waits the full stagger behind the first. Temporal start timestamps
-// measure dispatch; run-record timestamps also include worker scheduling delays.
+// dispatch waits the full stagger behind the first. Temporal records a start
+// time before the start call returns, and the launcher sleeps the stagger
+// before its next start call, so the two start times are at least a stagger
+// apart. A run row's created_at is written later, by an activity of the
+// started workflow, so its scheduling delay can shrink the gap below the stagger
 func TestMCSSpecPipelineCoreSnstLaunchStaggerAcrossDomains(t *testing.T) {
 	t.Parallel()
 
@@ -1297,44 +1299,45 @@ func TestMCSSpecPipelineCoreSnstLaunchStaggerAcrossDomains(t *testing.T) {
 		t.Fatalf("tick_entry: %v", err)
 	}
 
-	rows, err := env.Pool.Query(specSimTenantContext(t), `
-        SELECT workflow_id, run_id::text AS run_id, created_at
-        FROM screentest_runs
-        WHERE tenant_uuid = @tenant_uuid AND entrypoint_name = @entrypoint_name
-        ORDER BY created_at, run_id`, pgx.NamedArgs{
-		"tenant_uuid":     tenant.DefaultTenantUUID,
-		"entrypoint_name": testnames.NormalizeTestWorkflowName(specCoreSnstWorkflow),
-	})
-	if err != nil {
-		t.Fatalf("query SNST runs: %v", err)
-	}
-	type dispatch struct {
-		WorkflowID string    `db:"workflow_id"`
-		RunID      string    `db:"run_id"`
-		CreatedAt  time.Time `db:"created_at"`
-	}
-	dispatches, err := pgx.CollectRows(rows, pgx.RowToStructByName[dispatch])
-	if err != nil {
-		t.Fatalf("collect SNST runs: %v", err)
-	}
-	if len(dispatches) != 2 {
-		t.Fatalf("SNST dispatches = %d, want one per domain", len(dispatches))
-	}
-	starts := make([]time.Time, len(dispatches))
-	for i, run := range dispatches {
-		execution := describeWorkflowRun(t, env, run.WorkflowID, run.RunID).GetWorkflowExecutionInfo()
-		started := execution.GetStartTime()
-		if started == nil || !started.IsValid() {
-			t.Fatalf("SNST run %s/%s has no valid start time", run.WorkflowID, run.RunID)
-		}
-		starts[i] = started.AsTime()
+	starts := specCoreWorkflowStartTimes(t, env, specCoreSnstWorkflow)
+	if len(starts) != 2 {
+		t.Fatalf("SNST dispatches = %d, want one per domain", len(starts))
 	}
 	slices.SortFunc(starts, func(a, b time.Time) int { return a.Compare(b) })
-	stagger := starts[1].Sub(starts[0])
-	t.Logf("SNST workflow starts %s apart; run records %s apart", stagger, dispatches[1].CreatedAt.Sub(dispatches[0].CreatedAt))
-	if stagger < time.Second {
-		t.Errorf("SNST workflow starts %s apart, want at least the 1s stagger between domains", stagger)
+	if gap := starts[1].Sub(starts[0]); gap < time.Second {
+		t.Errorf("SNST workflows started %s apart, want at least the 1s stagger between domains", gap)
 	}
+}
+
+// specCoreWorkflowStartTimes returns the Temporal start time of each run
+// recorded for the workflow
+func specCoreWorkflowStartTimes(t *testing.T, env *TestEnvironment, workflowName string) []time.Time {
+	t.Helper()
+	rows, err := env.Pool.Query(specSimTenantContext(t),
+		"SELECT workflow_id, run_id FROM screentest_runs WHERE tenant_uuid = $1 AND entrypoint_name = $2",
+		tenant.DefaultTenantUUID, testnames.NormalizeTestWorkflowName(workflowName))
+	if err != nil {
+		t.Fatalf("read %s runs: %v", workflowName, err)
+	}
+	defer rows.Close()
+	type runKey struct{ workflowID, runID string }
+	var runs []runKey
+	for rows.Next() {
+		var run runKey
+		if err := rows.Scan(&run.workflowID, &run.runID); err != nil {
+			t.Fatalf("scan %s run: %v", workflowName, err)
+		}
+		runs = append(runs, run)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read %s runs: %v", workflowName, err)
+	}
+	starts := make([]time.Time, 0, len(runs))
+	for _, run := range runs {
+		info := describeWorkflowRun(t, env, run.workflowID, run.runID).GetWorkflowExecutionInfo()
+		starts = append(starts, info.GetStartTime().AsTime())
+	}
+	return starts
 }
 
 // TestMCSSpecPipelineCoreGraduationLaunchesNextPhaseSameTick pins that with
