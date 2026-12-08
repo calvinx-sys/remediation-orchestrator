@@ -199,3 +199,73 @@ func TestHistoryEditsShareRetirementLock(t *testing.T) {
 		})
 	}
 }
+
+func TestSetBreakfixIDPreservesHostnameOwnership(t *testing.T) {
+	mod, err := NewModuleForTest(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	base := time.Now().Add(-time.Hour)
+	for _, hostname := range []string{"worker-a", "worker-b"} {
+		if err = mod.BatchInsert(ctx, []*NodeHistory{
+			{Hostname: hostname, WorkflowID: "repair", RunID: hostname, EventType: ENTERED_BREAKFIX, OccurredAt: base},
+			{Hostname: hostname, WorkflowID: "repair", RunID: hostname, EventType: ASSIGNED_TO_ENGINEER, OccurredAt: base.Add(time.Second), Tags: map[string]string{"ticket": "REVIEW-" + hostname, "resolved": "false"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(hostname string) *NodeHistory {
+		t.Helper()
+		rows, readErr := mod.retirementEvents(ctx, mod.pool, QueryConditions{Hostname: hostname, EventTypes: []string{ASSIGNED_TO_ENGINEER}})
+		if readErr != nil || len(rows) != 1 {
+			t.Fatalf("assignment: %+v, %v", rows, readErr)
+		}
+		return rows[0]
+	}
+	a, b := read("worker-a"), read("worker-b")
+	if err = mod.SetBreakfixID(ctx, b.ID, a.BreakfixID); err == nil {
+		t.Fatal("cross-host destination accepted")
+	}
+	if got := read("worker-b").BreakfixID; got != b.BreakfixID {
+		t.Fatalf("rejected move changed parent: %d", got)
+	}
+	for _, destination := range []int{a.BreakfixID, 0, 999999} {
+		if err = mod.SetBreakfixID(ctx, a.ID, destination); err != nil {
+			t.Fatalf("same-host move or clear rejected: %v", err)
+		}
+		if got := read("worker-a").BreakfixID; got != destination {
+			t.Fatalf("parent=%d, want %d", got, destination)
+		}
+	}
+	// An assignment can establish an empty destination before its entry moves.
+	// Its hostname must constrain subsequent moves just like an entry does.
+	if err = mod.SetBreakfixID(ctx, b.ID, 999999); err == nil {
+		t.Fatal("cross-host move into a destination without an entry accepted")
+	}
+}
+
+func TestSetBreakfixIDSerializesEmptyDestination(t *testing.T) {
+	mod, _, assignmentID := newResolvedRetirement(t)
+	ctx := t.Context()
+	held, err := mod.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx)
+	if err = lockHistoryEpisode(ctx, held, 999999); err != nil {
+		t.Fatal(err)
+	}
+	limited, cancel := context.WithTimeout(ctx, 250*time.Millisecond)
+	err = mod.SetBreakfixID(limited, assignmentID, 999999)
+	cancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("destination edit was not serialized: %v", err)
+	}
+	if err = held.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = mod.SetBreakfixID(ctx, assignmentID, 999999); err != nil {
+		t.Fatalf("move into an empty destination rejected after release: %v", err)
+	}
+}

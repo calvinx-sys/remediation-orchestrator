@@ -170,26 +170,27 @@ func (mod *Module) SetOccurredAt(ctx context.Context, id int, occurredAt time.Ti
 	if occurredAt.IsZero() {
 		return errors.New("zero time can't be set")
 	}
-	return mod.updateHistoryRecord(ctx, id,
+	return mod.updateHistoryRecord(ctx, id, 0,
 		`UPDATE node_history SET occurred_at=@occurred_at WHERE id=@id AND tenant_uuid=@tenant_uuid`,
 		pgx.NamedArgs{"occurred_at": occurredAt})
 }
 
 // SetBreakfixID updates the breakfix ID of the history record identified by its ID.
-// Use with caution. This is a low level function and there is no check of data integrity.
+// Destination records must have the same hostname. Zero clears membership.
+// Use with caution. This is a low level function without full integrity checks.
 // Setting an incorrect breakfix ID can put the event out of place.
 func (mod *Module) SetBreakfixID(ctx context.Context, id int, breakfixID int) (err error) {
 	if breakfixID < 0 {
 		return errors.New("expecting non-negative breakfix ID")
 	}
-	return mod.updateHistoryRecord(ctx, id,
+	return mod.updateHistoryRecord(ctx, id, breakfixID,
 		`UPDATE node_history SET breakfix_id=@breakfix_id WHERE id=@id AND tenant_uuid=@tenant_uuid`,
 		pgx.NamedArgs{"breakfix_id": breakfixID})
 }
 
 // updateHistoryRecord keeps membership and timestamp edits from invalidating
 // retirement's final snapshot or introducing a different successor mid-commit.
-func (mod *Module) updateHistoryRecord(ctx context.Context, id int, statement string, args pgx.NamedArgs) error {
+func (mod *Module) updateHistoryRecord(ctx context.Context, id, destinationBreakfixID int, statement string, args pgx.NamedArgs) error {
 	tx, err := mod.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -205,14 +206,41 @@ func (mod *Module) updateHistoryRecord(ctx context.Context, id int, statement st
 	if err != nil {
 		return err
 	}
-	if err := lockHistoryHostnames(ctx, tx, []string{hostname}); err != nil {
+	if err = lockHistoryHostnames(ctx, tx, []string{hostname}); err != nil {
 		return err
+	}
+	if destinationBreakfixID > 0 {
+		// Serialize moves into empty destinations too, so different hosts
+		// cannot both pass the destination check before either commits.
+		if err = lockHistoryEpisode(ctx, tx, destinationBreakfixID); err != nil {
+			return err
+		}
+		var mismatchedHost bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS (
+            SELECT 1 FROM node_history WHERE tenant_uuid=@tenant_uuid
+            AND breakfix_id=@breakfix_id AND hostname<>@hostname
+        )`, pgx.NamedArgs{"tenant_uuid": tenantUUID, "breakfix_id": destinationBreakfixID, "hostname": hostname}).Scan(&mismatchedHost)
+		if err != nil {
+			return err
+		}
+		if mismatchedHost {
+			return fmt.Errorf("destination episode belongs to another hostname")
+		}
 	}
 	args["id"], args["tenant_uuid"] = id, tenantUUID
 	if _, err := tx.Exec(ctx, statement, args); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func lockHistoryEpisode(ctx context.Context, pg postgresOperator, breakfixID int) error {
+	_, err := pg.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(
+		@tenant_uuid || ':history-episode:' || @breakfix_id::bigint::text, 0))`, pgx.NamedArgs{
+		"tenant_uuid": tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID).String(),
+		"breakfix_id": breakfixID,
+	})
+	return err
 }
 
 // SetClusterID updates the cluster ID of the history record identified by its ID.

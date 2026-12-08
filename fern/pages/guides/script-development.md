@@ -330,6 +330,10 @@ read locks episode rows against in-place tag changes and validates identity from
 that snapshot. A changed snapshot defers retirement so the caller can verify it
 again. Activities use the standard bounded retry policy.
 
+Membership edits reject destinations containing another hostname's records.
+Moves into empty destinations also serialize, preserving one hostname per
+episode. Same-host moves and clearing membership to zero remain supported.
+
 When a newer episode exists, the administrative exit is timestamped before its
 entry so host-level readers continue to see the newer episode as open.
 Resolution receipts keep their actual timestamps, and `created_at` records when

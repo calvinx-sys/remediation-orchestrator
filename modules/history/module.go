@@ -207,7 +207,7 @@ func (mod *Module) ToStarDict(s *scriptrt.Session, l *slog.Logger) scriptrt.Star
 			},
 		),
 		"set_breakfix_id": scriptrt.MakeStarFn(
-			"Updates the breakfix ID of the history record identified by its ID.",
+			"Updates the breakfix ID of the history record identified by its ID. Destination records must share its hostname. Zero clears membership. Full history integrity remains the caller's responsibility.",
 			[]scriptrt.Param{
 				{Name: "id", Doc: "The ID the history record."},
 				{Name: "breakfix_id", Doc: "The ID of the breakfix to set for the record."},

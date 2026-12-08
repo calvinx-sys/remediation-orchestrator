@@ -379,7 +379,7 @@ Append an administrative exit to an exact episode after its assignments resolve 
 ## set_breakfix_id
 
 <StarlarkMember signature="history.set_breakfix_id(id, breakfix_id)">
-Updates the breakfix ID of the history record identified by its ID.
+Updates the breakfix ID of the history record identified by its ID. Destination records must share its hostname. Zero clears membership. Full history integrity remains the caller's responsibility.
 
 <StarlarkParams label="Parameters">
 <StarlarkParam name="id" type="int">The ID the history record.</StarlarkParam>
