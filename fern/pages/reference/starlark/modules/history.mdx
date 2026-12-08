@@ -359,7 +359,7 @@ Records a node history event.
 ## retire_breakfix
 
 <StarlarkMember signature="history.retire_breakfix(entry_id, hostname, owner_workflow_id, owner_run_id, expected_tags, reason)">
-Append an administrative exit to an exact episode after its assignments resolve and the retiring run completes and all recorded owning runs stop. Does not resolve assignments or verify replacement hardware. The caller must verify the replacement return. Retries return already\_exited without another write. Late assignments remain independently reviewable.
+Append an administrative exit to an exact episode after its assignments resolve and the retiring run completes. Inherited owning runs must be terminal or no longer retained by Temporal. Does not resolve assignments or verify replacement hardware. The caller must verify the replacement return. The exit precedes the next episode, if present; created\_at records the append. Retries return already\_exited without another write. Late assignments remain independently reviewable.
 
 <StarlarkParams label="Parameters">
 <StarlarkParam name="entry_id" type="int">Exact ENTERED\_BREAKFIX event ID.</StarlarkParam>
@@ -371,7 +371,7 @@ Append an administrative exit to an exact episode after its assignments resolve 
 </StarlarkParams>
 
 <StarlarkParams label="Returns">
-<StarlarkParam name="status" type="string">retired, already\_exited, assignments\_pending, workflow\_pending, or history\_changed. Unknown workflow state or invalid identity raises an error.</StarlarkParam>
+<StarlarkParam name="status" type="string">retired, already\_exited, assignments\_pending, workflow\_pending, or history\_changed. Unproven completion returns workflow\_pending. Invalid identity, unavailable retiring runs, or read failures raise an error.</StarlarkParam>
 </StarlarkParams>
 
 </StarlarkMember>

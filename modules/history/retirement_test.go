@@ -14,22 +14,34 @@ import (
 	"github.com/google/uuid"
 	commonpb "go.temporal.io/api/common/v1"
 	"go.temporal.io/api/enums/v1"
+	"go.temporal.io/api/serviceerror"
 	workflowpb "go.temporal.io/api/workflow/v1"
 	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/sdk/client"
 
+	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/core"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenantcontext"
 )
 
 type retirementReader struct {
-	statuses map[string]enums.WorkflowExecutionStatus
-	status   enums.WorkflowExecutionStatus
-	err      error
-	onRead   func()
+	client.Client
+	statuses   map[string]enums.WorkflowExecutionStatus
+	errors     map[string]error
+	executions map[string]*workflowpb.WorkflowExecutionInfo
+	status     enums.WorkflowExecutionStatus
+	err        error
+	onRead     func()
 }
 
 func (r retirementReader) DescribeWorkflowExecution(_ context.Context, id, run string) (*workflowservice.DescribeWorkflowExecutionResponse, error) {
 	if r.onRead != nil {
 		r.onRead()
+	}
+	if err, found := r.errors[run]; found {
+		return nil, err
+	}
+	if info, found := r.executions[run]; found {
+		return &workflowservice.DescribeWorkflowExecutionResponse{WorkflowExecutionInfo: info}, nil
 	}
 	status := r.status
 	if override, found := r.statuses[run]; found {
@@ -176,7 +188,7 @@ func TestRetireBreakfixPreservesNewerEpisode(t *testing.T) {
 		for _, ev := range events {
 			if ev.EventType == EXITED_BREAKFIX {
 				exits++
-				if ev.BreakfixID != entry.BreakfixID || ev.Tags["machine_id"] != "original" || ev.Tags["status"] != "superseded" || ev.OccurredAt.Before(base.Add(time.Minute)) {
+				if ev.BreakfixID != entry.BreakfixID || ev.Tags["machine_id"] != "original" || ev.Tags["status"] != "superseded" || !ev.OccurredAt.Equal(base.Add(time.Minute).Add(-time.Microsecond)) {
 					t.Fatalf("wrong exit %+v", ev)
 				}
 			}
@@ -184,6 +196,18 @@ func TestRetireBreakfixPreservesNewerEpisode(t *testing.T) {
 		if (e.ID == entry.ID && exits != 1) || (e.ID != entry.ID && exits != 0) {
 			t.Fatalf("entry %d exits %d", e.ID, exits)
 		}
+	}
+	latest, latestErr := mod.LastEventsByType(ctx, []string{entry.Hostname}, []string{ENTERED_BREAKFIX, EXITED_BREAKFIX})
+	if latestErr != nil {
+		t.Fatal(latestErr)
+	}
+	byType := latest[entry.Hostname]
+	if byType[ENTERED_BREAKFIX].ID != entries[1].ID || !byType[EXITED_BREAKFIX].OccurredAt.Before(byType[ENTERED_BREAKFIX].OccurredAt) {
+		t.Fatalf("retirement looks like a return from the newer episode: %+v", byType)
+	}
+	current, currentErr := mod.CurrentBreakfixEvents(ctx, entry.Hostname)
+	if currentErr != nil || len(current) != 1 || current[0].ID != entries[1].ID {
+		t.Fatalf("newer episode no longer open: %+v, %v", current, currentErr)
 	}
 }
 
@@ -210,9 +234,42 @@ func TestRetirementAssignmentIdentity(t *testing.T) {
 	}
 }
 
+func TestRetirementDefersIndistinguishableEntries(t *testing.T) {
+	for _, gap := range []time.Duration{0, time.Microsecond} {
+		t.Run(gap.String(), func(t *testing.T) {
+			mod, args, _ := newResolvedRetirement(t)
+			entries, err := mod.retirementEvents(t.Context(), mod.pool, QueryConditions{ID: args.EntryID})
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("entry: %+v, %v", entries, err)
+			}
+			next := *entries[0]
+			next.ID, next.RunID, next.OccurredAt = 0, "replacement", next.OccurredAt.Add(gap)
+			if insertErr := mod.Insert(t.Context(), &next); insertErr != nil {
+				t.Fatal(insertErr)
+			}
+			status, retireErr := mod.retireBreakfix(t.Context(), args, retirementReader{status: enums.WORKFLOW_EXECUTION_STATUS_COMPLETED})
+			if retireErr != nil || status != "history_changed" {
+				t.Fatalf("retirement=%q, %v", status, retireErr)
+			}
+			exits, queryErr := mod.retirementEvents(t.Context(), mod.pool, QueryConditions{Hostname: args.Hostname, EventTypes: []string{EXITED_BREAKFIX}})
+			if queryErr != nil || len(exits) != 0 {
+				t.Fatalf("ambiguous chronology produced an exit: %+v, %v", exits, queryErr)
+			}
+		})
+	}
+}
+
 func TestRetirementRunProofFailsClosed(t *testing.T) {
 	ctx := t.Context()
 	events := []*NodeHistory{{ID: 1, EventType: ENTERED_BREAKFIX, WorkflowID: "repair", RunID: "original"}}
+	inherited := []*NodeHistory{{ID: 1, EventType: ENTERED_BREAKFIX, WorkflowID: "repair", RunID: "inherited"}}
+	completed := enums.WORKFLOW_EXECUTION_STATUS_COMPLETED
+	foreign := &workflowpb.WorkflowExecutionInfo{
+		Execution: &commonpb.WorkflowExecution{WorkflowId: "repair", RunId: "inherited"}, Status: completed,
+		SearchAttributes: &commonpb.SearchAttributes{IndexedFields: map[string]*commonpb.Payload{
+			core.SearchAttributeTenantUUID: {Data: []byte(fmt.Sprintf("%q", uuid.NewString()))},
+		}},
+	}
 	for _, tc := range []struct {
 		name    string
 		ctx     context.Context
@@ -223,6 +280,14 @@ func TestRetirementRunProofFailsClosed(t *testing.T) {
 	}{
 		{name: "completed", ctx: ctx, reader: retirementReader{status: enums.WORKFLOW_EXECUTION_STATUS_COMPLETED}, events: events, want: true},
 		{name: "inherited terminated entry", ctx: ctx, reader: retirementReader{status: enums.WORKFLOW_EXECUTION_STATUS_COMPLETED, statuses: map[string]enums.WorkflowExecutionStatus{"inherited": enums.WORKFLOW_EXECUTION_STATUS_TERMINATED}}, events: []*NodeHistory{{ID: 1, EventType: ENTERED_BREAKFIX, WorkflowID: "repair", RunID: "inherited"}}, want: true},
+		{name: "retained owner and expired inherited run", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"inherited": serviceerror.NewNotFound("run expired")}}, events: inherited, want: true},
+		{name: "expired retiring run", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"original": serviceerror.NewNotFound("run expired")}}, events: inherited, wantErr: true},
+		{name: "running inherited run", ctx: ctx, reader: retirementReader{status: completed, statuses: map[string]enums.WorkflowExecutionStatus{"inherited": enums.WORKFLOW_EXECUTION_STATUS_RUNNING}}, events: inherited},
+		{name: "inherited service failure", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"inherited": serviceerror.NewUnavailable("service unavailable")}}, events: inherited, wantErr: true},
+		{name: "inherited permission denied", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"inherited": serviceerror.NewPermissionDenied("access denied", "")}}, events: inherited, wantErr: true},
+		{name: "inherited wrong tenant", ctx: ctx, reader: retirementReader{status: completed, executions: map[string]*workflowpb.WorkflowExecutionInfo{"inherited": foreign}}, events: inherited, wantErr: true},
+		{name: "wrong returned run", ctx: ctx, reader: retirementReader{executions: map[string]*workflowpb.WorkflowExecutionInfo{"original": {Execution: &commonpb.WorkflowExecution{WorkflowId: "repair", RunId: "other"}, Status: completed}}}, events: events, wantErr: true},
+		{name: "missing execution info", ctx: ctx, reader: retirementReader{executions: map[string]*workflowpb.WorkflowExecutionInfo{"original": nil}}, events: events, wantErr: true},
 		{name: "continued", ctx: ctx, reader: retirementReader{status: enums.WORKFLOW_EXECUTION_STATUS_CONTINUED_AS_NEW}, events: events},
 		{name: "unknown", ctx: ctx, reader: retirementReader{}, events: events},
 		{name: "wrong tenant", ctx: tenantcontext.WithTenantUUIDInContext(ctx, uuid.NewString()), reader: retirementReader{status: enums.WORKFLOW_EXECUTION_STATUS_COMPLETED}, events: events, wantErr: true},

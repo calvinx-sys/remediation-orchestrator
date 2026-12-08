@@ -40,7 +40,7 @@ type activityFuncs struct {
 }
 
 func (mod *Module) registerActivities(temporalWorker worker.Worker) {
-	mod.fn.retireBreakfix = temporalutil.RegisterActivity(temporalWorker, "history", "retire_breakfix", mod.activityRetireBreakfix, temporalutil.Timeout{StartToClose: time.Minute, ScheduleToClose: time.Minute}, temporalutil.WithActivityMaximumAttempts(1))
+	mod.fn.retireBreakfix = temporalutil.RegisterActivity(temporalWorker, "history", "retire_breakfix", mod.activityRetireBreakfix, temporalutil.DefaultFastTimeout)
 	mod.fn.currentBreakfixEvents = temporalutil.RegisterActivity(temporalWorker, "history", "current_breakfix_events", mod.activityCurrentBreakfixEvents, temporalutil.DefaultFastTimeout)
 	mod.fn.recordHistory = temporalutil.RegisterActivity(temporalWorker, "history", "record", mod.activityRecordHistory, temporalutil.DefaultFastTimeout)
 	mod.fn.recordSeenNode = temporalutil.RegisterActivity(temporalWorker, "history", "record_seen", mod.activityRecordSeenNodes, temporalutil.DefaultFastTimeout)

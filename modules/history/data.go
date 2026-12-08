@@ -300,16 +300,45 @@ func (mod *Module) CloseBreakfix(ctx context.Context, breakfixID int, occurredAt
 	if occurredAt.IsZero() {
 		occurredAt = time.Now()
 	}
-	_, exitingEvents, err := mod.Query(ctx, QueryConditions{
+	tx, err := mod.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	filter := QueryConditions{
 		BreakfixID: breakfixID,
 		SortBy:     "occurred_at",
 		SortOrder:  "ASC",
-	})
+	}
+	exitingEvents, err := mod.query(ctx, tx, filter, false)
 	if err != nil {
 		return err
 	}
 	if len(exitingEvents) == 0 {
 		return fmt.Errorf("breakfix %d not found", breakfixID)
+	}
+	hostnames := make([]string, 0, len(exitingEvents))
+	lockedHosts := map[string]bool{}
+	for _, event := range exitingEvents {
+		hostnames = append(hostnames, event.Hostname)
+		lockedHosts[event.Hostname] = true
+	}
+	// Use the same lock order as retirement and ticket closure. Row locks
+	// additionally protect the checked tags from in-place edits until commit.
+	if err = lockHistoryHostnames(ctx, tx, hostnames); err != nil {
+		return err
+	}
+	exitingEvents, err = mod.query(ctx, tx, filter, true)
+	if err != nil {
+		return err
+	}
+	if len(exitingEvents) == 0 {
+		return fmt.Errorf("breakfix %d not found", breakfixID)
+	}
+	for _, event := range exitingEvents {
+		if !lockedHosts[event.Hostname] {
+			return fmt.Errorf("breakfix identity changed while locking")
+		}
 	}
 	latestEventTime := exitingEvents[len(exitingEvents)-1].OccurredAt
 	if occurredAt.Before(latestEventTime) {
@@ -363,8 +392,12 @@ func (mod *Module) CloseBreakfix(ctx context.Context, breakfixID int, occurredAt
 		exitedBreakfixEvent.OccurredAt = occurredAt
 		newEvents = append(newEvents, &exitedBreakfixEvent)
 	}
-	err = mod.BatchInsert(ctx, newEvents)
-	return err
+	for _, event := range newEvents {
+		if err = mod.insert(ctx, tx, event, nil); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
 }
 
 func (mod *Module) insert(ctx context.Context, pg postgresOperator, rec *NodeHistory, breakfixID *int) (err error) {

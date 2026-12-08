@@ -5,6 +5,7 @@ package history
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -13,8 +14,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"go.temporal.io/api/enums/v1"
-	"go.temporal.io/api/workflowservice/v1"
+	"go.temporal.io/api/serviceerror"
 	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/client"
 
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/core"
 	"github.com/dsx-ai-factory/remediation-orchestrator/sdk/tenant"
@@ -35,10 +37,6 @@ type retireBreakfixArgs struct {
 
 type retireBreakfixResult struct {
 	Status string
-}
-
-type retirementWorkflowReader interface {
-	DescribeWorkflowExecution(context.Context, string, string) (*workflowservice.DescribeWorkflowExecutionResponse, error)
 }
 
 func (mod *Module) activityRetireBreakfix(ctx context.Context, args retireBreakfixArgs) (*retireBreakfixResult, error) {
@@ -95,11 +93,12 @@ func retirementReady(events []*NodeHistory) string {
 	return ""
 }
 
-func retirementRunsCompleted(ctx context.Context, reader retirementWorkflowReader, events []*NodeHistory, ownerWorkflowID, ownerRunID string) (bool, error) {
+func retirementRunsCompleted(ctx context.Context, reader client.Client, events []*NodeHistory, ownerWorkflowID, ownerRunID string) (bool, error) {
 	if len(events) > 10000 {
 		return false, fmt.Errorf("retirement episode exceeds event bound")
 	}
-	events = append(slices.Clone(events), &NodeHistory{EventType: ENTERED_BREAKFIX, WorkflowID: ownerWorkflowID, RunID: ownerRunID})
+	owner := [2]string{ownerWorkflowID, ownerRunID}
+	events = append([]*NodeHistory{{EventType: ENTERED_BREAKFIX, WorkflowID: ownerWorkflowID, RunID: ownerRunID}}, events...)
 	seen := map[[2]string]bool{}
 	for _, ev := range events {
 		if ev.EventType != ENTERED_BREAKFIX && !ev.IsAssignmentEvent() && ev.EventType != AUTOMATED_REMEDIATION && ev.EventType != VALIDATION {
@@ -116,16 +115,20 @@ func retirementRunsCompleted(ctx context.Context, reader retirementWorkflowReade
 		if key[0] == "" || key[1] == "" {
 			return false, fmt.Errorf("history event %d lacks an exact owning run", ev.ID)
 		}
-		description, err := reader.DescribeWorkflowExecution(ctx, key[0], key[1])
+		info, err := core.DescribeWorkflowForTenant(ctx, reader, key[0], key[1])
 		if err != nil {
+			var notFound *serviceerror.NotFound
+			// Retention removes closed inherited runs. The retiring run still
+			// needs positive completion proof, and tenant mismatches are errors.
+			if key != owner && errors.As(err, &notFound) {
+				continue
+			}
 			return false, fmt.Errorf("describe owning run: %w", err)
 		}
-		info := description.GetWorkflowExecutionInfo()
-		if info == nil || info.GetExecution().GetWorkflowId() != key[0] || info.GetExecution().GetRunId() != key[1] ||
-			!core.WorkflowExecutionMatchesTenant(info, tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)) {
-			return false, fmt.Errorf("owning run identity or tenant does not match event %d", ev.ID)
+		if info.GetExecution().GetWorkflowId() != key[0] || info.GetExecution().GetRunId() != key[1] {
+			return false, fmt.Errorf("owning run identity does not match event %d", ev.ID)
 		}
-		if key == [2]string{ownerWorkflowID, ownerRunID} {
+		if key == owner {
 			if info.GetStatus() != enums.WORKFLOW_EXECUTION_STATUS_COMPLETED {
 				return false, nil
 			}
@@ -140,7 +143,25 @@ func retirementRunsCompleted(ctx context.Context, reader retirementWorkflowReade
 	return true, nil
 }
 
-func (mod *Module) retireBreakfix(ctx context.Context, args retireBreakfixArgs, reader retirementWorkflowReader) (string, error) {
+func retirementEntry(events []*NodeHistory, args retireBreakfixArgs) (*NodeHistory, error) {
+	for _, entry := range events {
+		if entry.ID != args.EntryID {
+			continue
+		}
+		if entry.EventType != ENTERED_BREAKFIX || entry.Hostname != args.Hostname || entry.BreakfixID <= 0 {
+			return nil, fmt.Errorf("retirement entry does not match")
+		}
+		for key, value := range args.ExpectedTags {
+			if key == "" || value == "" || entry.Tags[key] != value {
+				return nil, fmt.Errorf("retirement identity tag %q does not match", key)
+			}
+		}
+		return entry, nil
+	}
+	return nil, fmt.Errorf("retirement entry is missing from the episode")
+}
+
+func (mod *Module) retireBreakfix(ctx context.Context, args retireBreakfixArgs, reader client.Client) (string, error) {
 	if args.EntryID <= 0 || args.Hostname == "" || len(args.ExpectedTags) == 0 || args.OwnerWorkflowID == "" || args.OwnerRunID == "" || args.WorkflowID == "" || args.RunID == "" || strings.TrimSpace(args.Reason) == "" || args.OccurredAt.IsZero() {
 		return "", fmt.Errorf("retirement requires an exact entry, hostname, identity tags, reason and timestamp")
 	}
@@ -148,16 +169,15 @@ func (mod *Module) retireBreakfix(ctx context.Context, args retireBreakfixArgs, 
 	if err != nil {
 		return "", err
 	}
-	if len(entries) != 1 || entries[0].EventType != ENTERED_BREAKFIX || entries[0].Hostname != args.Hostname || entries[0].BreakfixID <= 0 {
-		return "", fmt.Errorf("retirement entry does not match")
-	}
-	entry := entries[0]
-	for key, value := range args.ExpectedTags {
-		if key == "" || value == "" || entry.Tags[key] != value {
-			return "", fmt.Errorf("retirement identity tag %q does not match", key)
-		}
+	entry, err := retirementEntry(entries, args)
+	if err != nil {
+		return "", err
 	}
 	events, err := mod.retirementEvents(ctx, mod.pool, QueryConditions{BreakfixID: entry.BreakfixID})
+	if err != nil {
+		return "", err
+	}
+	entry, err = retirementEntry(events, args)
 	if err != nil {
 		return "", err
 	}
@@ -185,15 +205,12 @@ func (mod *Module) retireBreakfix(ctx context.Context, args retireBreakfixArgs, 
 	if err = lockHistoryHostnames(ctx, tx, []string{args.Hostname}); err != nil {
 		return "", err
 	}
-	// Serializes retirement attempts for this entry without locking a newer episode.
-	var lockedID int
-	err = tx.QueryRow(ctx, `SELECT id FROM node_history WHERE id=@id AND tenant_uuid=@tenant_uuid FOR UPDATE`, pgx.NamedArgs{
-		"id": args.EntryID, "tenant_uuid": tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID),
-	}).Scan(&lockedID)
+	// Row locks also exclude in-place tag changes, which do not take the hostname lock.
+	current, err := mod.query(ctx, tx, QueryConditions{BreakfixID: entry.BreakfixID, SortBy: "occurred_at", SortOrder: "asc"}, true)
 	if err != nil {
 		return "", err
 	}
-	current, err := mod.retirementEvents(ctx, tx, QueryConditions{BreakfixID: entry.BreakfixID})
+	entry, err = retirementEntry(current, args)
 	if err != nil {
 		return "", err
 	}
@@ -208,8 +225,31 @@ func (mod *Module) retireBreakfix(ctx context.Context, args retireBreakfixArgs, 
 	if args.OccurredAt.Before(current[len(current)-1].OccurredAt) {
 		return "history_changed", nil
 	}
+	// Host-level consumers compare entry and exit times across episodes. Keep
+	// this administrative exit before the next episode; created_at records the append.
+	exitAt := args.OccurredAt
+	var nextEntryAt time.Time
+	err = tx.QueryRow(ctx, `SELECT occurred_at FROM node_history
+        WHERE tenant_uuid = @tenant_uuid AND hostname = @hostname
+          AND event_type = @entered_breakfix AND breakfix_id != @breakfix_id
+          AND (occurred_at, id) > (@occurred_at, @id)
+        ORDER BY occurred_at, id LIMIT 1 FOR UPDATE`, pgx.NamedArgs{
+		"tenant_uuid": tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID),
+		"hostname":    entry.Hostname, "entered_breakfix": ENTERED_BREAKFIX,
+		"breakfix_id": entry.BreakfixID, "occurred_at": entry.OccurredAt, "id": entry.ID,
+	}).Scan(&nextEntryAt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return "", err
+	}
+	if err == nil && !exitAt.Before(nextEntryAt) {
+		// PostgreSQL timestamps have microsecond precision.
+		exitAt = nextEntryAt.Add(-time.Microsecond)
+	}
+	if !exitAt.After(entry.OccurredAt) {
+		return "history_changed", nil
+	}
 	exit := *entry
-	exit.ID, exit.CreatedAt, exit.OccurredAt = 0, time.Time{}, args.OccurredAt
+	exit.ID, exit.CreatedAt, exit.OccurredAt = 0, time.Time{}, exitAt
 	exit.EventType, exit.WorkflowID, exit.RunID = EXITED_BREAKFIX, args.WorkflowID, args.RunID
 	exit.Tags = maps.Clone(entry.Tags)
 	exit.Tags["status"], exit.Tags["reason"] = "superseded", args.Reason
