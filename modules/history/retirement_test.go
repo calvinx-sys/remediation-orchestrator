@@ -58,7 +58,7 @@ func TestRetireBreakfixPreservesNewerEpisode(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := t.Context()
-	base := time.Now().Add(-time.Hour).UTC()
+	base := time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond).Add(123 * time.Nanosecond)
 	tags := map[string]string{"machine_id": "original", "source": "repair"}
 	original := &NodeHistory{Hostname: "worker-1", WorkflowID: "repair-worker", RunID: "old-run", EventType: ENTERED_BREAKFIX, Tags: tags, OccurredAt: base}
 	open := *original
@@ -188,7 +188,7 @@ func TestRetireBreakfixPreservesNewerEpisode(t *testing.T) {
 		for _, ev := range events {
 			if ev.EventType == EXITED_BREAKFIX {
 				exits++
-				if ev.BreakfixID != entry.BreakfixID || ev.Tags["machine_id"] != "original" || ev.Tags["status"] != "superseded" || !ev.OccurredAt.Equal(base.Add(time.Minute).Add(-time.Microsecond)) {
+				if ev.BreakfixID != entry.BreakfixID || ev.Tags["machine_id"] != "original" || ev.Tags["status"] != "superseded" || !ev.OccurredAt.Equal(entries[1].OccurredAt.Add(-time.Microsecond)) {
 					t.Fatalf("wrong exit %+v", ev)
 				}
 			}
