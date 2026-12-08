@@ -161,9 +161,35 @@ func TestRetireBreakfixPreservesNewerEpisode(t *testing.T) {
 	var wg sync.WaitGroup
 	outcomes := make(chan string, 2)
 	failures := make(chan error, 2)
-	for range 2 {
-		wg.Go(func() { status, err := mod.retireBreakfix(ctx, args, completed); outcomes <- status; failures <- err })
+	arrived := make(chan struct{}, 2)
+	ready := make(chan struct{})
+	release := sync.OnceFunc(func() { close(ready) })
+	defer release()
+	proofContext, cancelProof := context.WithTimeout(ctx, 10*time.Second)
+	defer cancelProof()
+	retryReader := completed
+	retryReader.onRead = func() {
+		arrived <- struct{}{}
+		select {
+		case <-ready:
+		case <-proofContext.Done():
+		}
 	}
+	for range 2 {
+		wg.Go(func() {
+			status, err := mod.retireBreakfix(proofContext, args, retryReader)
+			outcomes <- status
+			failures <- err
+		})
+	}
+	for range 2 {
+		select {
+		case <-arrived:
+		case <-proofContext.Done():
+			t.Fatal("both retirement attempts did not reach the pre-lock proof")
+		}
+	}
+	release()
 	wg.Wait()
 	close(outcomes)
 	close(failures)
@@ -215,6 +241,8 @@ func TestRetirementAssignmentIdentity(t *testing.T) {
 	event := func(kind, ticket, resolved string) *NodeHistory {
 		return &NodeHistory{EventType: kind, Tags: map[string]string{"ticket": ticket, "resolved": resolved}}
 	}
+	closedWithoutReceipt := event(ASSIGNED_TO_ENGINEER, "REVIEW-1", "")
+	closedWithoutReceipt.Tags["status"] = "CLOSED"
 	for _, tc := range []struct {
 		name   string
 		events []*NodeHistory
@@ -224,6 +252,7 @@ func TestRetirementAssignmentIdentity(t *testing.T) {
 		{"reopened", []*NodeHistory{event(ASSIGNED_TO_ENGINEER, "REVIEW-1", "true"), event(ASSIGNED_TO_ENGINEER, "REVIEW-1", "false")}, "assignments_pending"},
 		{"different owner", []*NodeHistory{event(ASSIGNED_TO_PROVIDER, "REVIEW-1", "false"), event(ASSIGNED_TO_ENGINEER, "REVIEW-1", "true")}, "assignments_pending"},
 		{"missing ticket", []*NodeHistory{event(ASSIGNED_TO_ENGINEER, "", "true")}, "assignments_pending"},
+		{"closed without receipt", []*NodeHistory{closedWithoutReceipt}, "assignments_pending"},
 		{"quarantine", []*NodeHistory{{EventType: QUARANTINE}}, "assignments_pending"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -263,6 +292,7 @@ func TestRetirementRunProofFailsClosed(t *testing.T) {
 	ctx := t.Context()
 	events := []*NodeHistory{{ID: 1, EventType: ENTERED_BREAKFIX, WorkflowID: "repair", RunID: "original"}}
 	inherited := []*NodeHistory{{ID: 1, EventType: ENTERED_BREAKFIX, WorkflowID: "repair", RunID: "inherited"}}
+	repair := []*NodeHistory{{ID: 1, EventType: REPAIR, WorkflowID: "repair", RunID: "inherited", Tags: map[string]string{"status": "START"}}}
 	completed := enums.WORKFLOW_EXECUTION_STATUS_COMPLETED
 	foreign := &workflowpb.WorkflowExecutionInfo{
 		Execution: &commonpb.WorkflowExecution{WorkflowId: "repair", RunId: "inherited"}, Status: completed,
@@ -283,6 +313,8 @@ func TestRetirementRunProofFailsClosed(t *testing.T) {
 		{name: "retained owner and expired inherited run", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"inherited": serviceerror.NewNotFound("run expired")}}, events: inherited, want: true},
 		{name: "expired retiring run", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"original": serviceerror.NewNotFound("run expired")}}, events: inherited, wantErr: true},
 		{name: "running inherited run", ctx: ctx, reader: retirementReader{status: completed, statuses: map[string]enums.WorkflowExecutionStatus{"inherited": enums.WORKFLOW_EXECUTION_STATUS_RUNNING}}, events: inherited},
+		{name: "running inherited repair", ctx: ctx, reader: retirementReader{status: completed, statuses: map[string]enums.WorkflowExecutionStatus{"inherited": enums.WORKFLOW_EXECUTION_STATUS_RUNNING}}, events: repair},
+		{name: "completed inherited repair", ctx: ctx, reader: retirementReader{status: completed}, events: repair, want: true},
 		{name: "inherited service failure", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"inherited": serviceerror.NewUnavailable("service unavailable")}}, events: inherited, wantErr: true},
 		{name: "inherited permission denied", ctx: ctx, reader: retirementReader{status: completed, errors: map[string]error{"inherited": serviceerror.NewPermissionDenied("access denied", "")}}, events: inherited, wantErr: true},
 		{name: "inherited wrong tenant", ctx: ctx, reader: retirementReader{status: completed, executions: map[string]*workflowpb.WorkflowExecutionInfo{"inherited": foreign}}, events: inherited, wantErr: true},

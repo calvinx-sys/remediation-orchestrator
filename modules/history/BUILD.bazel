@@ -73,6 +73,7 @@ go_test(
         "eventtype_test.go",
         "module_test.go",
         "retirement_concurrency_test.go",
+        "retirement_late_assignment_test.go",
         "retirement_test.go",
         "testmain_test.go",
         "ticket_resolution_test.go",

@@ -83,7 +83,7 @@ func retirementReady(events []*NodeHistory) string {
 		if ev.Tags["ticket"] == "" {
 			return "assignments_pending"
 		}
-		pending[key] = !strings.EqualFold(ev.Tags["resolved"], "true") && (ev.Tags["resolved"] != "" || !strings.EqualFold(ev.Tags["status"], "CLOSED"))
+		pending[key] = !strings.EqualFold(ev.Tags["resolved"], "true")
 	}
 	for _, unresolved := range pending {
 		if unresolved {
@@ -101,7 +101,7 @@ func retirementRunsCompleted(ctx context.Context, reader client.Client, events [
 	events = append([]*NodeHistory{{EventType: ENTERED_BREAKFIX, WorkflowID: ownerWorkflowID, RunID: ownerRunID}}, events...)
 	seen := map[[2]string]bool{}
 	for _, ev := range events {
-		if ev.EventType != ENTERED_BREAKFIX && !ev.IsAssignmentEvent() && ev.EventType != AUTOMATED_REMEDIATION && ev.EventType != VALIDATION {
+		if ev.EventType != ENTERED_BREAKFIX && !ev.IsAssignmentEvent() && ev.EventType != AUTOMATED_REMEDIATION && ev.EventType != VALIDATION && ev.EventType != REPAIR {
 			continue
 		}
 		key := [2]string{ev.WorkflowID, ev.RunID}
@@ -227,7 +227,7 @@ func (mod *Module) retireBreakfix(ctx context.Context, args retireBreakfixArgs, 
 	}
 	// Host-level consumers compare entry and exit times across episodes. Keep
 	// this administrative exit before the next episode; created_at records the append.
-	exitAt := args.OccurredAt
+	exitAt := args.OccurredAt.Truncate(time.Microsecond)
 	var nextEntryAt time.Time
 	err = tx.QueryRow(ctx, `SELECT occurred_at FROM node_history
         WHERE tenant_uuid = @tenant_uuid AND hostname = @hostname

@@ -315,15 +315,17 @@ tags, retiring workflow ID and run ID, and a reason with the verification refere
 Do not look up a new episode by hostname when retrying retirement.
 
 The operation requires positive proof that the exact retiring run is `COMPLETED`.
-Recorded entry, assignment, remediation, and validation runs must be terminal
-in the same tenant. An inherited run that Temporal reports as not found may have
+Recorded entry, assignment, remediation, and validation runs, including `REPAIR`
+verification runs, must be terminal in the same tenant. An inherited run that
+Temporal reports as not found may have
 expired from retention and does not block retirement. A missing retiring run,
 tenant mismatch, permission error, or service outage still blocks retirement.
 Every assignment requires a resolution receipt. Quarantine blocks retirement.
 The operation appends an administrative `EXITED_BREAKFIX` event to the original
 episode, without transitioning tickets, resolving assignments, or changing a
-newer episode. Concurrent retries append at most one exit. History appends for
-the same tenant and hostname serialize with the final evidence check. The final
+newer episode. Concurrent retries append at most one exit. History appends,
+membership edits, and timestamp edits for the same tenant and hostname serialize
+with the final evidence check. The final
 read locks episode rows against in-place tag changes and validates identity from
 that snapshot. A changed snapshot defers retirement so the caller can verify it
 again. Activities use the standard bounded retry policy.
@@ -338,4 +340,7 @@ The return value is `retired`, `already_exited`, `assignments_pending`,
 `workflow_pending`, or `history_changed`. Unknown retiring runs, missing identity,
 and read failures raise an error. Treat those errors as missing evidence. An exit
 records administrative retirement; it does not establish hardware repair or
-validation coverage. A review opened later still requires its own resolution.
+validation coverage. A review appended after administrative retirement still
+requires its own resolution. Native ticket closure preserves its actual
+resolution time even when its intake occurrence was backdated. Ordinary exits
+retain their existing timestamp guard.

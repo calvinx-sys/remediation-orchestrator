@@ -170,9 +170,9 @@ func (mod *Module) SetOccurredAt(ctx context.Context, id int, occurredAt time.Ti
 	if occurredAt.IsZero() {
 		return errors.New("zero time can't be set")
 	}
-	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
-	_, err = mod.pool.Exec(ctx, `UPDATE node_history SET occurred_at=$1 WHERE id=$2 AND tenant_uuid=$3`, occurredAt, id, tenantUUID)
-	return err
+	return mod.updateHistoryRecord(ctx, id,
+		`UPDATE node_history SET occurred_at=@occurred_at WHERE id=@id AND tenant_uuid=@tenant_uuid`,
+		pgx.NamedArgs{"occurred_at": occurredAt})
 }
 
 // SetBreakfixID updates the breakfix ID of the history record identified by its ID.
@@ -182,9 +182,37 @@ func (mod *Module) SetBreakfixID(ctx context.Context, id int, breakfixID int) (e
 	if breakfixID < 0 {
 		return errors.New("expecting non-negative breakfix ID")
 	}
+	return mod.updateHistoryRecord(ctx, id,
+		`UPDATE node_history SET breakfix_id=@breakfix_id WHERE id=@id AND tenant_uuid=@tenant_uuid`,
+		pgx.NamedArgs{"breakfix_id": breakfixID})
+}
+
+// updateHistoryRecord keeps membership and timestamp edits from invalidating
+// retirement's final snapshot or introducing a different successor mid-commit.
+func (mod *Module) updateHistoryRecord(ctx context.Context, id int, statement string, args pgx.NamedArgs) error {
+	tx, err := mod.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
 	tenantUUID := tenantcontext.ResolveUUIDFromContextWithDefault(ctx, tenant.DefaultTenantUUID)
-	_, err = mod.pool.Exec(ctx, `UPDATE node_history SET breakfix_id=$1 WHERE id=$2 AND tenant_uuid=$3`, breakfixID, id, tenantUUID)
-	return err
+	var hostname string
+	err = tx.QueryRow(ctx, `SELECT hostname FROM node_history WHERE id=@id AND tenant_uuid=@tenant_uuid`,
+		pgx.NamedArgs{"id": id, "tenant_uuid": tenantUUID}).Scan(&hostname)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if err := lockHistoryHostnames(ctx, tx, []string{hostname}); err != nil {
+		return err
+	}
+	args["id"], args["tenant_uuid"] = id, tenantUUID
+	if _, err := tx.Exec(ctx, statement, args); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 // SetClusterID updates the cluster ID of the history record identified by its ID.
@@ -267,6 +295,11 @@ func (mod *Module) CloseTicket(ctx context.Context, id int, occurredAt time.Time
 		if rec.EventType == EXITED_BREAKFIX {
 			openedAfterExit := recordToClose.OccurredAt.After(rec.OccurredAt) ||
 				(recordToClose.OccurredAt.Equal(rec.OccurredAt) && recordToClose.ID > rec.ID)
+			// Administrative exits can precede their append time. A later
+			// assignment still needs native closure even when its event is backdated.
+			if rec.Tags["status"] == "superseded" && recordToClose.ID > rec.ID {
+				openedAfterExit = true
+			}
 			if occurredAt.After(rec.OccurredAt) && !openedAfterExit {
 				return fmt.Errorf("ticket can't be closed after %v because that is when the breakfix was closed", rec.OccurredAt)
 			}
@@ -297,6 +330,9 @@ func (mod *Module) CloseTicket(ctx context.Context, id int, occurredAt time.Time
 
 // CloseBreakfix records events to close all tickets associated with the breakfix, and an exit event.
 func (mod *Module) CloseBreakfix(ctx context.Context, breakfixID int, occurredAt time.Time) (err error) {
+	if breakfixID <= 0 {
+		return fmt.Errorf("breakfix ID must be positive")
+	}
 	if occurredAt.IsZero() {
 		occurredAt = time.Now()
 	}

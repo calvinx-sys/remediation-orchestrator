@@ -162,3 +162,40 @@ func TestHistoryCompletionLocksCheckedRows(t *testing.T) {
 		})
 	}
 }
+
+func TestHistoryEditsShareRetirementLock(t *testing.T) {
+	for _, operation := range []string{"membership", "timestamp"} {
+		t.Run(operation, func(t *testing.T) {
+			mod, args, assignmentID := newResolvedRetirement(t)
+			held, err := mod.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Rollback(t.Context())
+			if err = lockHistoryHostnames(t.Context(), held, []string{args.Hostname}); err != nil {
+				t.Fatal(err)
+			}
+			limited, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+			if operation == "membership" {
+				err = mod.SetBreakfixID(limited, assignmentID, 999999)
+			} else {
+				err = mod.SetOccurredAt(limited, assignmentID, args.OccurredAt)
+			}
+			cancel()
+			if !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("edit bypassed retirement's hostname lock: %v", err)
+			}
+			if err = held.Rollback(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if operation == "membership" {
+				err = mod.SetBreakfixID(t.Context(), assignmentID, 999999)
+			} else {
+				err = mod.SetOccurredAt(t.Context(), assignmentID, args.OccurredAt)
+			}
+			if err != nil {
+				t.Fatalf("edit remained blocked after release: %v", err)
+			}
+		})
+	}
+}
